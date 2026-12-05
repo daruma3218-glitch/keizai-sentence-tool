@@ -75,6 +75,7 @@ test('non-JSON results still give text, and json() fails like fetch', async () =
   serve(json(202, {}), json(200, {status: 'done', result: {status: 500, text: '<html>Internal Server Error</html>'}}));
   const response = await operation.fetch('/api/regenerate/a/1', {method: 'POST'});
   assert.equal(response.status, 500);
+  assert.equal(response.operationFinished, true);
   assert.equal(await response.text(), '<html>Internal Server Error</html>');
   await assert.rejects(response.json());
 });
@@ -145,6 +146,7 @@ test('network gaps while polling are retried, then give up with guidance', async
   serve(json(202, {}), new TypeError('offline'), new TypeError('offline'), new TypeError('offline'));
   const response = await operation.fetch('/api/scene-fix', {method: 'POST'});
   assert.equal(response.status, 504);
+  assert.notEqual(response.operationFinished, true);
   assert.match((await response.json()).error, /再読み込み/);
 });
 

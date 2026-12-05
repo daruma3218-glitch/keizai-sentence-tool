@@ -104,6 +104,40 @@ test('reloading pending work resumes polling with no generation POST', async () 
   assert.equal(f.element('2-generate').disabled, false);
 });
 
+test('a saved terminal 500 with no library entry releases the scene after reload', async () => {
+  const id = 'd'.repeat(32);
+  const f = fixture([{request_id:id,no:'1',kind:'generate',state:'uncertain'}]); await tick();
+  f.latest.library.selections['2'] = 'two';
+  f.latest.library.selection_revision += 1; f.latest.library.revision += 1;
+  f.resumes[0].resolve({ok:false,status:500,operationFinished:true,json:async () => { throw new Error('HTML'); }});
+  await tick();
+  assert.equal(f.element('1-generate').disabled, false);
+  assert.deepEqual(JSON.parse(f.storage.get('material.pending.v1.sample')), []);
+  assert.equal(f.work.length, 0);
+  assert.match(f.element('1-status').textContent, /もう一度/);
+  assert.match(f.element('adoption-count').textContent, /^1 \/ 3/);
+});
+
+test('a live disk-full response unlocks the button and preserves the capacity message', async () => {
+  const f = fixture(); await tick(); await f.submit(1);
+  const message = 'サーバーの空き容量が足りず、候補の作成を開始できませんでした。';
+  f.work[0].reject(Object.assign(new Error(message), {status:507,operationFinished:true}));
+  await tick();
+  assert.equal(f.element('1-generate').disabled, false);
+  assert.equal(f.element('1-status').textContent, message);
+  assert.equal(f.work.length, 1);
+});
+
+test('a polling timeout without a library entry keeps checking the original operation', async () => {
+  const id = 'e'.repeat(32);
+  const f = fixture([{request_id:id,no:'1',kind:'generate'}]); await tick();
+  f.resumes[0].resolve({ok:false,status:504,json:async () => ({error:'通信を確認してください'})});
+  await tick();
+  assert.equal(f.element('1-generate').disabled, true);
+  assert.equal(JSON.parse(f.storage.get('material.pending.v1.sample'))[0].request_id, id);
+  assert.equal(f.work.length, 0);
+});
+
 test('failure stays on its scene and does not cancel another request or retry a paid generation', async () => {
   const f = fixture(); await tick(); await f.submit(1); await f.submit(2);
   f.work[0].reject(Object.assign(new Error('生成に失敗しました'),{status:409})); await tick(); await tick();

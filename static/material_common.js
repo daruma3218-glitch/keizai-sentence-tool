@@ -12,6 +12,7 @@ window.Studio = {
     if (!response.ok) {
       const error = new Error(data.error || (response.status === 503 ? 'サーバーを更新しています。少し待って読み込み直してください。' : '読み込みに失敗しました。再読み込みしてください。'));
       error.status = response.status;
+      error.operationFinished = response.operationFinished === true;
       throw error;
     }
     return data;

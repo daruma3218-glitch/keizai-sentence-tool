@@ -76,7 +76,9 @@
       }
       failures = 0;
       confirmed = true;
-      if (state.status === 'done' && state.result) return asResponse(state.result.status, state.result.body, state.result.text);
+      if (state.status === 'done' && state.result) {
+        return {...asResponse(state.result.status, state.result.body, state.result.text), operationFinished:true};
+      }
       if (state.status === 'interrupted' || state.status === 'unknown') return asResponse(409, {ok: false, error: state.error});
       if (options.onWait) options.onWait({elapsed: state.elapsed, waiting: !!state.waiting});
     }

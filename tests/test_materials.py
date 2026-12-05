@@ -1,4 +1,5 @@
 """Offline integration checks for persistent adoption and channel isolation."""
+import errno
 import io
 import json
 import sys
@@ -380,6 +381,27 @@ def test_generate_uses_frozen_style_and_keeps_selection(studio, monkeypatch):
     assert calls[0]["prompts"][0]["edit_mode"] == "instruction_only"
     assert calls[0]["prompts"][0]["edit_instruction"] == "図を大きく"
     assert store.load_library(d)["selections"]["1"] == original["id"]
+
+
+def test_full_disk_at_registration_stops_before_image_generation(studio, monkeypatch):
+    client, headers, root = studio
+    d, _, candidate = make_job(root)
+    choose(d, candidate)
+    before = (d / "material_library.json").read_bytes()
+    body = {"request_id": "disk-full-test", "revision": store.load_library(d)["revision"],
+            "no": "1", "kind": "generate", "count": "1"}
+    monkeypatch.setenv("KEIZAI_OPENAI_API_KEY", "offline-key")
+    monkeypatch.setattr("generator.run_parallel_generation", lambda **kw: pytest.fail("Unexpected generation"))
+
+    def full_disk(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(store, "commit_library", full_disk)
+    response = client.post("/api/material-jobs/sample/variant", data=body, headers=headers)
+    assert response.status_code == 507
+    assert "空き容量" in response.get_json()["error"]
+    assert (d / "material_library.json").read_bytes() == before
+    assert not material_routes.ACTIVE
 
 
 def test_generation_failure_preserves_and_never_auto_retries(studio, monkeypatch):

@@ -1,5 +1,6 @@
 """Authenticated studio entry and immutable candidate selection."""
 import csv
+import errno
 import io
 import json
 import secrets
@@ -385,7 +386,12 @@ def register(module):
                                           **({"preset": preset} if preset else {}),
                                           **({"target_type": target_type} if target_type else {}),
                                           "started_at": store.now(), "cost_amount": None}
-            store.commit_library(d, lib, "operation_started", {"request_id": request_id})
+            try:
+                store.commit_library(d, lib, "operation_started", {"request_id": request_id})
+            except OSError as exc:
+                if exc.errno != errno.ENOSPC:
+                    raise
+                return jsonify(ok=False, error="サーバーの空き容量が足りず、候補の作成を開始できませんでした。管理者にお知らせください。"), 507
             ACTIVE.add(scene_key)
         output = d / "material_operations" / request_id
         try:

@@ -120,6 +120,7 @@
   async function runPending(op, body) {
     if (watching.has(op.request_id)) return;
     watching.add(op.request_id);
+    let finishedError = null;
     const onWait = state => {
       op.state = state.failures ? 'checking' : state.waiting ? 'waiting' : 'running';
       updateOperations();
@@ -130,11 +131,17 @@
       } else {
         const response = await StudioOperation.resume(op.operation_id || op.request_id, {onWait});
         const result = await response.json().catch(() => ({}));
-        if (!response.ok) { const error = new Error(result.error || '処理結果を確認できませんでした。素材を読み込んで確認してください'); error.status = response.status; throw error; }
+        if (!response.ok) {
+          const error = new Error(result.error || '処理結果を確認できませんでした。素材を読み込んで確認してください');
+          error.status = response.status;
+          error.operationFinished = response.operationFinished === true;
+          throw error;
+        }
       }
       pending.delete(op.request_id);
       Studio.notice('場面 ' + op.no + ' に候補を追加しました。比べてから採用できます。');
     } catch (error) {
+      if (error.operationFinished && error.status >= 500) finishedError = error;
       op.state = !error.status || error.status >= 500 || error.status === 401 ? 'uncertain' : 'failed';
       op.error = error.message;
       Studio.notice('場面 ' + op.no + '：' + error.message, true);
@@ -156,6 +163,10 @@
         }
         else if (saved?.status === 'failed' && pending.has(op.request_id)) {
           op.state = 'failed'; op.error ||= '候補を作成できませんでした。元画像と採用状態は保持しています。';
+        } else if (!saved && finishedError) {
+          // The worker finished before it could register this request. A failed poll alone cannot establish that.
+          op.state = 'failed';
+          op.error = finishedError.status === 507 ? finishedError.message : '候補を保存できませんでした。この場面でもう一度操作できます。';
         }
         savePending(); applyPayload(latest, true);
         if (op.source_id && $('preview-dialog').open) renderReview();
