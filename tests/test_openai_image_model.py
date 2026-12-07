@@ -50,6 +50,7 @@ def test_start_persists_and_passes_openai_model(monkeypatch, tmp_path):
             break
         time.sleep(0.05)
     assert captured["kwargs"].get("openai_model") == "gpt-image-2.5-sunburst"
+    assert captured["args"][5] == "medium"
     state = json.loads((tmp_path / job_id / "job.json").read_text(encoding="utf-8"))
     assert state["openai_model"] == "gpt-image-2.5-sunburst"
 
@@ -64,6 +65,7 @@ def test_start_persists_and_passes_openai_model(monkeypatch, tmp_path):
         time.sleep(0.05)
     expected = appmod.get_channel("keizai")["defaults"].get("openai_image_model") or "gpt-image-2"
     assert captured["kwargs"].get("openai_model") == expected
+    assert captured["args"][5] == "high"
 
 
 def test_upload_page_lists_models(monkeypatch):
@@ -89,3 +91,4 @@ def test_version_exposes_actual_default(monkeypatch):
     monkeypatch.setenv("OPENAI_IMAGE_MODEL", "gpt-image-2.5-sunburst")
     data = appmod.app.test_client().get("/version").get_json()
     assert data["default_openai_image_model"] == "gpt-image-2.6-sunburst"
+    assert data["default_openai_quality"] == "medium"

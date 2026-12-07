@@ -1,5 +1,8 @@
 {
   "_readme": "チャンネル定義ファイル。アプリは1つ・設定はチャンネル別。api_env_prefix を設定すると、そのチャンネルは <PREFIX>_OPENAI_API_KEY / <PREFIX>_GEMINI_API_KEY / <PREFIX>_ANTHROPIC_API_KEY を優先使用（未設定なら共通キーにフォールバック）。Render の環境変数でキーを管理するとデプロイで消えず安全。",
+  "openai_quality_by_model": {
+    "gpt-image-2.6-flare": "high"
+  },
   "channels": [
     {
       "id": "default",

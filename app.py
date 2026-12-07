@@ -79,7 +79,16 @@ def load_channels() -> list:
     chans = data.get("channels", []) if isinstance(data, dict) else []
     if not chans:
         chans = [{"id": "default", "name": "共通（デフォルト）", "api_env_prefix": "", "defaults": {}}]
+    if isinstance(data, dict) and data.get("openai_quality_by_model"):
+        for channel in chans:
+            channel.setdefault("defaults", {})["openai_quality_by_model"] = data["openai_quality_by_model"]
     return chans
+
+
+def _initial_openai_quality(model: str, defaults: dict, requested: str | None = None) -> str:
+    """New jobs use the selected model's default. Older project profiles keep their saved quality."""
+    quality = requested or defaults.get("openai_quality_by_model", {}).get(model) or defaults.get("openai_quality")
+    return quality if quality in ("low", "medium", "high") else "medium"
 
 
 def get_channel(channel_id: str) -> dict:
@@ -267,10 +276,12 @@ def version():
     except Exception:
         subsk_enabled = False
         subsk_worker = False
+    default_model = resolve_openai_image_model()
     return jsonify({
         "service": "keizai-sentence-tool",
         "openai_image_models": [m for m, _ in OPENAI_IMAGE_MODEL_CHOICES],
-        "default_openai_image_model": resolve_openai_image_model(),
+        "default_openai_image_model": default_model,
+        "default_openai_quality": _initial_openai_quality(default_model, get_channel("default")["defaults"]),
         "material_studio": {"version": material_store.VERSION, "entry": "/materials",
                             "immutable_candidates": True, "handoff_schema": 1,
                             "background_candidates": True, "selection_revision": True,
@@ -754,11 +765,17 @@ def index():
     # 選択肢は画像キーのあるチャンネルだけ（「共通」など使えない部屋を最初に出して
     # 「APIキー未設定」の警告から始まるのを防ぐ）。1つも無ければ全部出して警告を見せる。
     usable = [c for c in channels if c["_has_gemini"] or c["_has_openai"]]
+    form_channels = [c for c in channels if c["id"] == selected_channel] if selected_channel else (usable or channels)
+    initial_defaults = form_channels[0]["defaults"] if form_channels else {}
+    initial_model = resolve_openai_image_model(initial_defaults.get("openai_image_model"))
     return render_template(
         "upload.html",
         openai_image_models=[{"id": m, "label": l} for m, l in OPENAI_IMAGE_MODEL_CHOICES],
+        default_openai_model=resolve_openai_image_model(),
+        initial_model=initial_model,
+        initial_quality=_initial_openai_quality(initial_model, initial_defaults),
         past_jobs=past_jobs[:30],
-        channels=[c for c in channels if c["id"] == selected_channel] if selected_channel else (usable or channels),
+        channels=form_channels,
         selected_channel=selected_channel,
         material_project=selected_project,
         board=generation_board(),
@@ -964,10 +981,8 @@ def api_scene_fix():
         provider = type_providers.get(route) or defaults.get("provider") or PROVIDER_NANOBANANA
     if provider not in VALID_PROVIDERS:
         provider = PROVIDER_NANOBANANA
-    openai_quality = (request.form.get("openai_quality") or defaults.get("openai_quality") or "medium").strip()
-    if openai_quality not in ("low", "medium", "high"):
-        openai_quality = "medium"
     openai_model = resolve_openai_image_model(request.form.get("openai_model"), defaults.get("openai_image_model"))
+    openai_quality = _initial_openai_quality(openai_model, defaults, (request.form.get("openai_quality") or "").strip())
     fix_mode = (request.form.get("fix_mode") or "balanced").strip()
     if fix_mode not in ("balanced", "more_clear", "less_text", "more_real", "same_style"):
         fix_mode = "balanced"
@@ -1065,6 +1080,8 @@ def api_scene_fix():
         "channel_id": channel_id,
         "route": route,
         "provider": provider,
+        "openai_model": openai_model,
+        "openai_quality": openai_quality,
         "style_preset": style_preset,
         "style_lock": bool(style_lock_text),
         "fix_mode": fix_mode,
@@ -1128,7 +1145,7 @@ def api_scene_fix_revise(job_id):
     style_preset = manifest.get("style_preset") or defaults.get("style_preset", "flat_infographic")
     if style_preset not in VALID_STYLES:
         style_preset = "flat_infographic"
-    openai_quality = defaults.get("openai_quality", "medium")
+    openai_quality = manifest.get("openai_quality") or defaults.get("openai_quality", "medium")
     if openai_quality not in ("low", "medium", "high"):
         openai_quality = "medium"
     openai_model = resolve_openai_image_model(manifest.get("openai_model"), defaults.get("openai_image_model"))
@@ -1301,13 +1318,11 @@ def start_job():
     provider = request.form.get("provider", PROVIDER_NANOBANANA)
     if provider not in VALID_PROVIDERS:
         provider = PROVIDER_NANOBANANA
-    openai_quality = request.form.get("openai_quality", "medium")
-    if openai_quality not in ("low", "medium", "high"):
-        openai_quality = "medium"
-    openai_model = resolve_openai_image_model(request.form.get("openai_model"),
-                                             (channel.get("defaults", {}) or {}).get("openai_image_model"))
+    defaults = channel.get("defaults", {}) or {}
+    openai_model = resolve_openai_image_model(request.form.get("openai_model"), defaults.get("openai_image_model"))
+    openai_quality = _initial_openai_quality(openai_model, defaults, request.form.get("openai_quality"))
     skip_decorative = request.form.get("skip_decorative", "off") == "on"
-    style_preset = (channel.get("defaults", {}) or {}).get("style_preset", "flat_infographic")
+    style_preset = defaults.get("style_preset", "flat_infographic")
     if style_preset not in VALID_STYLES:
         style_preset = "flat_infographic"
     route_mode = request.form.get("route_mode", "auto")
@@ -1319,18 +1334,17 @@ def start_job():
     # ON なのに本文が空（フォーム未入力など）なら、チャンネル既定の世界観へフォールバック。
     # これで「先生キャラ等の設定が空欄で効かない」事故を防ぐ。
     if worldview_on and not worldview_desc:
-        worldview_desc = (channel.get("defaults", {}) or {}).get("worldview_desc", "").strip()
+        worldview_desc = defaults.get("worldview_desc", "").strip()
     # Named TV looks are a saved choice. Content instructions remain editable,
     # but a stale form must not silently drop the reference or substitute another look.
-    chosen_defaults = channel.get("defaults", {}) or {}
-    if channel_id == "otona" and chosen_defaults.get("style_id"):
+    if channel_id == "otona" and defaults.get("style_id"):
         worldview_on = True
-        worldview_desc = chosen_defaults["worldview_desc"]
+        worldview_desc = defaults["worldview_desc"]
     # キャラ固定の参照画像（チャンネル設定 character_ref）。存在すれば絶対パスを渡す。
     # 世界観モードON のときだけ有効（キャラ統一の一部）。
     character_ref_path = ""
     if worldview_on:
-        _cref = (channel.get("defaults", {}) or {}).get("character_ref", "").strip()
+        _cref = defaults.get("character_ref", "").strip()
         if _cref:
             _crp = PROJECT_ROOT / _cref
             if _crp.exists():
@@ -1354,7 +1368,6 @@ def start_job():
     #   キーが無い場合は _effective_type_providers が主プロバイダに自動代替し、ジョブを止めない。
     missing = []
     pass  # Subscription CLI does not require an Anthropic API key.
-    defaults = channel.get("defaults", {}) or {}
     if provider == PROVIDER_NANOBANANA and not ch_keys["gemini"]:
         missing.append("GEMINI_API_KEY")
     if provider == PROVIDER_GPT_IMAGE and not ch_keys["openai"]:
@@ -1457,7 +1470,7 @@ def start_job():
         channel_id=channel_id,
         concurrency=concurrency,
         provider=provider,
-        openai_quality=openai_quality if provider == PROVIDER_GPT_IMAGE else None,
+        openai_quality=openai_quality,
         openai_model=openai_model,
         skip_decorative=skip_decorative,
         style_preset=style_preset,
@@ -2591,7 +2604,7 @@ def api_regenerate(job_id, no):
     provider = type_providers.get(route) or params.get("provider", PROVIDER_NANOBANANA)
     if provider not in VALID_PROVIDERS:
         provider = PROVIDER_NANOBANANA
-    openai_quality = params.get("openai_quality") or "medium"
+    openai_quality = params.get("openai_quality") or defaults.get("openai_quality") or "medium"
     openai_model = resolve_openai_image_model(params.get("openai_model"), defaults.get("openai_image_model"))
     style_preset = params.get("style_preset", "flat_infographic")
 

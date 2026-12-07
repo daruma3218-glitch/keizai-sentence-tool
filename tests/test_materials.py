@@ -511,8 +511,29 @@ def test_start_binds_project_and_freezes_effective_settings(studio, monkeypatch)
     context = store.read(root / "output" / job_id / "material_context.json")
     assert context["project_id"] == project["project_id"]
     assert context["generation_settings"]["worldview_desc"] == "saved drawing"
+    assert context["generation_settings"]["openai_quality"] == "medium"
     assert launched[0]["kwargs"]["profile_override"] == project["profile"]
     assert client.post("/start", data={**body, "channel_id": "roshia"}).status_code == 409
+
+
+@pytest.mark.parametrize("channel_id", store.CHANNELS)
+def test_new_flare_projects_default_to_high_across_channels(studio, monkeypatch, channel_id):
+    client, headers, root = studio
+    monkeypatch.setattr(appmod, "resolve_channel_keys", lambda _: {"openai": "test", "gemini": "test", "anthropic": ""})
+    monkeypatch.setattr(appmod.threading.Thread, "start", lambda _: None)
+    created = client.post("/api/material-projects", json={"channel_id": channel_id, "title": "画像品質の確認"},
+                          headers=headers)
+    project = created.get_json()["project"]
+    form = {"channel_id": project["source_channel_id"], "project_id": project["project_id"],
+            "provider": project["profile"]["provider"], "manuscript_text": "調査用の原稿です。" * 20}
+    for settings, expected in [({}, "high"), ({"openai_model": "gpt-image-2.5-flare"}, "medium"),
+                               ({"openai_model": "gpt-image-2.6-sunburst"}, "medium"),
+                               ({"openai_quality": "low"}, "low"), ({"openai_quality": "medium"}, "medium")]:
+        response = client.post("/start", data={**form, **settings})
+        assert response.status_code == 200, response.text
+        job = root / "output" / response.get_json()["job_id"]
+        assert store.read(job / "job.json")["openai_quality"] == expected
+        assert store.read(job / "material_context.json")["generation_settings"]["openai_quality"] == expected
 
 
 def test_new_studio_does_not_force_hold_scenes_into_images():

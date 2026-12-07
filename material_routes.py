@@ -221,9 +221,14 @@ def register(module):
                 state = store.read(d / "job.json", {}) or {}
                 ch = store.channel(manifest.get("channel_id") or state.get("channel_id"))
                 defaults = dict(profile(ch["id"]).get("defaults", {}))
+                # This is an existing job being imported. Freeze its original quality.
+                defaults.pop("openai_quality_by_model", None)
                 for key in ("worldview_desc", "style_preset", "provider", "openai_quality", "openai_model", "style_lock"):
-                    if key in manifest or key in state:
-                        defaults["openai_image_model" if key == "openai_model" else key] = manifest.get(key, state.get(key))
+                    value = manifest.get(key)
+                    if value is None:
+                        value = state.get(key)
+                    if value is not None:
+                        defaults["openai_image_model" if key == "openai_model" else key] = value
                 p = store.create_project(module.OUTPUT_ROOT, ch["id"],
                                          manifest.get("title") or state.get("title_override") or job_id, defaults)
                 store.bind_job(module.OUTPUT_ROOT, d, p)
