@@ -1,4 +1,4 @@
-"""Ordered images in a single Russian narration sentence, from selection to editor."""
+"""Ordered images in a narration scene across studio channels, from selection to editor."""
 import csv
 import hashlib
 import io
@@ -72,9 +72,10 @@ def test_old_selection_append_move_remove_undo_and_continuation(studio):
     assert store.selected_ids(change(job, "select", c), 12) == [c, b]
 
 
-def test_zip_sheet_and_csv_have_the_same_order_notes_and_actual_bytes(studio):
+@pytest.mark.parametrize("channel", store.CHANNELS)
+def test_zip_sheet_and_csv_have_the_same_order_notes_and_actual_bytes(studio, channel):
     client, headers, root = studio
-    job, images = scene(root)
+    job, images = scene(root, channel)
     a, b, c = images
     change(job, "append", c["id"])
     change(job, "append", b["id"])
@@ -125,7 +126,9 @@ def test_zip_sheet_and_csv_have_the_same_order_notes_and_actual_bytes(studio):
     raw = "№,画像\n12,one.png\n"
     for expand, expected in [(True, numbers), (False, ["12"])]:
         content = review.extend_legacy_csv(job, raw, expand_adoptions=expand)
-        assert [r["№"] for r in csv.DictReader(io.StringIO(content.decode("utf-8-sig")))] == expected
+        entries = list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+        assert [r["№"] for r in entries] == expected
+        assert [r["画像"] for r in entries] == ([Path(f).name for f in files] if expand else ["one.png"])
     assert not client.get(api).json["export"]["changed"]
     change(job, "earlier", c["id"])
     assert client.get(api).json["export"]["changed"]
@@ -133,17 +136,26 @@ def test_zip_sheet_and_csv_have_the_same_order_notes_and_actual_bytes(studio):
     assert client.get(api + "/handoff").status_code == 409
 
 
-def test_other_channels_and_hidden_or_foreign_candidates(studio):
+@pytest.mark.parametrize("channel", store.CHANNELS)
+def test_existing_job_can_append_from_the_library_and_reload(studio, channel):
     client, headers, root = studio
-    job, images = scene(root, "economy")
-    assert 'id="review-sequence"' not in client.get("/materials/jobs/" + job.name).text
-    endpoint = "/api/material-jobs/" + job.name + "/selection"
+    job, images = scene(root, channel)
+    page = client.get("/materials/jobs/" + job.name)
+    assert page.status_code == 200 and 'id="review-sequence"' in page.text
+    assert ('id="review-image-actions"' in page.text) == (channel == "russia")
+    endpoint = "/api/material-jobs/" + job.name
+    first = store.handoff(job)["rows"][0]["asset"]
+    assert first.get("archive_filename") == ("images/12.png" if channel == "russia" else None)
     body = {"no": 12, "action": "append", "candidate_id": images[1]["id"],
             "selection_revision": store.load_library(job)["selection_revision"]}
-    assert client.post(endpoint, headers=headers, json=body).status_code == 409
-    assert store.selected_ids(change(job, "select", images[1]["id"]), 12) == [images[1]["id"]]
-    other_path = root / "russia-fixture"
-    job, images = scene(other_path)
+    assert client.post(endpoint + "/selection", headers=headers, json=body).status_code == 200
+    saved = client.get(endpoint).json["library"]
+    assert store.selected_ids(saved, 12) == [images[0]["id"], images[1]["id"]]
+
+
+def test_hidden_or_foreign_candidates_cannot_be_appended(studio):
+    _, _, root = studio
+    job, images = scene(root, "economy")
     change(job, "hide", images[1]["id"])
     with pytest.raises(ValueError, match="非表示"):
         change(job, "append", images[1]["id"])
