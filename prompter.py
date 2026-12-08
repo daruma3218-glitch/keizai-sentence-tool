@@ -18,10 +18,15 @@ from channel_styles import is_otona_style, is_suasi_style
 from suasi_pose import POSE_PLANNING_INSTRUCTION, select_pose
 
 
-# 画像プロンプト・図解設計（blueprint）はASTRAのサブスクCLIを使う。
+# 画像プロンプト・図解設計（blueprint）は Claude Opus 5.5 のサブスクCLI（high）を使う。
 # 「図解の内容が文とズレる」対策の本丸はこの工程のため、上位モデルの効果が最も大きい。
-# 環境変数 PROMPTER_MODEL で変更可（例: PROMPTER_MODEL=claude-sonnet-5 で従来に戻す）。
-CLAUDE_MODEL = os.environ.get("PROMPTER_MODEL", "").strip() or "gpt-6-astra"
+# 2026-12-08: 「ステルス値上げ」10場面を同じ指示・同じ画像設定（2.6 Flare High）で比べ、モデル名を伏せた判定
+# （Claude・GPT の2者）でそのまま使える図が ASTRA 4〜5枚・Opus 7枚・Gemini 4 Neon 3〜6枚。Opus は1バッチも
+# ASTRA の約半分の時間。Neon は5場面に約4〜5分かかり1バッチ180秒を超えるため、Opus にした
+# （社長「OPUSとNEONを使った方がよくなる」・検査→設定変更まで依頼。比較 outputs/sozai-composer-compare-20261208/）。
+# Claude が使えない時は subscription_runtime が Codex（gpt-6-astra）へ自動で切り替える。
+# 環境変数 PROMPTER_MODEL で変更可（例: PROMPTER_MODEL=gpt-6-astra で従来に戻す）。
+CLAUDE_MODEL = os.environ.get("PROMPTER_MODEL", "").strip() or "claude-opus-5-5"
 BATCH_SIZE = 8
 # 2026-09-28: 90→180秒。90秒は 6/19 の Sonnet 時代の値で、ASTRA(high)では超えやすい。9/25〜28 に Codex が
 # 44回・Claude が1回時間切れ→そのバッチは機械の指示文に落ち、12:10 には両方切れて停止通知が出た。
