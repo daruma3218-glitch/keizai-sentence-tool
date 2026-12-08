@@ -41,6 +41,40 @@ def test_prompter_batch_calls_opus_high(monkeypatch):
     assert captured["model"] == "claude-opus-5-5"
     assert captured["effort"] == "high"
     assert captured["workload"] == "assets_plan"
+    assert captured["timeout_seconds"] == 180
+
+
+def test_prompter_effort_env_xhigh_widens_time_limits(monkeypatch):
+    monkeypatch.setenv("PROMPTER_EFFORT", "xhigh")
+    try:
+        m = importlib.reload(prompter)
+        captured = {}
+
+        def fake_q(client, query, system, **kw):
+            captured.update(kw)
+            return "[]"
+        monkeypatch.setattr(m, "claude_query", fake_q)
+        m.generate_prompts_batch(
+            None, [{"no": 1, "sentence": "テスト文。", "type": "illustration"}], title="T")
+        assert captured["effort"] == "xhigh"
+        assert captured["timeout_seconds"] == 300
+        assert m.PROMPTER_ROUND_SECONDS == 330
+        # 250場面＝32バッチ・6並列＝6巡 → 6×330+60 秒まで待つ
+        assert m.prompter_overall_timeout(32, 6) == 6 * 330 + 60
+    finally:
+        monkeypatch.delenv("PROMPTER_EFFORT", raising=False)
+        importlib.reload(prompter)
+
+
+def test_prompter_effort_env_rejects_unknown_value(monkeypatch):
+    monkeypatch.setenv("PROMPTER_EFFORT", "ultra")
+    try:
+        m = importlib.reload(prompter)
+        assert m.PROMPTER_EFFORT == "high"
+        assert m.PROMPTER_BATCH_TIMEOUT_SECONDS == 180
+    finally:
+        monkeypatch.delenv("PROMPTER_EFFORT", raising=False)
+        importlib.reload(prompter)
 
 
 def test_chart_and_map_extract_call_astra(monkeypatch):

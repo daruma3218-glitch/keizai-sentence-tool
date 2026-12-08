@@ -27,16 +27,26 @@ from suasi_pose import POSE_PLANNING_INSTRUCTION, select_pose
 # Claude が使えない時は subscription_runtime が Codex（gpt-6-astra）へ自動で切り替える。
 # 環境変数 PROMPTER_MODEL で変更可（例: PROMPTER_MODEL=gpt-6-astra で従来に戻す）。
 CLAUDE_MODEL = os.environ.get("PROMPTER_MODEL", "").strip() or "claude-opus-5-5"
+# 考える量。既定 high。環境変数 PROMPTER_EFFORT=xhigh で上げられる（2026-12-08 社長「xhighにできるようにも」）。
+# Opus 5.5 の xhigh は 5場面 66〜102秒・8場面 120秒（同じ場面の high は5場面 48〜50秒）＝high の約1.4〜2倍の時間。
+# 共通の仕組み（subscription_runtime）は Opus 5.x・Fable 5.x の時だけ xhigh を通し、ほかのモデルは high に下げる。
+_PROMPTER_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+PROMPTER_EFFORT = os.environ.get("PROMPTER_EFFORT", "").strip().lower()
+PROMPTER_EFFORT = PROMPTER_EFFORT if PROMPTER_EFFORT in _PROMPTER_EFFORTS else "high"
+_PROMPTER_SLOW = PROMPTER_EFFORT in ("xhigh", "max")
 BATCH_SIZE = 8
 # 2026-09-28: 90→180秒。90秒は 6/19 の Sonnet 時代の値で、ASTRA(high)では超えやすい。9/25〜28 に Codex が
 # 44回・Claude が1回時間切れ→そのバッチは機械の指示文に落ち、12:10 には両方切れて停止通知が出た。
 # 完了した114回の中央52秒・最大89.7秒(90秒で打ち切られた分は含まない)。社長承認。
-PROMPTER_BATCH_TIMEOUT_SECONDS = 180
+# xhigh・max の時は 300秒（8場面 120秒の実測にばらつきの余裕を足した値）。
+PROMPTER_BATCH_TIMEOUT_SECONDS = 300 if _PROMPTER_SLOW else 180
 PROMPTER_OVERALL_TIMEOUT_SECONDS = 360
 # 並列の1巡あたりの見込み（PC経由の ASTRA で1バッチ 約2.5分・9/27 実測）。全体の上限は巡回数から決める。
 # 9/27 ルノアールの回（118文・15バッチ・6並列＝3巡）で上限が375秒しかなく、7〜15バッチの70文が
 # 簡易の指示文になった（先生が別人になる原因）。
-PROMPTER_ROUND_SECONDS = 200
+# xhigh・max の時は 330秒：PC のワーカーは全ツールで同時3本までなので、6並列の1巡は2回に分かれて
+# 約2×120〜160秒かかる。
+PROMPTER_ROUND_SECONDS = 330 if _PROMPTER_SLOW else 200
 
 
 def prompter_overall_timeout(n_batches: int, max_workers: int) -> int:
@@ -662,7 +672,7 @@ JSON のみ。"""
         system,
         max_tokens=8000,
         model=CLAUDE_MODEL,
-        effort="high", workload="assets_plan",
+        effort=PROMPTER_EFFORT, workload="assets_plan",
         max_retries=1,
         timeout_seconds=PROMPTER_BATCH_TIMEOUT_SECONDS,
     )
