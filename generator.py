@@ -419,11 +419,61 @@ _STYLE_REFERENCE_INSTRUCTION = (
 # イラストにしか立たないため、図解・グラフに先生が入っても参照画像が渡らなかった。
 _PROFESSOR_MENTION_RE = re.compile(r"\b(?:professor|teacher)\b|先生|教授", re.IGNORECASE)
 
+# 2026-12-08: 「No other text, numbers, ... or professor.」「No professor.」のような禁止の文にも反応し、
+# 先生の出ない図に先生の固定指示・見本と腕の検品が付いていた（「ステルス値上げ」の Astra の指示文10本中5本）。
+# 先生を描くのに見落とすと先生が別人になる（9/27）ので、はっきり否定している言い方だけを除き、迷う文は先生ありとする。
+_CLAUSE_SPLIT_RE = re.compile(r"[.!?;](?=\s|$)|[。！？；\n]")
+_ARTICLE = r"(?:(?:the|a|an|any|other|additional)\s+)?"
+# 先生の直前の否定（「no professor」「without the professor」「do not draw the professor」）
+_NEAR_NEGATION_RE = re.compile(
+    r"\b(?:no|not|without|never|nor)\s+(?:(?:draw|show|include|depict|add|use|place)\s+)?" + _ARTICLE + r"$",
+    re.IGNORECASE)
+# 禁止の並びの1項目（「No other text, numbers, axes, or professor.」「with no additional text, ..., or professor」）
+_NEGATION_WORD_RE = re.compile(
+    r"\b(?:no|not|without|never|nor|avoid|exclude|excluding|omit)\b", re.IGNORECASE)
+_EXCEPTION_RE = re.compile(r"\b(?:except|but|besides|only|other than|apart from|aside from|save for)\b", re.IGNORECASE)
+_LIST_ITEM_BEFORE_RE = re.compile(r"(?:,|\bor\b|\band\b|\bnor\b)\s*" + _ARTICLE + r"$", re.IGNORECASE)
+_LIST_ITEM_AFTER_RE = re.compile(r"^(?:'s)?\s*(?:$|[,)\]]|(?:or|and|nor)\b)", re.IGNORECASE)
+# 先生の後ろの否定（「The professor does not appear」「the professor character isn't shown」）
+_TRAILING_NEGATION_RE = re.compile(
+    r"^(?:'s)?\s*(?:character|figure)?\s*(?:(?:is|are|does|do|should|must|will|shall)\s*)?(?:not|n't)\s+(?:be\s+)?"
+    r"(?:appear|shown|show|drawn|draw|included|include|present|depicted|depict|visible)"
+    r"|^(?:'s)?\s*(?:character|figure)?\s*(?:is|are)\s+(?:absent|omitted|excluded|removed)",
+    re.IGNORECASE)
+# 日本語の否定（「先生は描かない」「先生なし」）
+_JA_NEGATED_RE = re.compile(
+    r"^(?:の(?:姿|絵|キャラクター?))?(?:は|を|も)?(?:描か|出さ|入れ|登場させ|載せ|置か)(?:ない|ず)"
+    r"|^(?:は|も)?(?:なし|無し|不要|いない|出ない|登場しない)")
+
+
+def _professor_mention_negated(before: str, after: str) -> bool:
+    if _NEAR_NEGATION_RE.search(before) or _TRAILING_NEGATION_RE.match(after):
+        return True
+    negations = list(_NEGATION_WORD_RE.finditer(before))
+    if not negations:
+        return False
+    scope = before[negations[-1].end():]
+    return (not _EXCEPTION_RE.search(scope) and bool(_LIST_ITEM_BEFORE_RE.search(before))
+            and bool(_LIST_ITEM_AFTER_RE.match(after)))
+
+
+def _mentions_professor_positively(prompt_text: str) -> bool:
+    """文面のどこかで先生を否定せずに書いていれば True（禁止の文の中だけなら False）。"""
+    for clause in _CLAUSE_SPLIT_RE.split(prompt_text or ""):
+        for m in _PROFESSOR_MENTION_RE.finditer(clause):
+            before, after = clause[:m.start()], clause[m.end():]
+            if m.group(0) in ("先生", "教授"):
+                if not _JA_NEGATED_RE.match(after):
+                    return True
+            elif not _professor_mention_negated(before, after):
+                return True
+    return False
+
 
 def depicts_recurring_character(prompt_text: str, prompt_type: str, style_lock_text: str) -> bool:
     """世界観ロック中のチャンネルで、場面の文に先生が出てくるか（種類は問わない）。"""
     return bool((style_lock_text or "").strip()) and prompt_type in STYLE_LOCK_TYPES \
-        and bool(_PROFESSOR_MENTION_RE.search(prompt_text or ""))
+        and _mentions_professor_positively(prompt_text)
 
 
 # 背景の色を段落ごとに変える（2026-09-28 新居先生「背景が全部似たような色」）。

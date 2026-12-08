@@ -122,6 +122,43 @@ def test_professor_in_diagram_is_detected_only_under_style_lock():
     assert not depicts_recurring_character("a factory and coins", "diagram", "WORLD")
 
 
+# ── 「No ... or professor.」のような禁止の文では先生ありとしない（2026-12-08）
+NEGATED_PROFESSOR = [
+    "No other text, numbers, axes, invented statistics, country outlines, or professor.",
+    "Basket of goods. No professor.",
+    "Show the chart without the professor.",
+    "The professor does not appear in this diagram.",
+    "The professor character isn't shown.",
+    "Do not draw the professor or any people.",
+    "Display only these two Japanese labels, with no additional text, numbers, currency symbols, or professor",
+    "Coins on a table, not the professor's face.",
+    "先生は描かない。",
+    "人物なし、先生なし。",
+]
+# 先生を描く文は、否定の語が近くにあっても先生ありのまま（見落とすと先生が別人になる 9/27）
+POSITIVE_PROFESSOR = [
+    "the professor points at the arrow",
+    "先生が図を指さす",
+    "No text except the professor pointing at the arrow.",
+    "No other people. The professor points at the arrow.",
+    "The professor points at the chart, not at the coins.",
+    "No professor in the left panel; the professor nods in the right panel.",
+    "Coins on a table; the professor nods.",
+    "A professor explains the price tag. No other text.",
+    "Without numbers, the professor shows two bags.",
+    "No text appears while the professor points at the coins.",
+    "Avoid clutter, and the professor stands at the left.",
+    "Use only two labels and the professor, no other people.",
+]
+
+
+def test_negated_professor_is_not_a_depiction():
+    for text in NEGATED_PROFESSOR:
+        assert not depicts_recurring_character(text, "diagram", "WORLD"), text
+    for text in POSITIVE_PROFESSOR:
+        assert depicts_recurring_character(text, "diagram", "WORLD"), text
+
+
 def test_generator_attaches_reference_to_diagram_with_professor(tmp_path):
     ref = tmp_path / "ref.png"
     ref.write_bytes(_png_bytes())
