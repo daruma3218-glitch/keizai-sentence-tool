@@ -329,3 +329,6 @@ body:has(dialog[open]){overflow:hidden}
 /* 拡大画面のキー操作の案内と1枚の保存（2026-12-09） */
 .review-navigation{flex-wrap:wrap}.review-navigation .keys-hint{flex-basis:100%;order:9;margin-top:-4px;font-size:10px;color:var(--muted)}#review-download{font-size:12px;white-space:nowrap}
 @media(max-width:650px),(pointer:coarse){.review-navigation .keys-hint{display:none}}
+/* 拡大画面から直す・候補を足す（2026-12-09・全チャンネル） */
+.review-scene-tools{margin:10px 0;padding:8px 10px;border:1px dashed #cfd8d2;border-radius:10px;background:#fafcfb}.review-scene-tools .hint{margin:0 0 6px}
+#review-no-candidate .review-scene-tools{text-align:left}

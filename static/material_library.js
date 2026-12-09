@@ -13,6 +13,7 @@
   try { if (localStorage.getItem(layoutKey) === 'grid') layout = 'grid'; } catch (_) { /* Optional preference. */ }
   const regionEditor = window.MaterialRegions?.(valid => { $('variant-submit').disabled = busy || !valid; });
   const imageActions = window.materialChannelId === 'russia' ? $('review-image-actions') : null;
+  const sceneTools = $('review-scene-tools');
   const sequenceTools = $('review-sequence');
   const storageKey = 'material.selection.v1.' + window.materialJobId;
   const pendingKey = 'material.pending.v1.' + window.materialJobId;
@@ -86,6 +87,7 @@
     });
     $('operation-state').hidden = !active.size;
     if (regionEditor && $('preview-dialog').open) $('review-mark').disabled = busy || active.has(reviewNo);
+    if ($('preview-dialog').open) sceneTools.querySelectorAll('button').forEach(button => { button.disabled = busy || active.has(reviewNo); });
     if (imageActions && !imageActions.hidden) {
       const op = sceneOperation(reviewNo);
       imageActions.querySelectorAll('button').forEach(button => {
@@ -622,6 +624,15 @@
     $('review-reference').hidden = !showReference;
     $('review-grid').classList.toggle('single', !reference);
     $('review-grid').hidden = !focused; $('review-no-candidate').hidden = !!focused;
+    // 直す・候補を足す（全チャンネル）。直す・反転は見ている候補があるときだけ。別の場面の画像は、ほかの場面に候補があるときだけ。
+    sceneTools.hidden = reading;
+    const toolsHome = focused ? $('review-sequence').parentElement : $('review-no-candidate');
+    if (sceneTools.parentElement !== toolsHome) { if (focused) $('review-sequence').before(sceneTools); else toolsHome.append(sceneTools); }
+    sceneTools.querySelectorAll('[data-needs-candidate]').forEach(button => { button.hidden = !focused || isHidden; });
+    const otherImages = data.rows.some(r => String(r.no) !== reviewNo && sceneCandidates(String(r.no)).length);
+    sceneTools.querySelectorAll('[data-variant="reuse"]').forEach(button => { button.hidden = !otherImages; });
+    const sceneOp = sceneOperation(reviewNo);
+    sceneTools.querySelectorAll('button').forEach(button => { button.disabled = busy || (!!sceneOp && sceneOp.state !== 'failed'); });
     $('review-adopt').hidden = $('review-adopt-next').hidden = !focused || isHidden;
     $('review-visibility').hidden = !focused;
     if (regionEditor) {
@@ -717,6 +728,14 @@
     if (kind === 'edit') body.append('preset', button.dataset.edit);
     queueCandidate(submitted, body, candidate.id);
   });
+  sceneTools.addEventListener('click', event => {
+    const button = event.target.closest('button[data-variant]');
+    if (!button || button.disabled || busy) return;
+    const kind = button.dataset.variant;
+    const candidate = sceneCandidates(reviewNo).find(c => c.id === reviewCandidate);
+    if (button.hasAttribute('data-needs-candidate') && (!candidate || data.library.hidden_candidates?.[candidate.id])) return;
+    variant(reviewNo, kind, kind === 'edit' || kind === 'flip' ? candidate : undefined);
+  });
   $('review-mark')?.addEventListener('click', () => {
     const candidate = sceneCandidates(reviewNo).find(c => c.id === reviewCandidate);
     if (!busy && candidate) variant(reviewNo, 'edit', candidate, true);
@@ -761,6 +780,7 @@
   $('review-show-hidden').addEventListener('click', () => { $('show-hidden-candidates').checked = true; draw(); });
   $('review-add').addEventListener('click', () => {
     $('preview-dialog').close();
+    if (layout === 'grid') document.querySelector('[data-layout="list"]').click();  // グリッドには候補を足す札が無い
     const scene = [...document.querySelectorAll('.scene')].find(el => el.dataset.no === reviewNo);
     scene?.scrollIntoView({block:'center',behavior:'instant'});
     scene?.querySelector('[data-action="generate"]')?.focus({preventScroll:true});
@@ -806,13 +826,21 @@
     if (slow) {
       // Only this scene's generation controls wait. Adoption and other scenes
       // remain available, and the server keeps its existing resource limits.
-      queueCandidate(submitted, body);
+      // 拡大画面から頼んだときは、できた候補を拡大画面に出し、元の候補を比較側へ回す（ロシアの直すボタンと同じ）
+      queueCandidate(submitted, body, $('preview-dialog').open && reviewNo === String(submitted.no) ? reviewCandidate : '');
       return;
     }
     setBusy(true);
     $('operation-state').hidden = false; $('operation-state').textContent = '候補を作成しています。このままお待ちください。';
     // 生成・手直しは時間がかかるので「受け付け → 問い合わせ」で待つ（左右反転・取り込みはすぐ終わるので今までどおり）
-    try { applyPayload(await Studio.api(base + '/variant', {method:'POST', body})); Studio.notice(submitted.kind === 'reuse' ? '場面' + submitted.source_no + 'の画像を候補に入れました。採用するか、2枚目として追加できます。' : '候補を追加しました。比べてから採用できます。'); }
+    try {
+      applyPayload(await Studio.api(base + '/variant', {method:'POST', body}));
+      const added = (data.library.candidates[String(submitted.no)] || []).find(c => c.request_id === submitted.request_id);
+      if (added && $('preview-dialog').open && reviewNo === String(submitted.no)) {
+        if (reviewCandidate && reviewCandidate !== added.id) reviewReference = reviewCandidate;
+        reviewCandidate = added.id; renderReview();
+      }
+      Studio.notice(submitted.kind === 'reuse' ? '場面' + submitted.source_no + 'の画像を候補に入れました。採用するか、2枚目として追加できます。' : '候補を追加しました。比べてから採用できます。'); }
     catch (error) { Studio.notice(error.message, true); }
     finally { setBusy(false); await refresh(); }
   });

@@ -7,7 +7,7 @@
 """
 from urllib.parse import urlsplit
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from playwright.sync_api import expect
 
 import material_store as store
@@ -26,7 +26,9 @@ def seed_chapters(root, job):
     for i in range(1, 7):
         for n in range(2):
             path = d / "images" / f"{i}-{n}.png"
-            Image.new("RGB", (64, 36), (40 * i % 255, 90 + 60 * n, 150)).save(path)
+            im = Image.new("RGB", (64, 36), (40 * i % 255, 90 + 60 * n, 150))
+            ImageDraw.Draw(im).rectangle((2, 2, 18, 33), fill=(20, 30, 60))  # 左右で形が違う（反転で別の画像になる）
+            im.save(path)
             store.snapshot(d, lib, i, path, f"候補{n + 1}")
     first = lib["candidates"]["1"][0]
     lib["selections"]["1"] = first["id"]
@@ -44,7 +46,7 @@ def exercise_grid(browser, origin, root, width):
 
     def local_only(route):
         parsed = urlsplit(route.request.url)
-        if parsed.netloc == urlsplit(origin).netloc and (route.request.method == "GET" or parsed.path.endswith(("/sync", "/selection"))):
+        if parsed.netloc == urlsplit(origin).netloc and (route.request.method == "GET" or parsed.path.endswith(("/sync", "/selection", "/variant"))):
             return route.continue_()
         if parsed.netloc == urlsplit(origin).netloc:
             errors.append(parsed.path)  # 同じサーバーへの想定外の送信（生成・保存）は誤り
@@ -81,6 +83,23 @@ def exercise_grid(browser, origin, root, width):
         expect(page.locator("#review-sentence")).to_have_text("場面3の原稿です。")
         page.keyboard.press("ArrowLeft")
         expect(page.locator("#review-sentence")).to_have_text("場面2の原稿です。")
+        # 拡大画面から直す・候補を足す（全チャンネル）。できた候補が拡大画面に出て、元の候補は比較側へ。
+        tools = page.locator("#review-scene-tools")
+        expect(tools.get_by_role("button", name="この画像を直す")).to_be_visible()
+        expect(tools.get_by_role("button", name="候補を生成")).to_be_visible()
+        before = page.locator("#review-candidate-id option:checked").text_content().split(" · ")[0]
+        tools.get_by_role("button", name="左右反転").click()
+        expect(page.locator("#variant-dialog")).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith("/variant") and r.ok):
+            page.locator("#variant-submit").click()
+        expect(page.locator("#review-candidate-id option:checked")).to_contain_text("左右反転")
+        expect(page.locator("#review-reference-id option:checked")).to_contain_text(before)
+        tools.get_by_role("button", name="別の場面の画像を使う").click()
+        expect(page.locator("#reuse-field")).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith("/variant") and r.ok):
+            page.locator("#variant-submit").click()
+        expect(page.locator("#review-candidate-id option:checked")).to_contain_text("場面1の画像")
+        expect(page.locator("#preview-dialog")).to_be_visible()
         page.locator("#review-next-scene").click()
         expect(page.locator("#review-sentence")).to_have_text("場面3の原稿です。")
         page.locator("#review-more summary").click()
@@ -123,6 +142,6 @@ def exercise_grid(browser, origin, root, width):
         expect(field).to_have_value("水彩タッチでやわらかく")
         expect(restore).to_be_hidden()
         assert not errors, errors
-        print(f"Chrome {width}px: grid, popup keys and download, chapter pages, saved layout and last instructions passed", flush=True)
+        print(f"Chrome {width}px: grid, popup keys, download, edit and reuse, chapter pages, saved layout and last instructions passed", flush=True)
     finally:
         context.close()

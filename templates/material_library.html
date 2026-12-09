@@ -103,6 +103,16 @@
         <p id="review-operation" class="hint" role="status" hidden></p>
       </div>
       {% endif %}
+      <!-- 拡大画面から直す・候補を足す（2026-12-09・全チャンネル。図解スタジオの拡大画面と同じ使い方）。候補が無い場面では「表示できる候補がありません」の欄へ移す -->
+      <div id="review-scene-tools" class="review-scene-tools" hidden>
+        <p class="hint">この場面の候補を直す・足す（元の候補と採用は残ります）</p>
+        <div class="quick-image-buttons" role="group" aria-label="この場面の候補を直す・足す">
+          {% if channel.id != 'russia' %}<button type="button" class="button compact" data-variant="edit" data-needs-candidate>この画像を直す<small>画像1枚分〜</small></button>
+          <button type="button" class="button compact" data-variant="flip" data-needs-candidate title="文字も左右反転します">左右反転<small>費用なし</small></button>{% endif %}
+          <button type="button" class="button compact" data-variant="generate">候補を生成<small>画像1枚分〜</small></button>
+          <button type="button" class="button compact" data-variant="reuse">別の場面の画像を使う<small>費用なし</small></button>
+        </div>
+      </div>
       <div id="review-sequence" class="image-sequence-tools" role="group" aria-label="この文で使う画像と順番" hidden></div>
       <button type="button" id="review-visibility" class="text-button">候補から非表示</button><div id="review-note-box" class="note-field" hidden><textarea id="review-note-input" class="edit-note-input" rows="1" maxlength="1000" placeholder="✎ 編集への指示・出典URL" aria-label="編集への指示・出典URL"></textarea><span class="note-state" aria-live="polite"></span></div></div>
       <section id="image-comments" class="comment-panel" aria-labelledby="comment-heading">
@@ -143,6 +153,6 @@
 <script src="{{ url_for('static', filename='material_view.js', v='20261209') }}"></script>
 <script src="{{ url_for('static', filename='material_comments.js') }}"></script>
 {% if channel.id == 'economy' %}<script src="{{ url_for('static', filename='material_regions.js', v='20261124') }}"></script>{% endif %}
-<script src="{{ url_for('static', filename='material_library.js', v='20261209b') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261209c') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

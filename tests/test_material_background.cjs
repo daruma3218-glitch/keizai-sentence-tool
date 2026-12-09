@@ -16,7 +16,7 @@ function fixture(saved = []) {
       setAttribute() {}, removeAttribute() {}, focus() {},
       showModal() { this.open = true; }, close() { this.open = false; },
       getBoundingClientRect() { return {top:0, bottom:100}; },
-      closest() { return null; }, querySelectorAll() { return []; }
+      closest() { return null; }, querySelectorAll() { return []; }, before() {}, append() {}
     });
     return elements.get(id);
   }
