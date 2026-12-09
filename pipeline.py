@@ -23,6 +23,10 @@ from web_searcher import run_web_search, run_web_search_for_selections
 from router import route_all_sentences, AI_ROUTES, EXTRACT_MODEL
 from generator import (
     run_parallel_generation,
+    gemini_options,
+    gemini_options_label,
+    normalize_gemini_image_size,
+    normalize_gemini_thinking_level,
     DEFAULT_CONCURRENCY,
     PROVIDER_NANOBANANA,
     PROVIDER_GPT_IMAGE,
@@ -47,6 +51,8 @@ class SentencePipeline:
         provider: str = PROVIDER_NANOBANANA,
         openai_quality: str = "medium",
         openai_model: Optional[str] = None,   # gpt-image を使う工程の OpenAI 画像モデル
+        gemini_thinking_level: str = "",      # Nano Banana の考える量（空＝Google の既定）
+        gemini_image_size: str = "",          # Nano Banana の大きさ（空＝Google の既定 1K）
         style_preset: str = "flat_infographic",
         worldview_desc: str = "",
         verify_diagrams: bool = True,
@@ -106,6 +112,8 @@ class SentencePipeline:
         self.provider = provider if provider in VALID_PROVIDERS else PROVIDER_NANOBANANA
         self.openai_quality = openai_quality
         self.openai_model = (openai_model or "").strip() or None  # None=generator側の既定(環境変数)
+        self.gemini_thinking_level = normalize_gemini_thinking_level(gemini_thinking_level)
+        self.gemini_image_size = normalize_gemini_image_size(gemini_image_size)
         self.style_preset = style_preset if style_preset in VALID_STYLES else "flat_infographic"
         self.worldview_desc = worldview_desc or ""
         self.verify_diagrams = bool(verify_diagrams)
@@ -713,6 +721,10 @@ class SentencePipeline:
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         save_json(checkpoint_dir / f"generation_batch_{batch_idx:03d}.json", payload)
         save_json(self.output_dir / "latest_generation_checkpoint.json", payload)
+
+    def _gemini_options(self) -> dict:
+        """Nano Banana の考える量・大きさ（選んだ時だけ run_parallel_generation へ渡す）。"""
+        return gemini_options(self.gemini_thinking_level, self.gemini_image_size)
 
     @staticmethod
     def _provider_label(provider: str, openai_quality: str = "medium") -> str:
@@ -1407,6 +1419,9 @@ class SentencePipeline:
                 self._log("generator", f"エンティティ参照の割当をスキップ（{str(e)[:80]}）")
 
         provider_label = self._provider_label(self.provider, self.openai_quality)
+        _gemini_label = gemini_options_label(self.gemini_thinking_level, self.gemini_image_size)
+        if _gemini_label:
+            self._log("generator", f"Nano Banana の設定: {_gemini_label}")
         active_providers = {
             self._provider_for_target(t) for t in generation_targets
         } if generation_targets else {self.provider}
@@ -1518,7 +1533,7 @@ class SentencePipeline:
                     gemini_api_key=gemini_key,
                     openai_api_key=openai_key,
                     openai_quality=self.openai_quality,
-                    openai_model=self.openai_model,
+                    openai_model=self.openai_model, **self._gemini_options(),
                     concurrency=eff_concurrency,
                     style_preset=self.style_preset,
                     progress_callback=on_item_event,
@@ -1705,7 +1720,7 @@ class SentencePipeline:
                         gemini_api_key=gemini_key,
                         openai_api_key=openai_key,
                         openai_quality=self.openai_quality,
-                        openai_model=self.openai_model,
+                        openai_model=self.openai_model, **self._gemini_options(),
                         concurrency=fb_concurrency,
                         style_preset=self.style_preset,
                         progress_callback=on_web_fallback_event,
@@ -1763,6 +1778,8 @@ class SentencePipeline:
             "type_providers": self.type_providers,
             "openai_quality": self.openai_quality,
             "openai_model": self.openai_model,
+            "gemini_thinking_level": self.gemini_thinking_level,
+            "gemini_image_size": self.gemini_image_size,
             "chart_engine": self.chart_engine,
             "allow_charts": self.allow_charts,
             "map_engine": self.map_engine,
@@ -1823,6 +1840,8 @@ class SentencePipeline:
             "provider": self.provider,
             "openai_quality": self.openai_quality,
             "openai_model": self.openai_model,
+            "gemini_thinking_level": self.gemini_thinking_level,
+            "gemini_image_size": self.gemini_image_size,
             "type_providers": self.type_providers,
             "style_preset": self.style_preset,
             # 個別の作り直しでも、このジョブと同じ世界観・ロックで描くために残す
@@ -2242,7 +2261,7 @@ class SentencePipeline:
                 gemini_api_key=gemini_key,
                 openai_api_key=openai_key,
                 openai_quality=self.openai_quality,
-                openai_model=self.openai_model,
+                openai_model=self.openai_model, **self._gemini_options(),
                 concurrency=self.concurrency,
                 style_preset=self.style_preset,
                 progress_callback=on_fix_event,
@@ -2433,7 +2452,7 @@ class SentencePipeline:
                 gemini_api_key=gemini_key,
                 openai_api_key=openai_key,
                 openai_quality=self.openai_quality,
-                openai_model=self.openai_model,
+                openai_model=self.openai_model, **self._gemini_options(),
                 concurrency=min(self.concurrency, 3),
                 style_preset=self.style_preset,
                 progress_callback=on_event,
@@ -2573,7 +2592,7 @@ class SentencePipeline:
                     prompts=group, output_dir=self.images_dir, provider=provider,
                     channel_id=self.channel_id,
                     gemini_api_key=gemini_key, openai_api_key=openai_key,
-                    openai_quality=self.openai_quality, openai_model=self.openai_model,
+                    openai_quality=self.openai_quality, openai_model=self.openai_model, **self._gemini_options(),
                     concurrency=2, style_preset=self.style_preset,
                     reference_image_path=self.character_ref_path,
                     realphoto_watermark=self.realphoto_watermark,

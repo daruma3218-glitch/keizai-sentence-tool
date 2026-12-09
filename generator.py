@@ -53,6 +53,59 @@ def resolve_gemini_image_model(model: str | None) -> str:
     """空・旧モデル名なら既定（Nano Banana 3）を返す。"""
     model = (model or "").strip()
     return DEFAULT_GEMINI_MODEL if not model or model in LEGACY_GEMINI_IMAGE_MODELS else model
+
+
+# Nano Banana 3 の「考える量」と「大きさ」（2026-12-09 社長「作り比べる」）。
+# 空＝送らない（Google の既定＝考える量 MEDIUM・大きさ 1K。これまでと同じ）。GPT の品質と同じく回ごとに選ぶ。
+GEMINI_THINKING_LEVELS = ("MINIMAL", "MEDIUM", "HIGH")
+GEMINI_IMAGE_SIZES = ("1K", "2K", "4K")
+
+
+def normalize_gemini_thinking_level(value) -> str:
+    value = str(value or "").strip().upper()
+    return value if value in GEMINI_THINKING_LEVELS else ""
+
+
+def normalize_gemini_image_size(value) -> str:
+    value = str(value or "").strip().upper()
+    return value if value in GEMINI_IMAGE_SIZES else ""
+
+
+def gemini_options(thinking_level="", image_size="") -> dict:
+    """run_parallel_generation に渡す形（空の項目は入れない）。"""
+    out = {}
+    if normalize_gemini_thinking_level(thinking_level):
+        out["gemini_thinking_level"] = normalize_gemini_thinking_level(thinking_level)
+    if normalize_gemini_image_size(image_size):
+        out["gemini_image_size"] = normalize_gemini_image_size(image_size)
+    return out
+
+
+def gemini_options_label(thinking_level="", image_size="") -> str:
+    """記録・画面に出す短い説明（何も選んでいなければ空）。"""
+    parts = []
+    if normalize_gemini_thinking_level(thinking_level):
+        parts.append(f"考える量 {normalize_gemini_thinking_level(thinking_level)}")
+    if normalize_gemini_image_size(image_size):
+        parts.append(normalize_gemini_image_size(image_size))
+    return "・".join(parts)
+
+
+def _gemini_config_extras(region_edit=False, thinking_level="", image_size="") -> dict:
+    """GenerateContentConfig に足す image_config / thinking_config。何も選ばず部分修正でもなければ空（従来どおり）。"""
+    thinking_level = normalize_gemini_thinking_level(thinking_level)
+    image_size = normalize_gemini_image_size(image_size)
+    extras = {}
+    image = {}
+    if region_edit or image_size:
+        image["aspect_ratio"] = "16:9"
+    if image_size:
+        image["image_size"] = image_size
+    if image:
+        extras["image_config"] = types.ImageConfig(**image)
+    if thinking_level:
+        extras["thinking_config"] = types.ThinkingConfig(thinking_level=thinking_level)
+    return extras
 DEFAULT_OPENAI_MODEL = "gpt-image-2.6-flare"
 # 2026-11-05: 通常生成は2.6 Flare。旧モデルは保存済み案件・明示比較用に残す。
 OPENAI_IMAGE_MODEL_CHOICES = [
@@ -809,6 +862,8 @@ def _sync_generate_image_gemini(
     defer_body: bool = False,
     region_edit: bool = False,
     light_background: bool = False,
+    thinking_level: str = "",
+    image_size: str = "",
 ) -> tuple:
     """1 枚の画像を同期生成（Gemini）。
 
@@ -847,7 +902,7 @@ def _sync_generate_image_gemini(
             success, last_error = consume_gemini_image(client, save_response, defer_body=defer_body,
                 model=model_name, contents=contents,
                 config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"],
-                    **({"image_config": types.ImageConfig(aspect_ratio="16:9")} if region_edit else {})))
+                    **_gemini_config_extras(region_edit, thinking_level, image_size)))
             if success:
                 return True, ""
 
@@ -990,6 +1045,8 @@ class ParallelImageGenerator:
         style_lock_text: str = "",  # 世界観ロック: チャンネルの設定文を全イラスト/図解に固定
         region_edit: Optional[RegionEdit] = None,
         channel_id: str = "",
+        gemini_thinking_level: str = "",
+        gemini_image_size: str = "",
     ):
         if provider not in VALID_PROVIDERS:
             raise ValueError(f"unknown provider: {provider} (valid: {VALID_PROVIDERS})")
@@ -1000,6 +1057,8 @@ class ParallelImageGenerator:
         self.realphoto_watermark = bool(realphoto_watermark)
         self.style_lock_text = (style_lock_text or "").strip()
         self.region_edit = region_edit
+        self.gemini_thinking_level = normalize_gemini_thinking_level(gemini_thinking_level)
+        self.gemini_image_size = normalize_gemini_image_size(gemini_image_size)
         self.light_background = channel_id in ("roshia", "russia")
         self.keizai_reference = bool(reference_image_path and Path(reference_image_path).name == "keizai_professor.png")
 
@@ -1120,6 +1179,8 @@ class ParallelImageGenerator:
                 defer_body=self.gemini_deferred_body,
                 light_background=self.light_background,
                 **({"region_edit": True} if self.region_edit else {}),
+                **({"thinking_level": self.gemini_thinking_level} if self.gemini_thinking_level else {}),
+                **({"image_size": self.gemini_image_size} if self.gemini_image_size else {}),
             )
         else:  # gpt-image
             return _sync_generate_image_openai(
@@ -1466,6 +1527,8 @@ def run_parallel_generation(
     style_lock_text: str = "",  # 世界観ロック（空なら従来どおり）
     region_edit: Optional[RegionEdit] = None,
     channel_id: str = "",
+    gemini_thinking_level: str = "",  # Nano Banana の考える量（空＝Google の既定）
+    gemini_image_size: str = "",      # Nano Banana の大きさ（空＝Google の既定 1K）
 ) -> list:
     """同期エントリポイント: pipeline から呼び出す"""
     # 環境変数からデフォルト補完
@@ -1495,6 +1558,8 @@ def run_parallel_generation(
         style_lock_text=style_lock_text,
         region_edit=region_edit,
         channel_id=channel_id,
+        gemini_thinking_level=gemini_thinking_level,
+        gemini_image_size=gemini_image_size,
     )
     try:
         return asyncio.run(generator.generate_all(prompts, output_dir))

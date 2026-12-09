@@ -44,7 +44,8 @@ from channel_styles import is_suasi_style
 import zukai_style
 from pipeline import SentencePipeline, VALID_STYLES
 from generator import (PROVIDER_NANOBANANA, PROVIDER_GPT_IMAGE, VALID_PROVIDERS,
-                       OPENAI_IMAGE_MODEL_CHOICES, resolve_openai_image_model)
+                       OPENAI_IMAGE_MODEL_CHOICES, resolve_openai_image_model,
+                       gemini_options, gemini_options_label)
 
 
 PROJECT_ROOT = Path(__file__).parent
@@ -576,8 +577,12 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
                          resume: bool = False, openai_model: str = "", profile_override: dict = None):
     job_dir = OUTPUT_DIR / job_id
     ch_keys = ch_keys or {}
-    provider_label = ("nanobanana (Gemini)" if provider == PROVIDER_NANOBANANA
-                      else f"gpt-image ({openai_quality})")
+    # Nano Banana の考える量・大きさ（原稿入力で選んだ時だけ。回の状態に保存してあるので再開でも同じ）
+    _saved_state = _get_job_state(job_id) or {}
+    gemini_opts = gemini_options(_saved_state.get("gemini_thinking_level"), _saved_state.get("gemini_image_size"))
+    _gemini_label = gemini_options_label(_saved_state.get("gemini_thinking_level"), _saved_state.get("gemini_image_size"))
+    provider_label = ((f"nanobanana (Gemini・{_gemini_label})" if _gemini_label else "nanobanana (Gemini)")
+                      if provider == PROVIDER_NANOBANANA else f"gpt-image ({openai_quality})")
     try:
         # サブスク使用量台帳用のチャンネルコンテキスト (2026-08-11 チャンネル別管理)
         from utils import set_subsk_channel
@@ -617,6 +622,7 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             provider=provider,
             openai_quality=openai_quality,
             openai_model=openai_model or None,
+            **gemini_opts,
             style_preset=style_preset,
             worldview_desc=worldview_desc,
             verify_diagrams=verify_diagrams,
@@ -990,6 +996,7 @@ def api_scene_fix():
         provider = PROVIDER_NANOBANANA
     openai_model = resolve_openai_image_model(request.form.get("openai_model"), defaults.get("openai_image_model"))
     openai_quality = _initial_openai_quality(openai_model, defaults, (request.form.get("openai_quality") or "").strip())
+    scene_gemini_opts = gemini_options(request.form.get("gemini_thinking_level"), request.form.get("gemini_image_size"))
     fix_mode = (request.form.get("fix_mode") or "balanced").strip()
     if fix_mode not in ("balanced", "more_clear", "less_text", "more_real", "same_style"):
         fix_mode = "balanced"
@@ -1037,6 +1044,7 @@ def api_scene_fix():
             concurrency=min(variant_count, 3),
             style_preset=style_preset,
             progress_callback=on_progress,
+            **scene_gemini_opts,
             realphoto_watermark=bool(defaults.get("realphoto_watermark", False)) and route == "realphoto",
             edit_image_path=str(reference_image_path) if reference_image_path else None,
             style_lock_text=style_lock_text,
@@ -1062,6 +1070,7 @@ def api_scene_fix():
                 concurrency=min(variant_count, 3),
                 style_preset=style_preset,
                 progress_callback=on_progress,
+                **scene_gemini_opts,
                 realphoto_watermark=bool(defaults.get("realphoto_watermark", False)) and route == "realphoto",
                 style_lock_text=style_lock_text,
             )
@@ -1089,6 +1098,8 @@ def api_scene_fix():
         "provider": provider,
         "openai_model": openai_model,
         "openai_quality": openai_quality,
+        "gemini_thinking_level": scene_gemini_opts.get("gemini_thinking_level", ""),
+        "gemini_image_size": scene_gemini_opts.get("gemini_image_size", ""),
         "style_preset": style_preset,
         "style_lock": bool(style_lock_text),
         "fix_mode": fix_mode,
@@ -1345,6 +1356,7 @@ def start_job():
     defaults = channel.get("defaults", {}) or {}
     openai_model = resolve_openai_image_model(request.form.get("openai_model"), defaults.get("openai_image_model"))
     openai_quality = _initial_openai_quality(openai_model, defaults, request.form.get("openai_quality"))
+    gemini_opts = gemini_options(request.form.get("gemini_thinking_level"), request.form.get("gemini_image_size"))
     skip_decorative = request.form.get("skip_decorative", "off") == "on"
     style_preset = defaults.get("style_preset", "flat_infographic")
     if style_preset not in VALID_STYLES:
@@ -1506,6 +1518,8 @@ def start_job():
         provider=provider,
         openai_quality=openai_quality,
         openai_model=openai_model,
+        gemini_thinking_level=gemini_opts.get("gemini_thinking_level", ""),
+        gemini_image_size=gemini_opts.get("gemini_image_size", ""),
         skip_decorative=skip_decorative,
         style_preset=style_preset,
         web_image_count=web_image_count,
@@ -1803,6 +1817,9 @@ def _compare_job_label(manifest: dict, state: dict) -> str:
         engines = f"イラスト Gemini／図解 {model or 'gpt-image'}"
     else:
         engines = "Gemini（nanobanana）" if provider == "nanobanana" else provider
+    _gemini_label = gemini_options_label(src.get("gemini_thinking_level"), src.get("gemini_image_size"))
+    if _gemini_label and provider != "gpt-image":
+        engines += f"（{_gemini_label}）"
     if "style_lock" not in src:
         lock = "旧設定（世界観ロック前）"
     else:
@@ -2699,6 +2716,7 @@ def api_regenerate(job_id, no):
             edit_image_path=str(edit_image_path) if edit_image_path else None,
             realphoto_watermark=bool(defaults.get("realphoto_watermark", False)),
             style_lock_text=style_lock_text,
+            **gemini_options(params.get("gemini_thinking_level"), params.get("gemini_image_size")),
         )
     except Exception as e:
         msg = f"再生成に失敗: {str(e)[:150]}"

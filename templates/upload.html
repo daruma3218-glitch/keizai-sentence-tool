@@ -250,6 +250,35 @@
                 </label>
               </div>
             </div>
+
+            <div id="geminiRow" class="mt-3">
+              <label class="block text-xs font-medium text-gray-600 mb-2">
+                Nano Banana の考える量 <span class="text-[10px] text-gray-400 ml-1">（HIGH は文字の多い絵・物の多い配置に向く。時間とコスト↑）</span>
+              </label>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="cursor-pointer">
+                  <input type="radio" name="gemini_thinking_level" value="" class="peer sr-only" checked>
+                  <div class="px-3 py-2 bg-white border border-gray-200 rounded-lg text-center text-xs peer-checked:border-cyan-500 peer-checked:bg-cyan-50 peer-checked:text-cyan-700 peer-checked:font-semibold transition">既定（MEDIUM）</div>
+                </label>
+                <label class="cursor-pointer">
+                  <input type="radio" name="gemini_thinking_level" value="HIGH" class="peer sr-only">
+                  <div class="px-3 py-2 bg-white border border-gray-200 rounded-lg text-center text-xs peer-checked:border-cyan-500 peer-checked:bg-cyan-50 peer-checked:text-cyan-700 peer-checked:font-semibold transition">HIGH</div>
+                </label>
+              </div>
+              <label class="block text-xs font-medium text-gray-600 mt-3 mb-2">
+                Nano Banana の大きさ <span class="text-[10px] text-gray-400 ml-1">（2K は細かい文字・質感に向く。時間とコスト↑）</span>
+              </label>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="cursor-pointer">
+                  <input type="radio" name="gemini_image_size" value="" class="peer sr-only" checked>
+                  <div class="px-3 py-2 bg-white border border-gray-200 rounded-lg text-center text-xs peer-checked:border-cyan-500 peer-checked:bg-cyan-50 peer-checked:text-cyan-700 peer-checked:font-semibold transition">既定（1K）</div>
+                </label>
+                <label class="cursor-pointer">
+                  <input type="radio" name="gemini_image_size" value="2K" class="peer sr-only">
+                  <div class="px-3 py-2 bg-white border border-gray-200 rounded-lg text-center text-xs peer-checked:border-cyan-500 peer-checked:bg-cyan-50 peer-checked:text-cyan-700 peer-checked:font-semibold transition">2K</div>
+                </label>
+              </div>
+            </div>
           </div>
 
           <!-- 世界観・キャラクター統一モード -->
@@ -618,11 +647,14 @@
         byEngine.set(engine, [...(byEngine.get(engine) || []), label]);
       }
       document.getElementById('qualityRow').classList.toggle('hidden', !byEngine.has('gpt-image'));
+      document.getElementById('geminiRow').classList.toggle('hidden', !byEngine.has('nanobanana'));
       const engineName = (p) => p === 'gpt-image' ? modelLabel : 'Gemini（nanobanana）';
       let models = byEngine.size === 1
         ? `すべて ${engineName([...byEngine.keys()][0])}`
         : [...byEngine].map(([engine, labels]) => `${labels.join('・')}＝${engineName(engine)}`).join('／');
       if (byEngine.has('gpt-image')) models += `（品質 ${quality}）`;
+      const nbOpts = [fd.get('gemini_thinking_level') ? `考える量 ${fd.get('gemini_thinking_level')}` : '', fd.get('gemini_image_size') || ''].filter(Boolean);
+      if (byEngine.has('nanobanana') && nbOpts.length) models += `（Nano Banana ${nbOpts.join('・')}）`;
       // 案件で選んだテイストは保存した設定どおり（ロシアの「図解スタジオと同じ絵」は世界観の統一を使わない・2026-12-09）
       const worldOn = d.style_id ? (d.worldview_mode !== false && !!(d.worldview_desc || '').trim()) : fd.get('worldview_mode') === 'on';
       const world = !worldOn ? '世界観の統一: オフ（シーンごとに画風が変わります）'
