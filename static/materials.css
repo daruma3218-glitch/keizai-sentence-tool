@@ -326,3 +326,6 @@ body:has(dialog[open]){overflow:hidden}
 .grid-scene{margin:0;display:flex;flex-direction:column}.grid-image{position:relative;display:block;width:100%;aspect-ratio:16/9;border:0;padding:0;background:#f0f2ef;cursor:zoom-in}.grid-image img{width:100%;height:100%;object-fit:contain;display:block}.grid-placeholder{display:grid;place-items:center;height:100%;color:var(--muted);font-size:13px}.grid-count{position:absolute;right:8px;top:8px;background:#20583dd9;color:#fff;font-size:11px;font-weight:700;border-radius:5px;padding:2px 8px}
 .grid-caption{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px 0}.grid-caption .grid-candidates{margin-left:auto;font-size:11px}.grid-scene .sentence{margin:6px 14px 12px;font-size:13px;line-height:1.7}.grid-scene .flag-label,.grid-scene .scene-operation{margin:0 14px 10px}
 @media(max-width:650px){#rows.grid-layout{grid-template-columns:1fr}.layout-switch button{padding:4px 8px}}
+/* 拡大画面のキー操作の案内と1枚の保存（2026-12-09） */
+.review-navigation{flex-wrap:wrap}.review-navigation .keys-hint{flex-basis:100%;order:9;margin-top:-4px;font-size:10px;color:var(--muted)}#review-download{font-size:12px;white-space:nowrap}
+@media(max-width:650px),(pointer:coarse){.review-navigation .keys-hint{display:none}}

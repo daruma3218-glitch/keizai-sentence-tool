@@ -46,8 +46,9 @@ def exercise_grid(browser, origin, root, width):
         parsed = urlsplit(route.request.url)
         if parsed.netloc == urlsplit(origin).netloc and (route.request.method == "GET" or parsed.path.endswith(("/sync", "/selection"))):
             return route.continue_()
-        errors.append(parsed.path)
-        route.abort()
+        if parsed.netloc == urlsplit(origin).netloc:
+            errors.append(parsed.path)  # 同じサーバーへの想定外の送信（生成・保存）は誤り
+        route.abort()  # 外（文字やCSSの配信など）へは出さない
 
     context.route("**/*", local_only)
     try:
@@ -67,6 +68,18 @@ def exercise_grid(browser, origin, root, width):
         cards.nth(1).locator(".grid-image").click()
         dialog = page.locator("#preview-dialog")
         expect(dialog).to_be_visible()
+        expect(page.locator("#review-sentence")).to_have_text("場面2の原稿です。")
+        # 見ている1枚を保存できる（名前は場面と候補の番号）
+        save = page.locator("#review-download")
+        expect(save).to_be_visible()
+        assert save.get_attribute("download") == "場面002_候補2.png"
+        assert save.get_attribute("href") == f"/materials/asset/{job}/{latest}"
+        assert page.request.get(origin + save.get_attribute("href")).ok
+        # ← → キーで前後の場面へ（開いた直後の候補の選択欄でも）。↑↓ は候補の切り替えのまま。
+        expect(page.locator("#review-candidate-id")).to_be_focused()
+        page.keyboard.press("ArrowRight")
+        expect(page.locator("#review-sentence")).to_have_text("場面3の原稿です。")
+        page.keyboard.press("ArrowLeft")
         expect(page.locator("#review-sentence")).to_have_text("場面2の原稿です。")
         page.locator("#review-next-scene").click()
         expect(page.locator("#review-sentence")).to_have_text("場面3の原稿です。")
@@ -98,7 +111,18 @@ def exercise_grid(browser, origin, root, width):
         expect(page.locator("#rows .candidate-strip")).not_to_have_count(0)
         overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
         assert overflow <= 1, f"横にはみ出し {overflow}px"
+        # 原稿入力の「画像の指示」：このブラウザで前回使った指示を、チャンネルごとに入れ直せる
+        page.goto(f"{origin}/?channel_id=keizai")
+        field, restore = page.locator("#extraInstructions"), page.locator("#restoreInstructions")
+        expect(field).to_be_visible()
+        expect(restore).to_be_hidden()
+        page.evaluate("localStorage.setItem('sozai.lastInstructions.v1.' + document.getElementById('channelSelect').value, '水彩タッチでやわらかく')")
+        page.reload()
+        expect(restore).to_be_visible()
+        restore.click()
+        expect(field).to_have_value("水彩タッチでやわらかく")
+        expect(restore).to_be_hidden()
         assert not errors, errors
-        print(f"Chrome {width}px: grid, popup navigation, chapter pages and saved layout passed", flush=True)
+        print(f"Chrome {width}px: grid, popup keys and download, chapter pages, saved layout and last instructions passed", flush=True)
     finally:
         context.close()

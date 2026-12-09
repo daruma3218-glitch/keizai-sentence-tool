@@ -1302,6 +1302,23 @@ def download_scene_fix_zip(job_id):
     return _send_temp_zip(tmp_path, f"{job_id}_scene_fix.zip")
 
 
+EXTRA_INSTRUCTIONS_MAX = 1500
+EXTRA_INSTRUCTIONS_HEAD = "【この回の画像の指示（チャンネルの指示より優先）】"
+CHANNEL_INSTRUCTIONS_HEAD = "【チャンネルの品質指示】"
+
+
+def _combine_extra_instructions(extra: str, channel_instructions: str) -> str:
+    """この回の画像の指示を、チャンネルの品質指示の前に足す（どちらかが空なら、もう一方だけ）。"""
+    lines = [line.strip() for line in str(extra or "").strip().splitlines()]
+    extra = "\n".join(line for line in lines if line)[:EXTRA_INSTRUCTIONS_MAX]
+    channel_instructions = (channel_instructions or "").strip()
+    if not extra:
+        return channel_instructions
+    if not channel_instructions:
+        return extra
+    return f"{EXTRA_INSTRUCTIONS_HEAD}\n{extra}\n\n{CHANNEL_INSTRUCTIONS_HEAD}\n{channel_instructions}"
+
+
 @app.route("/start", methods=["POST"])
 @login_required
 def start_job():
@@ -1443,6 +1460,10 @@ def start_job():
     user_instructions = request.form.get("user_instructions", "").strip()
     if not user_instructions:
         user_instructions = (channel.get("defaults", {}) or {}).get("user_instructions", "").strip()
+    # この回の画像の指示（原稿入力の「画像の指示」・2026-12-09 図解スタジオと同じ）。チャンネル・案件の品質指示を
+    # 消さずに先頭へ置き、優先させる。1枚の作り直しの指示は先頭1,000字を使うので、先頭なら必ず残る。
+    extra_instructions = _combine_extra_instructions(request.form.get("extra_instructions", ""), "")
+    user_instructions = _combine_extra_instructions(extra_instructions, user_instructions)
 
     job_id = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secrets.token_hex(3)
     job_dir = OUTPUT_DIR / job_id
@@ -1454,7 +1475,8 @@ def start_job():
             style_preset=style_preset, worldview_desc=worldview_desc, worldview_mode=worldview_on,
             style_lock=bool(defaults.get("style_lock")) and bool(worldview_desc),
             character_ref=defaults.get("character_ref", "") if worldview_on else "",
-            route_mode=route_mode, max_diagrams=max_diagrams, user_instructions=user_instructions)
+            route_mode=route_mode, max_diagrams=max_diagrams, user_instructions=user_instructions,
+            extra_instructions=extra_instructions)
         material_store.save(job_dir / "material_context.json", context)
         title_override = material_project["title"]
     (job_dir / "manuscript.txt").write_text(manuscript_text, encoding="utf-8")

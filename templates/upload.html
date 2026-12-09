@@ -161,6 +161,21 @@
             </div>
           </div>
 
+          <!-- この回の画像の指示（任意・2026-12-09 図解スタジオの「図解スタイルの指示」と同じ）。チャンネル・案件の設定より優先 -->
+          <div>
+            <label for="extraInstructions" class="block text-sm font-bold text-gray-800 mb-2">
+              画像の指示
+              <span class="text-xs text-gray-400 font-normal">（任意・チャンネルの設定より優先して、この回のすべての画像に入れます）</span>
+            </label>
+            <textarea id="extraInstructions" name="extra_instructions" rows="3" maxlength="1500"
+                      placeholder="例: 冒頭の10文は実写風の写真を中心に / 水彩タッチでやわらかく / 地図は使わず位置関係の図で"
+                      class="w-full px-4 py-3 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-cyan-500 text-sm resize-y"></textarea>
+            <div class="flex items-center justify-between gap-2 mt-1">
+              <button type="button" id="restoreInstructions" class="text-xs text-cyan-700 hover:underline" hidden>前回の指示を入れる</button>
+              <span class="text-xs text-gray-400 ml-auto">この回の追加生成・手直しにも引き継ぎます</span>
+            </div>
+          </div>
+
           <!-- 枚数上限は原稿に応じて変更。他はチャンネルの既定値で始められる。 -->
           <details id="advancedSettings" class="group bg-white rounded-xl border border-gray-200">
             <summary class="cursor-pointer select-none list-none px-4 py-3 flex items-center justify-between text-sm font-medium text-gray-700">
@@ -705,6 +720,23 @@
       });
     });
 
+    // 前回の画像の指示（このブラウザ・チャンネルごと。使えない環境では何もしない・2026-12-09）
+    const extraInstructions = document.getElementById('extraInstructions');
+    const restoreInstructions = document.getElementById('restoreInstructions');
+    const instructionsKey = () => 'sozai.lastInstructions.v1.' + document.getElementById('channelSelect').value;
+    function lastInstructions() { try { return localStorage.getItem(instructionsKey()) || ''; } catch (e) { return ''; } }
+    function updateRestoreInstructions() {
+      const last = lastInstructions();
+      restoreInstructions.hidden = !last || last === extraInstructions.value.trim();
+      restoreInstructions.title = last;
+    }
+    restoreInstructions.addEventListener('click', () => {
+      extraInstructions.value = lastInstructions(); updateRestoreInstructions(); extraInstructions.focus();
+    });
+    extraInstructions.addEventListener('input', updateRestoreInstructions);
+    document.getElementById('channelSelect').addEventListener('change', updateRestoreInstructions);
+    updateRestoreInstructions();
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       errorBox.classList.add('hidden');
@@ -714,6 +746,9 @@
       try {
         const res = await fetch('/start', { method: 'POST', body: formData });
         const data = await res.json();
+        if (res.ok && extraInstructions.value.trim()) {
+          try { localStorage.setItem(instructionsKey(), extraInstructions.value.trim()); } catch (e) { /* 覚えられなくても生成は続ける */ }
+        }
         if (!res.ok) {
           if (data.job_id && data.redirect) {
             window.location.href = data.redirect;

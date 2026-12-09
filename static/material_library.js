@@ -541,6 +541,17 @@
   $('review-next-scene').addEventListener('click', () => moveReview(1));
   $('comment-prev-scene').addEventListener('click', () => moveReview(-1));
   $('comment-next-scene').addEventListener('click', () => moveReview(1));
+  // 拡大画面は ← → キーでも前後の場面へ（2026-12-09・図解スタジオと同じ）。文字を書く欄では使わない。
+  // 開くと「採用する候補」の選択欄にカーソルが入るので、そこでも ← → は場面の移動（↑↓ は候補の切り替えのまま）。
+  $('preview-dialog').addEventListener('keydown', event => {
+    const step = {ArrowLeft:-1, ArrowRight:1}[event.key];
+    if (!step || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target.closest?.('input, textarea, [contenteditable="true"], #region-overlay')) return;
+    const button = $(($('preview-dialog').dataset.mode === 'comments' ? 'comment-' : 'review-') + (step < 0 ? 'prev' : 'next') + '-scene');
+    if (button.disabled) return;
+    event.preventDefault();
+    moveReview(step);
+  });
   function showCommentScript(show) {
     $('comment-script-toggle').setAttribute('aria-expanded', String(show));
     $('comment-script').hidden = !show;
@@ -598,6 +609,14 @@
       updateOperations();
     }
     if (focused) $('preview-image').src = src(focused); else $('preview-image').removeAttribute('src');
+    // 見ている1枚だけを保存（2026-12-09・図解スタジオの「この画像をダウンロード」）。名前は場面の番号と候補の番号。
+    const save = $('review-download');
+    save.hidden = !focused;
+    if (focused) {
+      const ext = (String(focused.filename || '').match(/\.[a-z0-9]+$/i) || ['.png'])[0].toLowerCase();
+      save.href = src(focused);
+      save.download = '場面' + String(row.no).padStart(3,'0') + '_候補' + (candidates.indexOf(focused) + 1) + ext;
+    }
     const showReference = !!reference && $('preview-dialog').dataset.mode !== 'comments';
     if (showReference) $('review-reference-image').src = src(reference); else $('review-reference-image').removeAttribute('src');
     $('review-reference').hidden = !showReference;

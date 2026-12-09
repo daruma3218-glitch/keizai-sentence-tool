@@ -77,14 +77,14 @@
   <div id="review-body">
   <p id="review-sentence" class="review-sentence"></p><p id="review-flag" class="hint flag-label" hidden></p>
   <p class="hint review-browse-hint">見る場面を移動 <span>· 採用は変更しません</span></p>
-  <nav class="review-navigation" aria-label="拡大したまま場面を移動"><button id="review-prev-scene" type="button" class="button compact">← 前の場面</button><span id="review-position" class="hint" role="status"></span><button id="review-next-scene" type="button" class="button compact">次の場面 →</button></nav>
+  <nav class="review-navigation" aria-label="拡大したまま場面を移動"><button id="review-prev-scene" type="button" class="button compact" aria-keyshortcuts="ArrowLeft" title="← キーでも移れます">← 前の場面</button><span id="review-position" class="hint" role="status"></span><button id="review-next-scene" type="button" class="button compact" aria-keyshortcuts="ArrowRight" title="→ キーでも移れます">次の場面 →</button><span class="hint keys-hint" aria-hidden="true">← → キーでも移れます</span></nav>
   <div id="review-scene-directions" hidden>
     <div class="note-field"><label for="review-scene-input">採用画像なしの編集指示</label><textarea id="review-scene-input" class="edit-note-input" rows="1" maxlength="1000"></textarea><span class="note-state" aria-live="polite"></span></div>
     <button id="review-scene-none" type="button" class="button compact">この場面を「素材なし」にする</button>
   </div>
   <div id="review-grid" class="review-grid">
     <div id="review-reference" class="review-pane"><label for="review-reference-id">比較する候補</label><select id="review-reference-id"></select><img id="review-reference-image" alt="比較する候補の拡大表示"><button id="review-use-reference" type="button" class="button review-use-reference">この候補を選ぶ →</button></div>
-    <div class="review-pane review-choice"><div class="review-image-tools"><label id="review-candidate-label" for="review-candidate-id">採用する候補</label><select id="review-candidate-id"></select><button type="button" id="comment-script-toggle" class="text-button" aria-expanded="false" aria-controls="comment-script" hidden>原稿<span aria-hidden="true">⌄</span></button></div><img id="preview-image" alt="表示中の候補画像"><p id="comment-script" hidden></p><p id="review-chosen" class="hint"></p>
+    <div class="review-pane review-choice"><div class="review-image-tools"><label id="review-candidate-label" for="review-candidate-id">採用する候補</label><select id="review-candidate-id"></select><a id="review-download" class="text-button" href="" download hidden>この画像を保存 ↓</a><button type="button" id="comment-script-toggle" class="text-button" aria-expanded="false" aria-controls="comment-script" hidden>原稿<span aria-hidden="true">⌄</span></button></div><img id="preview-image" alt="表示中の候補画像"><p id="comment-script" hidden></p><p id="review-chosen" class="hint"></p>
       {% if channel.id == 'economy' %}<button type="button" id="review-mark" class="button compact">囲んで直す</button>{% endif %}
       {% if channel.id == 'russia' %}
       <div id="review-image-actions" hidden>
@@ -143,6 +143,6 @@
 <script src="{{ url_for('static', filename='material_view.js', v='20261209') }}"></script>
 <script src="{{ url_for('static', filename='material_comments.js') }}"></script>
 {% if channel.id == 'economy' %}<script src="{{ url_for('static', filename='material_regions.js', v='20261124') }}"></script>{% endif %}
-<script src="{{ url_for('static', filename='material_library.js', v='20261209') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261209b') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}
