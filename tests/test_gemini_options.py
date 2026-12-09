@@ -66,3 +66,15 @@ def test_parallel_generator_keeps_choices(monkeypatch):
     plain = generator.ParallelImageGenerator(provider=generator.PROVIDER_NANOBANANA, gemini_api_key="x")
     plain._dispatch_sync_generate("scene", Path("unused.png"))
     assert "thinking_level" not in calls and "image_size" not in calls
+
+
+def test_high_or_2k_waits_longer_only_when_chosen():
+    assert generator.gemini_timeouts() == (generator.API_TIMEOUT_SEC, generator.PER_IMAGE_HARD_TIMEOUT)
+    api, hard = generator.gemini_timeouts("HIGH", "")
+    assert api >= 150 and hard > api
+    assert generator.gemini_timeouts("", "2K") == (api, hard)
+    plain = generator.ParallelImageGenerator(provider=generator.PROVIDER_NANOBANANA, gemini_api_key="x")
+    assert (plain.api_timeout_sec, plain.hard_timeout_sec) == (generator.API_TIMEOUT_SEC, generator.PER_IMAGE_HARD_TIMEOUT)
+    slow = generator.ParallelImageGenerator(provider=generator.PROVIDER_NANOBANANA, gemini_api_key="x",
+                                            gemini_thinking_level="HIGH", gemini_image_size="2K")
+    assert (slow.api_timeout_sec, slow.hard_timeout_sec) == (api, hard)

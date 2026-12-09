@@ -91,6 +91,19 @@ def gemini_options_label(thinking_level="", image_size="") -> str:
     return "・".join(parts)
 
 
+# HIGH・2K 以上は Google の処理が長い（12/9 の試しで 1 枚 28〜57 秒、図解は 60 秒の締め切りで 504 DEADLINE_EXCEEDED）。
+# 選んだ時だけ待ち時間を延ばす（既定の回はこれまでどおり）。
+GEMINI_SLOW_TIMEOUT_SEC = 150
+
+
+def gemini_timeouts(thinking_level="", image_size="") -> tuple:
+    """(HTTP の待ち秒, 1 枚のハード上限秒)。HIGH か 2K 以上なら延ばす。"""
+    if normalize_gemini_thinking_level(thinking_level) == "HIGH" or normalize_gemini_image_size(image_size) in ("2K", "4K"):
+        api = max(API_TIMEOUT_SEC, GEMINI_SLOW_TIMEOUT_SEC)
+        return api, max(PER_IMAGE_HARD_TIMEOUT, api + 30)
+    return API_TIMEOUT_SEC, PER_IMAGE_HARD_TIMEOUT
+
+
 def _gemini_config_extras(region_edit=False, thinking_level="", image_size="") -> dict:
     """GenerateContentConfig に足す image_config / thinking_config。何も選ばず部分修正でもなければ空（従来どおり）。"""
     thinking_level = normalize_gemini_thinking_level(thinking_level)
@@ -1059,6 +1072,9 @@ class ParallelImageGenerator:
         self.region_edit = region_edit
         self.gemini_thinking_level = normalize_gemini_thinking_level(gemini_thinking_level)
         self.gemini_image_size = normalize_gemini_image_size(gemini_image_size)
+        self.api_timeout_sec, self.hard_timeout_sec = (
+            gemini_timeouts(self.gemini_thinking_level, self.gemini_image_size)
+            if provider == PROVIDER_NANOBANANA else (API_TIMEOUT_SEC, PER_IMAGE_HARD_TIMEOUT))
         self.light_background = channel_id in ("roshia", "russia")
         self.keizai_reference = bool(reference_image_path and Path(reference_image_path).name == "keizai_professor.png")
 
@@ -1115,7 +1131,7 @@ class ParallelImageGenerator:
             try:
                 self.gemini_client = genai.Client(
                     api_key=gemini_api_key,
-                    http_options=types.HttpOptions(timeout=API_TIMEOUT_SEC * 1000,
+                    http_options=types.HttpOptions(timeout=self.api_timeout_sec * 1000,
                         client_args={"event_hooks": {"response": [before_gemini_image_body]}}),
                 )
                 self.gemini_deferred_body = True
@@ -1224,7 +1240,7 @@ class ParallelImageGenerator:
             ev = self._canonical_events.get(canon_idx) if self._canonical_events else None
             if ev is not None:
                 try:
-                    await asyncio.wait_for(ev.wait(), timeout=PER_IMAGE_HARD_TIMEOUT)
+                    await asyncio.wait_for(ev.wait(), timeout=self.hard_timeout_sec)
                 except asyncio.TimeoutError:
                     pass  # canonical が間に合わなければ参照なしで進む（壊さない）
                 entity_ref_bytes = (self._canonical_bytes or {}).get(canon_idx)
@@ -1348,10 +1364,10 @@ class ParallelImageGenerator:
                         ref_override,
                         ref_mime_override,
                     ),
-                    timeout=PER_IMAGE_HARD_TIMEOUT,
+                    timeout=self.hard_timeout_sec,
                 )
             except asyncio.TimeoutError:
-                success, error = False, f"timeout (> {PER_IMAGE_HARD_TIMEOUT}s)"
+                success, error = False, f"timeout (> {self.hard_timeout_sec}s)"
             except Exception as e:
                 success, error = False, str(e)[:200]
 
@@ -1460,7 +1476,7 @@ class ParallelImageGenerator:
         # 全体の時間予算（安全網）: 超えたら未完了を打ち切り、必ず完了させる。
         # 1枚が固まってもジョブ全体が数十分止まらないよう、画像数に応じて短めにする。
         batches = (len(prompts) + self.concurrency - 1) // max(1, self.concurrency)
-        overall_budget = min(3600, max(300, batches * (PER_IMAGE_HARD_TIMEOUT + 45)))
+        overall_budget = min(3600, max(300, batches * (self.hard_timeout_sec + 45)))
         try:
             tasks = [
                 asyncio.ensure_future(self._generate_one(p, output_dir, semaphore))
