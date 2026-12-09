@@ -1,4 +1,7 @@
-"""ロシアの素材選びにある、図解の手直しと種類を選んだ候補追加。"""
+"""素材選びの拡大画面にある、図解の手直し（文字消し・アイコン追加）と種類を選んだ候補追加・実データの地図。
+
+ロシア解体新書で始め、2026-12-09 から全チャンネル共通（名前はロシアのまま）。黒い背景の検査と背景の色の決まりはロシアだけ。
+"""
 import json
 
 from PIL import Image
@@ -51,7 +54,7 @@ class MapUnavailable(ValueError):
     pass
 
 
-def make_map(sentence, target, no_text=False):
+def make_map(sentence, target, no_text=False, channel="roshia"):
     """設計だけを既存の契約ワーカーに送り、国境と画像は素材スタジオで描く。"""
     from router import EXTRACT_MODEL
     from russia_map_renderer import render_map_file
@@ -70,7 +73,7 @@ def make_map(sentence, target, no_text=False):
     )
     try:
         answer, _ = generate(system, json.dumps({"sentence": sentence}, ensure_ascii=False),
-                             tool="sentence", channel="roshia", workload="assets_plan", model=EXTRACT_MODEL,
+                             tool="sentence", channel=channel, workload="assets_plan", model=EXTRACT_MODEL,
                              effort="high", timeout=180, max_tokens=1800, allow_fallback=False, notify=False)
     except Exception as exc:
         raise MapUnavailable("地図の設計を受け取れませんでした。しばらくしてからもう一度お試しください。") from exc

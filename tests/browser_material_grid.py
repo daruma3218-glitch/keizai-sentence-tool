@@ -84,14 +84,19 @@ def exercise_grid(browser, origin, root, width):
         page.keyboard.press("ArrowLeft")
         expect(page.locator("#review-sentence")).to_have_text("場面2の原稿です。")
         # 拡大画面から直す・候補を足す（全チャンネル）。できた候補が拡大画面に出て、元の候補は比較側へ。
+        # 直す・種類を変えて作り直す（2026-12-09 から全チャンネル。この試験の案件はカラクリ）
+        actions = page.locator("#review-image-actions")
+        for name in ("指示して直す", "文字を全部消す", "各ボックスにアイコンを追加", "イラスト", "地図"):
+            expect(actions.get_by_role("button", name=name)).to_be_visible()
         tools = page.locator("#review-scene-tools")
-        expect(tools.get_by_role("button", name="この画像を直す")).to_be_visible()
         expect(tools.get_by_role("button", name="候補を生成")).to_be_visible()
-        before = page.locator("#review-candidate-id option:checked").text_content().split(" · ")[0]
-        tools.get_by_role("button", name="左右反転").click()
+        actions.get_by_role("button", name="指示して直す").click()
         expect(page.locator("#variant-dialog")).to_be_visible()
+        expect(page.locator("#instruction")).to_be_visible()
+        page.locator("#variant-dialog [data-close]").first.click()
+        before = page.locator("#review-candidate-id option:checked").text_content().split(" · ")[0]
         with page.expect_response(lambda r: r.url.endswith("/variant") and r.ok):
-            page.locator("#variant-submit").click()
+            actions.get_by_role("button", name="左右反転").click()
         expect(page.locator("#review-candidate-id option:checked")).to_contain_text("左右反転")
         expect(page.locator("#review-reference-id option:checked")).to_contain_text(before)
         tools.get_by_role("button", name="別の場面の画像を使う").click()

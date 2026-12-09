@@ -142,7 +142,7 @@ def test_existing_job_can_append_from_the_library_and_reload(studio, channel):
     job, images = scene(root, channel)
     page = client.get("/materials/jobs/" + job.name)
     assert page.status_code == 200 and 'id="review-sequence"' in page.text
-    assert ('id="review-image-actions"' in page.text) == (channel == "russia")
+    assert 'id="review-image-actions"' in page.text  # 直す・種類を変えた作り直しは 2026-12-09 から全チャンネル
     endpoint = "/api/material-jobs/" + job.name
     first = store.handoff(job)["rows"][0]["asset"]
     assert first.get("archive_filename") == ("images/12.png" if channel == "russia" else None)

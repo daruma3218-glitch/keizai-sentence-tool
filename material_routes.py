@@ -329,8 +329,9 @@ def register(module):
         preset = body.get("preset", "")
         target_type = body.get("target_type", "")
         if preset or target_type:
-            if ch["id"] != "russia" or count != 1 or (preset and target_type):
-                raise ValueError("ロシアの画像操作は、表示中の候補に1枚ずつ使えます")
+            # 文字消し・アイコン追加・種類を変えた作り直しは全チャンネル共通（2026-12-09。それまではロシアだけ）
+            if count != 1 or (preset and target_type):
+                raise ValueError("この画像操作は、表示中の候補に1枚ずつ使えます")
             if preset:
                 if kind != "edit" or preset not in russia_materials.EDIT_PRESETS:
                     raise ValueError("この手直しは選べません")
@@ -438,7 +439,8 @@ def register(module):
                 produced.append((target, "左右反転", {**preserved, "parent_id": source["id"], "request_id": request_id}))
             elif target_type == "map":
                 target = output / "map.png"
-                notes = russia_materials.make_map(row["sentence"], target, no_text=bool(defaults.get("no_image_text")))
+                notes = russia_materials.make_map(row["sentence"], target, no_text=bool(defaults.get("no_image_text")),
+                                                  channel="roshia" if ch["id"] == "russia" else ch["id"])
                 produced.append((target, "地図", {"parent_id": source["id"], "route": "map", "origin": "data_map",
                                                  "request_id": request_id, "attribution": "Natural Earth（日本の立場版）",
                                                  "web_source_url": "", "map_notes": notes}))

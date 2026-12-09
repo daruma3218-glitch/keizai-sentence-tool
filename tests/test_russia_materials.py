@@ -194,8 +194,9 @@ def test_manual_map_renders_studio_borders_without_image_api(studio, monkeypatch
 
 
 @pytest.mark.parametrize("channel,kind,fields", [
-    ("economy", "edit", {"preset": "add_icons"}),
-    ("economy", "generate", {"target_type": "map"}),
+    ("economy", "edit", {"preset": "bad"}),
+    ("economy", "edit", {"preset": "add_icons", "count": "2"}),
+    ("economy", "generate", {"target_type": "map", "preset": "remove_text"}),
     ("russia", "edit", {"preset": "bad"}),
     ("russia", "generate", {"target_type": "bad"}),
     ("russia", "edit", {"preset": "remove_text", "count": "2"}),
@@ -204,7 +205,54 @@ def test_manual_map_renders_studio_borders_without_image_api(studio, monkeypatch
 def test_invalid_controls_do_not_start_generation(studio, channel, kind, fields):
     client, headers, root = studio
     job, _, original = make_job(root, channel=channel)
-    if channel != "russia":
-        assert 'id="review-image-actions"' not in client.get(f"/materials/jobs/{job.name}").text
+    assert 'id="review-image-actions"' in client.get(f"/materials/jobs/{job.name}").text  # 2026-12-09 から全チャンネル
     assert post(client, headers, job, original, "invalid", kind, **fields).status_code == 409
     assert not store.load_library(job)["requests"]
+
+
+@pytest.mark.parametrize("channel", ["economy", "otona", "seikou"])
+def test_image_actions_are_shared_by_every_channel(studio, monkeypatch, channel):
+    """文字消し・アイコン追加・種類を変えた作り直し・実データの地図は 2026-12-09 から全チャンネル共通。"""
+    client, headers, root = studio
+    job, _, original = make_job(root, channel=channel)
+    rows = store.read(job / "rows_progress.json")
+    rows["rows"][0].update(sentence="日本から中国への輸出の流れを見ます。")
+    store.save(job / "rows_progress.json", rows)
+    choose(job, original)
+    ch = store.channel(channel)
+    monkeypatch.setenv(ch["source_id"].upper() + "_OPENAI_API_KEY", "offline-key")
+    requests = []
+
+    def generated(**opts):
+        requests.append(opts)
+        with Image.new("RGB", (32, 18), (14 * len(requests), 34, 56)) as result:
+            result.save(opts["output_dir"] / "one.png")
+        return [{"success": True, "filename": "one.png"}]
+
+    monkeypatch.setattr(generator, "run_parallel_generation", generated)
+    page = client.get(f"/materials/jobs/{job.name}").text
+    assert 'data-edit="remove_text"' in page and 'data-edit="add_icons"' in page and 'data-type="map"' in page
+    for preset in ("remove_text", "add_icons"):
+        result = post(client, headers, job, original, preset, "edit", preset=preset)
+        assert result.status_code == 200, result.text
+        new = result.json["library"]["candidates"]["1"][-1]
+        opts = requests[-1]
+        assert new["parent_id"] == original["id"] and new["label"] == russia_materials.EDIT_PRESETS[preset][0]
+        assert opts["channel_id"] == ch["id"] and opts["edit_image_path"] == str(job / original["filename"])
+        assert opts["prompts"][0]["edit_instruction"] == russia_materials.EDIT_PRESETS[preset][1]
+    result = post(client, headers, job, original, "as-illustration", "generate", target_type="illustration")
+    assert result.status_code == 200, result.text
+    library = result.json["library"]
+    assert library["candidates"]["1"][-1]["route"] == "illustration" and library["selections"]["1"] == original["id"]
+    assert requests[-1]["edit_image_path"] is None and requests[-1]["prompts"][0]["type"] == "illustration"
+
+    def design(system, query, **settings):
+        assert settings["channel"] == ch["id"] and not settings["notify"]
+        return '{"focus":["JPN","CHN"],"arrows":[{"from":"JPN","to":"CHN"}]}', {}
+
+    monkeypatch.setattr(subscription_runtime, "generate", design)
+    before = len(requests)
+    got = post(client, headers, job, original, "map-1", "generate", target_type="map")
+    assert got.status_code == 200, got.text
+    asset = got.json["library"]["candidates"]["1"][-1]
+    assert asset["route"] == "map" and len(requests) == before  # 地図は画像の AI を使わない

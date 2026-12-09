@@ -12,7 +12,7 @@
   let layout = 'list';
   try { if (localStorage.getItem(layoutKey) === 'grid') layout = 'grid'; } catch (_) { /* Optional preference. */ }
   const regionEditor = window.MaterialRegions?.(valid => { $('variant-submit').disabled = busy || !valid; });
-  const imageActions = window.materialChannelId === 'russia' ? $('review-image-actions') : null;
+  const imageActions = $('review-image-actions');  // 2026-12-09 から全チャンネル（それまではロシアだけ）
   const sceneTools = $('review-scene-tools');
   const sequenceTools = $('review-sequence');
   const storageKey = 'material.selection.v1.' + window.materialJobId;
@@ -607,7 +607,7 @@
         button.hidden = !row.sentence || (button.dataset.type === type && type !== 'diagram') ||
           (button.dataset.type === 'realphoto' && (data.context?.generation_settings?.allow_ai_realphoto ?? data.context?.profile?.allow_ai_realphoto) === false);
       });
-      imageActions.querySelector('[data-type="diagram"] span').textContent = type === 'diagram' ? '図解（再生成）' : '図解';
+      imageActions.querySelectorAll('[data-type="diagram"] span').forEach(span => { span.textContent = type === 'diagram' ? '図解（再生成）' : '図解'; });
       updateOperations();
     }
     if (focused) $('preview-image').src = src(focused); else $('preview-image').removeAttribute('src');
@@ -624,11 +624,10 @@
     $('review-reference').hidden = !showReference;
     $('review-grid').classList.toggle('single', !reference);
     $('review-grid').hidden = !focused; $('review-no-candidate').hidden = !!focused;
-    // 直す・候補を足す（全チャンネル）。直す・反転は見ている候補があるときだけ。別の場面の画像は、ほかの場面に候補があるときだけ。
+    // 候補を足す（全チャンネル）。別の場面の画像は、ほかの場面に候補があるときだけ。
     sceneTools.hidden = reading;
     const toolsHome = focused ? $('review-sequence').parentElement : $('review-no-candidate');
     if (sceneTools.parentElement !== toolsHome) { if (focused) $('review-sequence').before(sceneTools); else toolsHome.append(sceneTools); }
-    sceneTools.querySelectorAll('[data-needs-candidate]').forEach(button => { button.hidden = !focused || isHidden; });
     const otherImages = data.rows.some(r => String(r.no) !== reviewNo && sceneCandidates(String(r.no)).length);
     sceneTools.querySelectorAll('[data-variant="reuse"]').forEach(button => { button.hidden = !otherImages; });
     const sceneOp = sceneOperation(reviewNo);
@@ -731,10 +730,7 @@
   sceneTools.addEventListener('click', event => {
     const button = event.target.closest('button[data-variant]');
     if (!button || button.disabled || busy) return;
-    const kind = button.dataset.variant;
-    const candidate = sceneCandidates(reviewNo).find(c => c.id === reviewCandidate);
-    if (button.hasAttribute('data-needs-candidate') && (!candidate || data.library.hidden_candidates?.[candidate.id])) return;
-    variant(reviewNo, kind, kind === 'edit' || kind === 'flip' ? candidate : undefined);
+    variant(reviewNo, button.dataset.variant);
   });
   $('review-mark')?.addEventListener('click', () => {
     const candidate = sceneCandidates(reviewNo).find(c => c.id === reviewCandidate);
