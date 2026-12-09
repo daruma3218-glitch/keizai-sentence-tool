@@ -50,7 +50,7 @@ services:
       - key: OPENAI_IMAGE_MODEL
         value: "gpt-image-2.6-flare"
       - key: GEMINI_IMAGE_MODEL
-        value: "gemini-nano-banana-2.1"
+        value: "gemini-nano-banana-3"
       - key: IMAGE_API_TIMEOUT_SEC
         value: "60"
       - key: IMAGE_HARD_TIMEOUT_SEC
