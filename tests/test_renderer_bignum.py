@@ -78,7 +78,7 @@ def test_comparison_huge_number_renders(tmp_path):
 
 
 def test_comparison_long_unit_three_values_does_not_overlap():
-    """長い単位の3列比較は、数値と単位を分けてスロット内に収める。"""
+    """長い単位の3列比較でも、数値と単位の文字がスロット内に収まる。"""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -105,6 +105,75 @@ def test_comparison_long_unit_three_values_does_not_overlap():
             if 0.44 <= y <= 0.60 and text.get_text() != "vs":
                 bb = text.get_window_extent(renderer=rr)
                 assert bb.width <= slot_w * 0.82
+    finally:
+        plt.close(fig)
+
+
+def _value_and_unit_texts(fig, unit):
+    """図の中の「数」と「単位」の文字を (数, 単位) の組で返す（単位の文字列で探す）。"""
+    units = [t for t in fig.texts if t.get_text() == unit]
+    pairs = []
+    for u in units:
+        same_line = [t for t in fig.texts if t is not u and t.get_text() != "vs"
+                     and abs(t.get_position()[1] - u.get_position()[1]) < 1e-9
+                     and t.get_position()[0] < u.get_position()[0]]
+        assert same_line, "単位と同じ行に数がない"
+        num = max(same_line, key=lambda t: t.get_position()[0])
+        pairs.append((num, u))
+    return pairs
+
+
+def test_big_number_unit_same_line_same_color_smaller():
+    """2026-12-09 さゆみさん：数と単位は同じ行・同じ色、単位は小さく（下の行に別の色で書かない）。"""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    spec = {"chart_type": "big_number", "title": "値上げ率", "unit": "%", "value": 12.5,
+            "series": [{"label": "コーヒー1杯", "value": 12.5}]}
+    fig = plt.figure(figsize=(renderer._W_IN, renderer._H_IN), dpi=renderer._DPI)
+    try:
+        renderer._draw_big_number(fig, spec, THEME)
+        fig.canvas.draw()
+        rr = fig.canvas.get_renderer()
+        [(num, unit)] = _value_and_unit_texts(fig, "%")
+        assert num.get_text() == "12.5"
+        assert num.get_color() == unit.get_color() == THEME["main"]
+        assert unit.get_fontsize() < num.get_fontsize()
+        assert num.get_verticalalignment() == unit.get_verticalalignment() == "baseline"
+        bn, bu = num.get_window_extent(renderer=rr), unit.get_window_extent(renderer=rr)
+        assert bn.x1 <= bu.x0 + 1, "単位は数の右に続ける"
+        assert abs(bn.y0 - bu.y0) < bn.height * 0.35, "数と単位は同じ高さの行"
+        assert bu.x1 <= fig.bbox.width * 0.96
+    finally:
+        plt.close(fig)
+
+
+def test_comparison_value_unit_one_line_fits_slot():
+    """長い単位でも、各列の「数＋単位」は1行・同じ色で列に収まる（隣に食い込まない）。"""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    unit = "ドル／1000立方メートル"
+    spec = {"chart_type": "comparison", "title": "天然ガス価格の比較", "unit": unit,
+            "highlight_index": 0,
+            "series": [{"label": "ロシア供給価格", "value": 129},
+                       {"label": "EU市場価格（下限）", "value": 350},
+                       {"label": "EU市場価格（上限）", "value": 430}]}
+    fig = plt.figure(figsize=(renderer._W_IN, renderer._H_IN), dpi=renderer._DPI)
+    try:
+        renderer._draw_comparison(fig, spec, THEME)
+        fig.canvas.draw()
+        rr = fig.canvas.get_renderer()
+        slot_w = fig.bbox.width / 3
+        pairs = sorted(_value_and_unit_texts(fig, unit), key=lambda p: p[0].get_position()[0])
+        assert [p[0].get_text() for p in pairs] == ["129", "350", "430"]
+        for i, (num, u) in enumerate(pairs):
+            assert num.get_color() == u.get_color()
+            assert u.get_fontsize() < num.get_fontsize()
+            bn, bu = num.get_window_extent(renderer=rr), u.get_window_extent(renderer=rr)
+            assert bu.x1 - bn.x0 <= slot_w * 0.82
+            assert bn.x0 >= slot_w * i - 1 and bu.x1 <= slot_w * (i + 1) + 1
+        assert pairs[0][0].get_color() == THEME["accent"]  # 強調する列は数も単位も同じ強調色
     finally:
         plt.close(fig)
 

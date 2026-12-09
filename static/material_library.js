@@ -4,6 +4,13 @@
   const poseNames = {pointing:'指差し', thinking:'考える', surprised:'驚く', explaining:'両手で説明', good:'グッド'};
   const base = '/api/material-jobs/' + encodeURIComponent(window.materialJobId);
   let data = null, filter = 'all', busy = false, operation = null, flagNo = '', initialView = true, canSavePosition = false;
+  // 一覧で採用・順番を変えた候補。描き直した後も帯の中に見えるようにする（採用中は左へ移るため）。
+  let revealCandidate = null;
+  // 一覧の見せ方（2026-12-09 三者MTG）：センテンスごと（候補を横に並べる）／グリッド（大きな絵と原稿を並べ、
+  // 押すと「大きく比較・採用」を開く＝図解スタジオの選び方）。このブラウザに覚える。
+  const layoutKey = 'material.layout.v1';
+  let layout = 'list';
+  try { if (localStorage.getItem(layoutKey) === 'grid') layout = 'grid'; } catch (_) { /* Optional preference. */ }
   const regionEditor = window.MaterialRegions?.(valid => { $('variant-submit').disabled = busy || !valid; });
   const imageActions = window.materialChannelId === 'russia' ? $('review-image-actions') : null;
   const sequenceTools = $('review-sequence');
@@ -235,6 +242,41 @@
     if (regionEditor && !regionEditor.valid()) $('variant-submit').disabled = true;
     updateOperations();
   }
+  // グリッドの1枚（2026-12-09）。採用中の画像（なければ一番新しい候補）を大きく、原稿を下に。押すと「大きく比較・採用」。
+  function gridCard(row, lib) {
+    const no = String(row.no), ids = MaterialView.selectedIds(lib, no), mode = display(row);
+    const list = MaterialView.displayOrder(sceneCandidates(no), ids), shown = list[0];
+    const selectionState = MaterialView.state(row, lib), open = comments.openScenes.get(no);
+    const placeholder = text => '<span class="grid-placeholder">' + text + '</span>';
+    const media = mode === 'hold' ? placeholder('前の素材を継続') : mode === 'none' ? placeholder('素材なし') :
+      shown ? '<img loading="lazy" src="' + src(shown) + '" alt="' + esc(shown.label) + '">' : placeholder('候補なし');
+    return '<article tabindex="-1" class="scene grid-scene" data-tone="' + StudioStatus.describe(selectionState).tone + '" data-selection-tone data-no="' + esc(no) + '">' +
+      '<button type="button" class="grid-image" data-action="compare" data-candidate="' + esc(shown?.id || '') + '" aria-label="' + esc('No.' + no + 'を大きく比較・採用') + '">' + media +
+      (ids.length > 1 ? '<span class="grid-count">' + ids.length + '枚を採用</span>' : '') + '</button>' +
+      '<div class="grid-caption"><span class="scene-number">' + esc(no.padStart(3,'0')) + '</span><span class="selection-state">' + StudioStatus.html(selectionState) + '</span>' +
+      '<span class="scene-comments">' + (open ? StudioStatus.html('attention', '未対応コメント ' + open) : '') + '</span>' +
+      '<span class="hint grid-candidates">候補 ' + list.length + '</span></div>' +
+      '<p class="sentence">' + esc(row.sentence) + '</p>' +
+      (lib.flags[no] ? '<p class="hint flag-label">' + esc(lib.flags[no]) + '</p>' : '') +
+      '<p class="scene-operation status-text" role="status" aria-live="polite" hidden></p></article>';
+  }
+  // 章ごとのページ（2026-12-09）。章の札で切り替え、一覧の下に前後の章へのボタンを出す。
+  function drawChapterTabs(chapters, rows, lib) {
+    const tabs = $('chapter-tabs'), pager = $('chapter-pager'), current = $('chapter-filter').value;
+    tabs.hidden = chapters.size < 2;
+    if (tabs.hidden) { pager.hidden = true; return; }
+    const pendingIn = id => rows.filter(row => MaterialView.chapter(row) === id && display(row) === 'image' && !lib.selections[String(row.no)]).length;
+    const tab = (id, label, count, pendingCount) => '<button type="button" data-chapter="' + esc(id) + '" aria-pressed="' + (current === id) + '">' +
+      '<strong>' + esc(label) + '</strong><small>' + count + '場面' + (pendingCount ? ' · 未採用 ' + pendingCount : '') + '</small></button>';
+    const pendingAll = rows.filter(row => display(row) === 'image' && !lib.selections[String(row.no)]).length;
+    tabs.innerHTML = tab('', 'すべての章', rows.length, pendingAll) + [...chapters].map(([id, label]) =>
+      tab(id, label, rows.filter(row => MaterialView.chapter(row) === id).length, pendingIn(id))).join('');
+    const ids = [...chapters.keys()], index = ids.indexOf(current);
+    pager.hidden = index < 0;
+    if (index < 0) return;
+    pager.innerHTML = (index > 0 ? '<button type="button" class="button" data-chapter="' + esc(ids[index - 1]) + '">← ' + esc(chapters.get(ids[index - 1])) + '</button>' : '<span></span>') +
+      (index < ids.length - 1 ? '<button type="button" class="button dark" data-chapter="' + esc(ids[index + 1]) + '">' + esc(chapters.get(ids[index + 1])) + ' →</button>' : '<span class="hint">最後の章です</span>');
+  }
   function draw() {
     if (!data) return;
     // Replacing the textarea ends an active IME session, even if focus is restored.
@@ -281,25 +323,30 @@
     const chapters = new Map(rows.map(row => [MaterialView.chapter(row), row.chapter_title || (row.chapter_index != null ? '第' + row.chapter_index + '章' : '章の情報なし')]));
     $('chapter-filter').innerHTML = '<option value="">すべての章</option>' + [...chapters].map(([id, label]) => '<option value="' + esc(id) + '">' + esc(label) + '</option>').join('');
     $('chapter-filter').value = chapters.has(selectedChapter) ? selectedChapter : '';
+    drawChapterTabs(chapters, rows, lib);
     document.querySelectorAll('[data-filter]').forEach(button => { const active = button.dataset.filter === filter; button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active)); });
     const visible = rows.filter(row => MaterialView.matches(row, lib, currentView()));
     firstCommentRow = visible.find(row => sceneCandidates(row.no).length);
     if (pending && !MaterialView.nextPending(rows, lib, '', currentView())) $('review-next').textContent = 'この範囲の素材を見直す';
     $('visible-count').textContent = visible.length + ' / ' + rows.length + ' 場面を表示';
+    // 候補の帯の横位置を場面ごとに保つ。採用中が左・新しい候補ほど左に並ぶ（2026-12-09）ので、
+    // 見ていた候補を同じ位置に戻し、新しく増えた候補・いま採用した候補は帯の中に見えるようにする。
     const list = $('rows'), stripPositions = new Map();
     for (const strip of list.querySelectorAll('.candidate-strip')) {
-      const left = strip.scrollLeft;
-      if (left > 0) stripPositions.set(strip.parentElement.dataset.no, {
-        left, atEnd:strip.scrollWidth - strip.clientWidth - left <= 2
+      const box = strip.getBoundingClientRect();
+      const cards = [...strip.querySelectorAll('.candidate')];
+      const anchor = cards.find(card => card.getBoundingClientRect().right > box.left + 1);
+      stripPositions.set(strip.parentElement.dataset.no, {
+        left:strip.scrollLeft, ids:new Set(cards.map(card => card.dataset.candidate)),
+        anchor:anchor?.dataset.candidate || '', delta:anchor ? box.left - anchor.getBoundingClientRect().left : 0
       });
     }
+    list.classList.toggle('grid-layout', layout === 'grid');
+    document.querySelectorAll('[data-layout]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.layout === layout)));
     list.innerHTML = visible.map(row => {
+      if (layout === 'grid') return gridCard(row, lib);
       const no = String(row.no), ids = MaterialView.selectedIds(lib, no), mode = display(row);
-      const candidates = sceneCandidates(no);
-      if (sequenceTools && ids.length > 1) {
-        const order = new Map(ids.map((id, index) => [id, index]));
-        candidates.sort((a, b) => (order.get(a.id) ?? ids.length) - (order.get(b.id) ?? ids.length));
-      }
+      const candidates = MaterialView.displayOrder(sceneCandidates(no), ids);
       const hiddenInScene = (lib.candidates[no] || []).filter(c => lib.hidden_candidates?.[c.id]).length;
       const selectionState = MaterialView.state(row, lib);
       return '<article tabindex="-1" class="scene" data-tone="' + StudioStatus.describe(selectionState).tone + '" data-selection-tone data-no="' + esc(no) + '"><div class="scene-caption"><div><span class="scene-number">' +
@@ -333,14 +380,30 @@
             (c.web_source_url ? '<a class="hint" href="' + esc(/^https?:\/\//.test(c.web_source_url) ? c.web_source_url : '#') + '" target="_blank" rel="noopener">出典を確認 ↗</a>' : '') +
             '</div></div>';
         }).join('') + '<div class="add-candidate"><span>＋</span><strong>' + (candidates.length ? '別の案も比べる' : 'この場面の素材を追加') + '</strong>' +
-        '<button class="button" data-action="generate">候補を生成</button><button class="text-button" data-action="upload">画像を取り込む</button></div></div></article>';
+        '<button class="button" data-action="generate">候補を生成</button><button class="text-button" data-action="upload">画像を取り込む</button>' +
+        '<button class="text-button" data-action="reuse">別の場面の画像を使う</button></div></div></article>';
     }).join('') || '<div class="empty"><p>' + (rows.length ? '該当する場面がありません。絞り込みを解除して確認できます。' : '原稿を解析中、またはまだ素材がありません。「詳しい進捗・手直し」から確認できます。') + '</p></div>';
     if (stripPositions.size) {
       for (const strip of list.querySelectorAll('.candidate-strip')) {
-        const position = stripPositions.get(strip.parentElement.dataset.no);
-        if (position) strip.scrollLeft = position.atEnd ? strip.scrollWidth : position.left;
+        const no = strip.parentElement.dataset.no, position = stripPositions.get(no);
+        if (!position) continue;
+        const cards = [...strip.querySelectorAll('.candidate')];
+        const anchor = cards.find(card => card.dataset.candidate === position.anchor);
+        if (anchor) {
+          strip.scrollLeft = 0;
+          strip.scrollLeft = anchor.getBoundingClientRect().left - strip.getBoundingClientRect().left + position.delta;
+        } else strip.scrollLeft = position.left;
+        const added = cards.find(card => !position.ids.has(card.dataset.candidate));
+        const acted = revealCandidate?.no === no ? cards.find(card => card.dataset.candidate === revealCandidate.id) : null;
+        const target = added || acted;
+        if (target) {
+          const box = strip.getBoundingClientRect(), rect = target.getBoundingClientRect();
+          if (rect.left < box.left) strip.scrollLeft -= box.left - rect.left;
+          else if (rect.right > box.right) strip.scrollLeft += rect.right - box.right;
+        }
       }
     }
+    revealCandidate = null;
     const operations = Object.values(lib.requests);
     const requested = operations.reduce((n, op) => n + (op.requested_images || 0), 0);
     $('cost-note').textContent = 'この画面からの追加生成：' + requested + ' 案を依頼。金額は未集計です。利用先の請求と照合して振り返ります。';
@@ -375,7 +438,7 @@
     if (current && current.state !== 'failed') return;
     const row = data.rows.find(row => String(row.no) === no);
     operation = {no, kind, candidate_id:candidate?.id || '', request_id:crypto.randomUUID().replaceAll('-',''), revision:data.library.revision};
-    const labels = {generate:'別の候補を作る', edit:'この候補を手直し', flip:'左右を反転した候補を追加', upload:'画像を候補に取り込む'};
+    const labels = {generate:'別の候補を作る', edit:'この候補を手直し', flip:'左右を反転した候補を追加', upload:'画像を候補に取り込む', reuse:'別の場面の画像を使う'};
     $('variant-title').textContent = labels[kind];
     $('variant-scene').textContent = row.sentence;
     $('instruction').value = ''; $('image-file').value = ''; $('variant-count').value = '1';
@@ -391,26 +454,65 @@
     $('count-field').hidden = !ai;
     $('variant-preview').hidden = !candidate;
     if (candidate) $('variant-preview').src = src(candidate);
-    $('variant-submit').textContent = ai ? '候補を生成する' : kind === 'flip' ? '反転して追加' : '取り込む';
+    $('variant-submit').textContent = ai ? '候補を生成する' : kind === 'flip' ? '反転して追加' : kind === 'reuse' ? 'この場面の候補に入れる' : '取り込む';
+    $('variant-submit').disabled = busy;
     regionEditor?.reset(kind === 'edit' && !!candidate, selectRegion);
     $('variant-help').textContent = kind === 'flip' ? '画像内の文字も反転します。文字がある素材は、指示して手直ししてください。元の候補は残ります。' :
+      kind === 'reuse' ? '画像代はかかりません。選んだ画像をこの場面の候補に入れます。入れた後は、採用・2枚目として追加・「この画像を直す」・編集への指示が使えます。元の場面の画像はそのまま残ります。' :
       ai ? '画像生成を実行します（利用先の従量料金が発生します）。元の候補・採用状態は残ります。' : '元の候補を残して取り込みます。PNG・JPEG・WebPに対応しています。';
+    $('reuse-field').hidden = kind !== 'reuse';
+    if (kind === 'reuse' && !openReuse(no)) return;
     $('variant-dialog').showModal();
   }
+  // 別の場面の画像を、この場面の候補に入れる（2026-12-09 さゆみさん「16で作った画像を35で使いたい」）。
+  // 直前の場面から順に、候補がある場面を選べるようにする。並びは一覧と同じ（採用中が左・残りは新しい順）。
+  function openReuse(no) {
+    const scenes = data.rows.filter(row => String(row.no) !== no && sceneCandidates(String(row.no)).length);
+    if (!scenes.length) { Studio.notice('ほかの場面に使える画像がありません。', true); operation = null; return false; }
+    const before = scenes.filter(row => Number(row.no) < Number(no));
+    $('reuse-scene').innerHTML = scenes.map(row => '<option value="' + esc(String(row.no)) + '">' +
+      esc('No.' + String(row.no).padStart(3,'0') + ' · ' + String(row.sentence || '').slice(0, 28)) + '</option>').join('');
+    $('reuse-scene').value = String((before.at(-1) || scenes[0]).no);
+    drawReuseOptions();
+    return true;
+  }
+  function drawReuseOptions() {
+    if (!operation || operation.kind !== 'reuse') return;
+    const sourceNo = $('reuse-scene').value, ids = MaterialView.selectedIds(data.library, sourceNo);
+    const list = MaterialView.displayOrder(sceneCandidates(sourceNo), ids);
+    operation.source_no = sourceNo;
+    if (!list.some(c => c.id === operation.candidate_id)) operation.candidate_id = list[0]?.id || '';
+    $('reuse-options').innerHTML = list.map(c => {
+      const position = ids.indexOf(c.id), checked = c.id === operation.candidate_id;
+      return '<button type="button" class="reuse-option" role="radio" aria-checked="' + checked + '" data-id="' + esc(c.id) + '">' +
+        '<img loading="lazy" src="' + src(c) + '" alt=""><span>' + esc(position >= 0 ? '採用中 ' + MaterialView.imageNumber(sourceNo, position) : c.label) + '</span></button>';
+    }).join('');
+    $('variant-submit').disabled = busy || !operation.candidate_id;
+  }
+  $('reuse-scene').addEventListener('change', () => { if (operation) operation.candidate_id = ''; drawReuseOptions(); });
+  $('reuse-options').addEventListener('click', event => {
+    const option = event.target.closest('.reuse-option');
+    if (!option || !operation) return;
+    operation.candidate_id = option.dataset.id;
+    drawReuseOptions();
+  });
   $('rows').addEventListener('click', event => {
     const button = event.target.closest('button[data-action]'); if (!button || busy) return;
     const no = button.closest('.scene').dataset.no, action = button.dataset.action;
-    const id = button.closest('.candidate')?.dataset.candidate;
+    const id = button.closest('.candidate')?.dataset.candidate || button.dataset.candidate;
     const candidate = (data.library.candidates[no] || []).find(c => c.id === id);
     if (action === 'preview' || action === 'compare' || action === 'comments') {
       openReview(no, candidate?.id, action === 'comments' ? 'comments' : 'compare');
-    } else if (['generate','edit','flip','upload'].includes(action)) variant(no, action, candidate);
+    } else if (['generate','edit','flip','upload','reuse'].includes(action)) variant(no, action, candidate);
     else if (action === 'flag') {
       flagNo = no;
       $('flag-note').value = data.library.flags[no] || '';
       $('clear-flag').hidden = !data.library.flags[no];
       $('flag-dialog').showModal();
-    } else select(no, action, id);
+    } else {
+      if (id) revealCandidate = {no, id};
+      select(no, action, id);
+    }
   });
   $('show-hidden-candidates').addEventListener('change', () => draw());
 
@@ -666,6 +768,8 @@
     const scene = [...document.querySelectorAll('.scene')].find(el => el.dataset.no === reviewNo);
     const trigger = reviewDialog.dataset.mode === 'comments' && reviewTrigger?.isConnected && reviewTrigger;
     (trigger || scene || $('review-next')).focus({preventScroll:true});
+    // 拡大画面で前後の場面へ移った後も、閉じた時に一覧のその場面が見えるようにする
+    if (!trigger && scene) scene.scrollIntoView({block:'nearest', behavior:'instant'});
   });
   $('variant-form').addEventListener('submit', async event => {
     event.preventDefault(); if (busy || !operation) return;
@@ -689,7 +793,7 @@
     setBusy(true);
     $('operation-state').hidden = false; $('operation-state').textContent = '候補を作成しています。このままお待ちください。';
     // 生成・手直しは時間がかかるので「受け付け → 問い合わせ」で待つ（左右反転・取り込みはすぐ終わるので今までどおり）
-    try { applyPayload(await Studio.api(base + '/variant', {method:'POST', body})); Studio.notice('候補を追加しました。比べてから採用できます。'); }
+    try { applyPayload(await Studio.api(base + '/variant', {method:'POST', body})); Studio.notice(submitted.kind === 'reuse' ? '場面' + submitted.source_no + 'の画像を候補に入れました。採用するか、2枚目として追加できます。' : '候補を追加しました。比べてから採用できます。'); }
     catch (error) { Studio.notice(error.message, true); }
     finally { setBusy(false); await refresh(); }
   });
@@ -801,6 +905,32 @@
   }));
   $('search').addEventListener('input', () => { draw(); savePosition(); });
   $('chapter-filter').addEventListener('change', () => { draw(); savePosition(); });
+  document.querySelectorAll('[data-layout]').forEach(button => button.addEventListener('click', () => {
+    if (layout === button.dataset.layout) return;
+    const anchor = [...document.querySelectorAll('#rows .scene')].find(el => el.getBoundingClientRect().bottom > 0);
+    layout = button.dataset.layout;
+    try { localStorage.setItem(layoutKey, layout); } catch (_) { /* Optional preference. */ }
+    draw();
+    // 見ていた場面のあたりを表示したまま切り替える
+    const scene = anchor && [...document.querySelectorAll('#rows .scene')].find(el => el.dataset.no === anchor.dataset.no);
+    scene?.scrollIntoView({block:'start', behavior:'instant'});
+  }));
+  function showChapter(id) {
+    $('chapter-filter').value = id;
+    draw(); savePosition();
+    // 章の札が上の固定欄（.selection-toolbar）の下にすぐ見える位置へ
+    const bar = document.querySelector('.selection-toolbar')?.getBoundingClientRect().bottom || 0;
+    const top = $('chapter-tabs').getBoundingClientRect().top;
+    if (top < bar || top > window.innerHeight * 0.6) window.scrollBy({top:top - bar - 12, behavior:'instant'});
+  }
+  $('chapter-tabs').addEventListener('click', event => {
+    const button = event.target.closest('button[data-chapter]');
+    if (button && !busy) showChapter(button.dataset.chapter);
+  });
+  $('chapter-pager').addEventListener('click', event => {
+    const button = event.target.closest('button[data-chapter]');
+    if (button && !busy) showChapter(button.dataset.chapter);
+  });
   $('clear-view').addEventListener('click', () => { filter = 'all'; $('search').value = ''; $('chapter-filter').value = ''; draw(); savePosition(); });
   $('restore-view').addEventListener('click', () => {
     if (!lastVisit) return;

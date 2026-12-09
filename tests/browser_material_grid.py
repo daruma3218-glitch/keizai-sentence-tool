@@ -1,0 +1,104 @@
+"""グリッドの一覧と章ごとのページ（2026-12-09 三者MTG）を、合成データの Chrome で確かめる。
+
+- 「グリッド」で大きな絵と原稿が並び、絵を押すと「大きく比較・採用」が開いて前後の場面へ移れる
+- 採用中の画像がグリッドの絵になる。切り替えはこのブラウザに残り、「センテンスごと」に戻せる
+- 章の札で章を切り替え、一覧の下の「次の章」で次の章へ進める
+外へは送らない（同じ住所の GET と採用の保存だけを通す）。
+"""
+from urllib.parse import urlsplit
+
+from PIL import Image
+from playwright.sync_api import expect
+
+import material_store as store
+
+
+def seed_chapters(root, job):
+    d = root / "output" / job
+    (d / "images").mkdir(parents=True)
+    rows = [{"no": i, "chapter_index": 1 if i <= 3 else 2, "chapter_title": "物価のしくみ" if i <= 3 else "これからの暮らし",
+             "sentence": f"場面{i}の原稿です。", "display": "image", "status": "ok", "filename": f"{i}.png"}
+            for i in range(1, 7)]
+    store.save(d / "material_context.json", {"source_channel_id": "keizai", "title": "合成データ｜グリッド", "profile": {}})
+    store.save(d / "job.json", {"status": "completed", "channel_id": "keizai"})
+    store.save(d / "rows_progress.json", {"rows": rows})
+    lib = store.load_library(d)
+    for i in range(1, 7):
+        for n in range(2):
+            path = d / "images" / f"{i}-{n}.png"
+            Image.new("RGB", (64, 36), (40 * i % 255, 90 + 60 * n, 150)).save(path)
+            store.snapshot(d, lib, i, path, f"候補{n + 1}")
+    first = lib["candidates"]["1"][0]
+    lib["selections"]["1"] = first["id"]
+    store.commit_library(d, lib, "fixture")
+    return d, first["id"]
+
+
+def exercise_grid(browser, origin, root, width):
+    job = f"grid{width}"
+    _, adopted = seed_chapters(root, job)
+    errors = []
+    context = browser.new_context(viewport={"width": width, "height": 900}, service_workers="block")
+    page = context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def local_only(route):
+        parsed = urlsplit(route.request.url)
+        if parsed.netloc == urlsplit(origin).netloc and (route.request.method == "GET" or parsed.path.endswith(("/sync", "/selection"))):
+            return route.continue_()
+        errors.append(parsed.path)
+        route.abort()
+
+    context.route("**/*", local_only)
+    try:
+        page.goto(f"{origin}/materials/jobs/{job}")
+        expect(page.locator("#rows .candidate-strip")).to_have_count(6)
+        page.locator('[data-layout="grid"]').click()
+        cards = page.locator("#rows.grid-layout .grid-scene")
+        expect(cards).to_have_count(6)
+        expect(page.locator("#rows .candidate-strip")).to_have_count(0)
+        # 採用中の画像が場面1の絵。採用していない場面は一番新しい候補。
+        first = cards.nth(0).locator(".grid-image")
+        assert first.get_attribute("data-candidate") == adopted
+        latest = store.load_library(root / "output" / job)["candidates"]["2"][-1]["id"]
+        assert cards.nth(1).locator(".grid-image").get_attribute("data-candidate") == latest
+        expect(cards.nth(1).locator(".sentence")).to_have_text("場面2の原稿です。")
+        # 押すと「大きく比較・採用」。前後の場面へ移れる。
+        cards.nth(1).locator(".grid-image").click()
+        dialog = page.locator("#preview-dialog")
+        expect(dialog).to_be_visible()
+        expect(page.locator("#review-sentence")).to_have_text("場面2の原稿です。")
+        page.locator("#review-next-scene").click()
+        expect(page.locator("#review-sentence")).to_have_text("場面3の原稿です。")
+        page.locator("#review-more summary").click()
+        with page.expect_response(lambda r: r.url.endswith("/selection") and r.ok):
+            page.locator("#review-adopt").click()
+        dialog.locator('[data-close="preview-dialog"]').click()
+        expect(cards.nth(2)).to_be_focused()
+        expect(cards.nth(2).locator(".selection-state")).to_contain_text("採用")
+        # 章の札：章2だけを表示し、前の章へ戻れる
+        tabs = page.locator("#chapter-tabs button")
+        expect(tabs).to_have_count(3)
+        tabs.nth(2).click()
+        expect(cards).to_have_count(3)
+        expect(cards.nth(0).locator(".sentence")).to_have_text("場面4の原稿です。")
+        pager = page.locator("#chapter-pager")
+        expect(pager.get_by_role("button")).to_have_text("← 物価のしくみ")
+        pager.get_by_role("button").click()
+        expect(cards).to_have_count(3)
+        # 切り替えた後、章の札が上の固定欄に隠れていない
+        bar = page.evaluate("document.querySelector('.selection-toolbar').getBoundingClientRect().bottom")
+        assert page.evaluate("document.getElementById('chapter-tabs').getBoundingClientRect().top") >= bar - 1
+        expect(cards.nth(0).locator(".sentence")).to_have_text("場面1の原稿です。")
+        expect(pager.get_by_role("button")).to_have_text("これからの暮らし →")
+        # 切り替えは覚える。開き直してもグリッド。センテンスごとに戻せる。
+        page.reload()
+        expect(page.locator("#rows.grid-layout .grid-scene")).not_to_have_count(0)
+        page.locator('[data-layout="list"]').click()
+        expect(page.locator("#rows .candidate-strip")).not_to_have_count(0)
+        overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow <= 1, f"横にはみ出し {overflow}px"
+        assert not errors, errors
+        print(f"Chrome {width}px: grid, popup navigation, chapter pages and saved layout passed", flush=True)
+    finally:
+        context.close()

@@ -435,6 +435,9 @@ def _build_user_block(user_instructions: str, style_preset: str, style_lock: boo
             "- 書物・地球儀・分析装置・建築など、教育/分析のシンボルで表現する"
         ),
     }
+    # ロシア解体新書の「図解スタジオと同じ絵」（2026-12-09）。図解スタジオの指示をそのまま渡す。
+    from zukai_style import PRESET as ZUKAI_PRESET, PROMPTER_BLOCK_JA as ZUKAI_BLOCK
+    style_descriptions[ZUKAI_PRESET] = ZUKAI_BLOCK
     blocks.append(style_descriptions.get(style_preset, style_descriptions["flat_infographic"]))
     return "\n\n".join(blocks)
 

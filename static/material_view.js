@@ -6,6 +6,16 @@
     .filter(c => includeHidden || !lib.hidden_candidates?.[c.id]);
   const selectedIds = (lib, no) => lib.selections[no] ? [lib.selections[no], ...(lib.additional_selections?.[no] || [])] : [];
   const imageNumber = (no, index) => index ? no + '-' + (index + 1) : String(no);
+  // 一覧での候補の並び（2026-12-09 さゆみさん・社長「一番左に採用、残りは新しい順」）。
+  // 採用中の画像を採用の順に左へ、残りは新しく足した候補ほど左へ。保存の順（古い順）は変えない。
+  function displayOrder(list, ids) {
+    const chosen = new Map((ids || []).map((id, index) => [id, index]));
+    return (list || []).map((c, index) => ({c, index})).sort((a, b) => {
+      const pa = chosen.has(a.c.id), pb = chosen.has(b.c.id);
+      if (pa || pb) return pa && pb ? chosen.get(a.c.id) - chosen.get(b.c.id) : pa ? -1 : 1;
+      return b.index - a.index;
+    }).map(item => item.c);
+  }
   function state(row, lib) {
     const no = String(row.no);
     if (lib.flags[no]) return 'flagged';
@@ -51,7 +61,7 @@
       offset:Number.isFinite(value.offset) ? Math.max(-5000, Math.min(5000, value.offset)) : 0,
       y:Number.isFinite(value.y) ? Math.max(0, value.y) : 0};
   }
-  const api = {mode, chapter, state, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber};
+  const api = {mode, chapter, state, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, displayOrder};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MaterialView = api;
 })(typeof window === 'object' ? window : {});

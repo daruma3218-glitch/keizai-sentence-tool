@@ -157,6 +157,61 @@ def _fit_fontsize(fig, s: str, max_w_frac: float, base_size: float,
     return max(min_size, base_size * target / w)
 
 
+# 数と単位の大きさの比（2026-12-09 さゆみさん「数と単位の色が違う・改行されてるのがすごい気になる」
+# 「単位がちっちゃくなってるのめっちゃいい」）。数と単位は同じ行・同じ色で、単位だけ小さく書く。
+UNIT_SIZE_RATIO = 0.5
+
+
+def _text_width_px(fig, s: str, size: float, weight: str = "bold") -> float:
+    """文字列の実寸の幅（ピクセル）。計測できない時は文字数から広めに概算する。"""
+    if not s:
+        return 0.0
+    try:
+        renderer = fig.canvas.get_renderer()
+        t = fig.text(0.5, 0.5, s, fontsize=size, fontweight=weight)
+        try:
+            w = t.get_window_extent(renderer=renderer).width
+        finally:
+            t.remove()
+        if w and w > 0:
+            return float(w)
+    except Exception:
+        pass
+    return len(s) * size * 0.7 * fig.dpi / 72
+
+
+def _value_unit_size(fig, num_str: str, unit: str, max_w_frac: float,
+                     base_size: float, min_size: float) -> float:
+    """「数＋小さな単位」を1行で max_w_frac に収める、数の文字の大きさ。"""
+    fig_w_px = fig.get_size_inches()[0] * fig.dpi
+    target = max_w_frac * fig_w_px
+    total = (_text_width_px(fig, num_str, base_size)
+             + _text_width_px(fig, str(unit or ""), base_size * UNIT_SIZE_RATIO))
+    if total <= 0 or total <= target:
+        return base_size
+    return max(min_size, base_size * target / total)
+
+
+def _draw_value_with_unit(fig, cx: float, cy: float, num_str: str, unit: str,
+                          size: float, color: str):
+    """数と単位を同じ行・同じ色で、横の中心 cx・縦の中心 cy に書く（単位は小さく、下の線をそろえる）。"""
+    unit = str(unit or "")
+    usize = size * UNIT_SIZE_RATIO
+    fig_w_px = fig.get_size_inches()[0] * fig.dpi
+    fig_h_px = fig.get_size_inches()[1] * fig.dpi
+    wn = _text_width_px(fig, num_str, size)
+    wu = _text_width_px(fig, unit, usize) if unit else 0.0
+    gap = size * 0.04 * fig.dpi / 72 if unit else 0.0
+    left = cx - (wn + gap + wu) / 2 / fig_w_px
+    # 数字の高さ（約0.72em）の真ん中を cy に置く。単位も同じ下の線に乗せる。
+    baseline = cy - (0.36 * size * fig.dpi / 72) / fig_h_px
+    fig.text(left, baseline, num_str, ha="left", va="baseline",
+             fontsize=size, fontweight="bold", color=color, zorder=Z_TEXT)
+    if unit:
+        fig.text(left + (wn + gap) / fig_w_px, baseline, unit, ha="left", va="baseline",
+                 fontsize=usize, fontweight="bold", color=color, zorder=Z_TEXT)
+
+
 def _series(spec: dict):
     """series を [(label, value)] に正規化。value は数値化できるものだけ。"""
     out = []
@@ -354,17 +409,11 @@ def _draw_big_number(fig, spec: dict, theme: dict):
     if val is None:
         raise ValueError("big_number: 値がない")
     unit = spec.get("unit", "")
-    # 巨大数字は 億/万 表記＋実寸で図幅90%に収める（桁あふれ・見間違い防止）
+    # 巨大数字は 億/万 表記＋実寸で図幅90%に収める（桁あふれ・見間違い防止）。
+    # 単位は数と同じ行・同じ色で小さく添える（2026-12-09 さゆみさん。以前は下の行に別の色で書いていた）。
     num_str = _fmt_num_jp(val)
-    nsize = _fit_fontsize(fig, num_str, 0.90, 260, 70)
-    fig.text(0.5, 0.50, num_str, ha="center", va="center",
-             fontsize=nsize, fontweight="bold", color=theme["main"],
-             zorder=Z_TEXT)
-    if unit:
-        usize = _fit_fontsize(fig, unit, 0.5, 64, 30)
-        fig.text(0.5, 0.30, unit, ha="center", va="center",
-                 fontsize=usize, fontweight="bold", color=theme["accent"],
-                 zorder=Z_TEXT)
+    nsize = _value_unit_size(fig, num_str, unit, 0.90, 260, 70)
+    _draw_value_with_unit(fig, 0.5, 0.48, num_str, unit, nsize, theme["main"])
     if label:
         lsize = _fit_fontsize(fig, label, 0.9, 46, 24, weight="normal")
         fig.text(0.5, 0.20, label, ha="center", va="center",
@@ -381,40 +430,28 @@ def _draw_comparison(fig, spec: dict, theme: dict):
     if len(data) < 2:
         raise ValueError("comparison: 2つ以上の値が必要")
     data = data[:3]  # 最大3
-    unit = spec.get("unit", "")
+    unit = str(spec.get("unit", "") or "")
     hi = spec.get("highlight_index")
     n = len(data)
     slot = 1.0 / n
-    # 単位が長い（例: ドル/1000立方メートル）場合は、数値と単位を分ける。
-    # 1行で「350ドル/1000立方メートル」を3列並べると、隣の値と必ず衝突するため。
-    split_value_unit = bool(unit) and (n >= 3 or len(str(unit)) >= 5)
-    if split_value_unit:
-        val_texts = [_fmt_num_jp(val) for (_, val) in data]
-        unit_text = str(unit)
-        vsize = min(_fit_fontsize(fig, t, slot * 0.78, 132, 44) for t in val_texts)
-        usize = _fit_fontsize(fig, unit_text, slot * 0.78, 34, 16, weight="normal")
-    else:
-        val_texts = [_fmt_val_jp(val, unit) for (_, val) in data]
-        vsize = min(_fit_fontsize(fig, t, slot * 0.78, 150, 34) for t in val_texts)
-        unit_text = ""
-        usize = 0
+    # 数と単位は同じ行・同じ色で、単位だけ小さく書く（2026-12-09 さゆみさん）。
+    # 以前は単位が長い（例: ドル/1000立方メートル）か3列の時に、単位を下の行へ別の色で分けていた。
+    # 今は「数＋小さな単位」の幅を列の78%に収まるまで小さくして、隣の値と重ならないようにする。
+    val_texts = [_fmt_num_jp(val) for (_, val) in data]
+    vsize = min(_value_unit_size(fig, t, unit, slot * 0.78, 150, 30) for t in val_texts)
     # ラベルもスロット90%に収める
     lsize = min(_fit_fontsize(fig, lab, slot * 0.9, 44, 22, weight="normal")
                 for (lab, _) in data)
     for i, (label, val) in enumerate(data):
         cx = slot * (i + 0.5)
         color = theme["accent"] if (isinstance(hi, int) and i == hi) else theme["main"]
-        fig.text(cx, 0.57 if split_value_unit else 0.54, val_texts[i], ha="center", va="center",
-                 fontsize=vsize, fontweight="bold", color=color, zorder=Z_TEXT)
-        if split_value_unit and unit_text:
-            fig.text(cx, 0.47, unit_text, ha="center", va="center",
-                     fontsize=usize, color=theme["text"], zorder=Z_TEXT)
+        _draw_value_with_unit(fig, cx, 0.54, val_texts[i], unit, vsize, color)
         fig.text(cx, 0.30, label, ha="center", va="center",
                  fontsize=lsize, color=theme["text"], zorder=Z_TEXT)
-    # スロット境界に "vs"（数値とは別レイヤ・小さめ。値が82%なので境界に隙間が残る）
+    # スロット境界に "vs"（数値とは別レイヤ・小さめ。値が78%なので境界に隙間が残る）
     for i in range(n - 1):
-        fig.text(slot * (i + 1), 0.57 if split_value_unit else 0.54, "vs",
-                 ha="center", va="center", fontsize=32 if split_value_unit else 40,
+        fig.text(slot * (i + 1), 0.54, "vs",
+                 ha="center", va="center", fontsize=36,
                  color="#9CA3AF", zorder=Z_TEXT)
 
 

@@ -608,7 +608,8 @@
         ? `すべて ${engineName([...byEngine.keys()][0])}`
         : [...byEngine].map(([engine, labels]) => `${labels.join('・')}＝${engineName(engine)}`).join('／');
       if (byEngine.has('gpt-image')) models += `（品質 ${quality}）`;
-      const worldOn = !!d.style_id || fd.get('worldview_mode') === 'on';
+      // 案件で選んだテイストは保存した設定どおり（ロシアの「図解スタジオと同じ絵」は世界観の統一を使わない・2026-12-09）
+      const worldOn = d.style_id ? (d.worldview_mode !== false && !!(d.worldview_desc || '').trim()) : fd.get('worldview_mode') === 'on';
       const world = !worldOn ? '世界観の統一: オフ（シーンごとに画風が変わります）'
         : d.style_lock ? '🔒 世界観ロック: チャンネルの絵柄に固定' : '世界観の統一: オン';
       const verify = fd.get('verify_diagrams') === 'on';

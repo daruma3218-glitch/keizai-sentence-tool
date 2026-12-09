@@ -30,7 +30,8 @@ from generator import (
 )
 
 
-VALID_STYLES = ("flat_infographic", "pictogram", "comic", "whiteboard", "soviet_propaganda")
+# zukai_roshia: ロシア解体新書の「図解スタジオと同じ絵」（2026-12-09・zukai_style.py）
+VALID_STYLES = ("flat_infographic", "pictogram", "comic", "whiteboard", "soviet_propaganda", "zukai_roshia")
 VALID_ROUTE_MODES = ("auto", "all_ai")
 
 

@@ -34,7 +34,8 @@ def exercise_editing(browser, origin, root, width):
             if parsed.path.endswith("/edit-note"):
                 writes.append(request.post_data_json["note"])
             if (request.method == "GET" or parsed.path.endswith(("/sync", "/selection", "/edit-note"))
-                    or (parsed.path.endswith("/variant") and b'name="kind"\r\n\r\nupload' in request.post_data_buffer)):
+                    or (parsed.path.endswith("/variant") and (b'name="kind"\r\n\r\nupload' in request.post_data_buffer
+                                                              or b'name="kind"\r\n\r\nreuse' in request.post_data_buffer))):
                 return route.continue_()
         errors.append(parsed.path)
         route.abort()
@@ -47,9 +48,17 @@ def exercise_editing(browser, origin, root, width):
         strip = first.locator(".candidate-strip")
         cards = first.locator(".candidate")
         expect(cards).to_have_count(6)
+        # 2026-12-09 一覧の並び：採用中が一番左、残りは新しい順。採用・追加した候補は帯の中に見せ、
+        # ほかの場面の横位置は変えない。
+        in_view = """(s, id) => { const c = s.querySelector('[data-candidate="' + id + '"]');
+          const a = s.getBoundingClientRect(), b = c.getBoundingClientRect();
+          return b.left >= a.left - 1 && b.right <= a.right + 1; }"""
+        order = "s => [...s.querySelectorAll('.candidate')].map(c => c.dataset.candidate)"
+        before = strip.evaluate(order)
         strip.evaluate("s => s.scrollLeft = s.scrollWidth")
         other.evaluate("s => s.scrollLeft = 113")
         pick = cards.last
+        picked = pick.get_attribute("data-candidate")
         with page.expect_response(lambda r: r.url.endswith("/selection") and r.ok):
             adopt = pick.locator('[data-action="select"]')
             if width >= 700:
@@ -57,15 +66,20 @@ def exercise_editing(browser, origin, root, width):
             else:
                 # A driver click can scroll the clipped card independently of the app.
                 adopt.evaluate("b => b.click()")
-        expect(pick.locator('[data-action="clear"]')).to_be_visible()
-        at_end = "s => s.scrollLeft > 0 && s.scrollWidth - s.clientWidth - s.scrollLeft <= 2"
-        assert strip.evaluate(at_end), "採用で右端から移動"
+        expect(cards.first.locator('[data-action="clear"]')).to_be_visible()
+        after = strip.evaluate(order)
+        stored = [c["id"] for c in store.load_library(directory)["candidates"]["1"]]
+        assert sorted(after) == sorted(before)
+        assert after == [picked] + [i for i in reversed(stored) if i != picked], "採用中を左・残りは新しい順"
+        assert strip.evaluate(in_view, picked), "採用した候補が帯の中に見える"
         assert other.evaluate("s => s.scrollLeft") == 113
         strip.evaluate("s => s.scrollLeft = 235")
+        second = cards.nth(3).get_attribute("data-candidate")
         with page.expect_response(lambda r: r.url.endswith("/selection") and r.ok):
-            cards.nth(2).locator('[data-action="append"]').evaluate("b => b.click()")
+            cards.nth(3).locator('[data-action="append"]').evaluate("b => b.click()")
         expect(first.locator(".candidate.selected")).to_have_count(2)
-        assert strip.evaluate("s => s.scrollLeft") == 235
+        assert strip.evaluate(order)[:2] == [picked, second], "2枚目も採用の順で左へ"
+        assert strip.evaluate(in_view, second), "2枚目に足した候補が帯の中に見える"
         strip.evaluate("s => s.scrollLeft = s.scrollWidth")
         strip.locator('[data-action="upload"]').click()
         image_file = BytesIO()
@@ -74,8 +88,22 @@ def exercise_editing(browser, origin, root, width):
         page.locator("#image-file").set_input_files({"name":"追加.png", "mimeType":"image/png", "buffer":image_file.getvalue()})
         page.locator("#variant-submit").click()
         expect(cards).to_have_count(7)
-        assert strip.evaluate(at_end), "取り込みで新しい右端から移動"
+        added = strip.evaluate(order)[2]
+        assert added not in before, "取り込んだ候補は採用中のすぐ右"
+        assert strip.evaluate(in_view, added), "取り込んだ候補が帯の中に見える"
         assert other.evaluate("s => s.scrollLeft") == 113
+
+        # 2026-12-09 別の場面の画像を使う：場面2の候補に、場面1で採用中の画像を入れる（画像代なし）。
+        second_scene = page.locator('article[data-no="2"]')
+        before_second = second_scene.locator(".candidate").count()
+        second_scene.locator('[data-action="reuse"]').click()
+        expect(page.locator("#reuse-field")).to_be_visible()
+        assert page.locator("#reuse-scene").input_value() == "1"
+        expect(page.locator('#reuse-options .reuse-option[aria-checked="true"]')).to_have_count(1)
+        page.locator("#reuse-options .reuse-option").first.click()
+        page.locator("#variant-submit").click()
+        expect(second_scene.locator(".candidate")).to_have_count(before_second + 1)
+        expect(second_scene.locator(".candidate").nth(1).locator(".candidate-caption strong")).to_have_text("場面1の画像")
 
         cdp = context.new_cdp_session(page)
         check_composition(page, cdp, first.locator(".candidate.selected textarea").first, writes)

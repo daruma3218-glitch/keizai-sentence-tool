@@ -41,6 +41,7 @@ import cloudflare_access
 import material_store
 from russia_materials import BLACK_BACKGROUND_MESSAGE
 from channel_styles import is_suasi_style
+import zukai_style
 from pipeline import SentencePipeline, VALID_STYLES
 from generator import (PROVIDER_NANOBANANA, PROVIDER_GPT_IMAGE, VALID_PROVIDERS,
                        OPENAI_IMAGE_MODEL_CHOICES, resolve_openai_image_model)
@@ -893,6 +894,10 @@ def _build_scene_fix_prompt(sentence: str, route: str, variant_no: int, extra: s
             "but should not become cute, childish, or decorative."
         ),
     }.get(route, "Create a clear educational image.")
+    zukai = zukai_style.is_zukai(defaults.get("style_preset"))
+    if zukai and route == "illustration" and not style_locked:
+        # ロシアの「図解スタジオと同じ絵」（2026-12-09）: 絵のタッチを内容に合わせて選ぶ（図解スタジオと同じ）
+        route_rule = zukai_style.SCENE_FIX_ILLUSTRATION_EN
     parts = [
         route_rule,
         hint,
@@ -909,6 +914,8 @@ def _build_scene_fix_prompt(sentence: str, route: str, variant_no: int, extra: s
         parts.append("Channel quality instructions: " + user_instructions[:1000])
     if worldview and route in ("diagram", "illustration") and not style_locked:
         parts.append("Visual world / tone: " + worldview[:1000])
+    elif zukai and not style_locked:
+        parts.append(zukai_style.SCENE_FIX_WORLD_EN)
     if extra:
         parts.append("Editor request: " + extra[:800])
     return "\n".join(parts)
@@ -1340,6 +1347,11 @@ def start_job():
     if channel_id == "otona" and defaults.get("style_id"):
         worldview_on = True
         worldview_desc = defaults["worldview_desc"]
+    elif defaults.get("style_id"):
+        # 案件で選んだテイスト（2026-12-09 ロシアの「図解スタジオと同じ絵」／「これまでの素材スタジオ」）は
+        # 画面の世界観の欄を使わず、保存した設定どおりにする（画面ではテイストを選ぶと世界観の欄が止まる）。
+        worldview_on = bool(defaults.get("worldview_mode")) and bool((defaults.get("worldview_desc") or "").strip())
+        worldview_desc = defaults["worldview_desc"].strip() if worldview_on else ""
     # キャラ固定の参照画像（チャンネル設定 character_ref）。存在すれば絶対パスを渡す。
     # 世界観モードON のときだけ有効（キャラ統一の一部）。
     character_ref_path = ""

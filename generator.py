@@ -29,6 +29,7 @@ from image_memory import effective_concurrency, image_operation, image_slot
 from image_transport import consume_openai_image, consume_gemini_image, before_gemini_image_body
 from image_files import save_png_atomic
 import russia_materials
+import zukai_style
 from channel_styles import is_suasi_style
 from suasi_presenter import BOARD_INSTRUCTION, compose_presenter, diagram_edit_source, load_artworks, read_recipe
 from suasi_pose import select_pose, POSE_NAMES
@@ -678,6 +679,11 @@ def _build_full_prompt(
     # 世界観ロック中はプリセットの画風・配色を重ねない。設定文の配色と食い違い、
     # プリセットのカラーコードが画像に描き込まれる原因にもなっていた。
     preset = "" if lock else preset_hints.get(style_preset, "")
+    if not lock and zukai_style.is_zukai(style_preset):
+        # ロシア解体新書の「図解スタジオと同じ絵」（2026-12-09）: 図解スタジオの画風の一文をそのまま使い、
+        # 素材スタジオの配色（淡いグレー・カラーコード）を重ねない。
+        style = zukai_style.STYLE_HINTS_EN.get(prompt_type, zukai_style.STYLE_HINTS_EN["illustration"])
+        preset = ""
 
     # 画像内テキストのホワイトリスト指示（最重要）
     terms = [t for t in (allowed_terms or []) if isinstance(t, str) and t.strip()]
@@ -1099,7 +1105,8 @@ class ParallelImageGenerator:
             ref = self.reference_bytes if use_reference else None
             ref_mime = self.reference_mime
         if self.light_background:
-            full_prompt += "\n\n" + russia_materials.BACKGROUND_RULE
+            full_prompt += "\n\n" + (zukai_style.BACKGROUND_RULE_EN if zukai_style.is_zukai(self.style_preset)
+                                     else russia_materials.BACKGROUND_RULE)
         if self.provider == PROVIDER_NANOBANANA:
             if self.region_edit:
                 ref = _reference_parts(ref, ref_mime) + [(self.region_edit.mask_png, "image/png")]

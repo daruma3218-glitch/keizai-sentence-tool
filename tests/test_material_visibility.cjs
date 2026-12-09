@@ -17,3 +17,14 @@ test('older saved libraries and scenes without candidates stay readable', () => 
   assert.deepEqual(view.candidates({candidates:{'1':[{id:'original'}]}}, 1), [{id:'original'}]);
   assert.deepEqual(view.candidates({candidates:{}}, 2), []);
 });
+
+test('the list shows adopted images first, then the rest newest first (2026-12-09)', () => {
+  const list = [{id:'a'}, {id:'b'}, {id:'c'}, {id:'d'}, {id:'e'}];
+  assert.deepEqual(view.displayOrder(list, []).map(c => c.id), ['e','d','c','b','a']);
+  assert.deepEqual(view.displayOrder(list, ['b']).map(c => c.id), ['b','e','d','c','a']);
+  // 複数枚の採用は採用の順（1枚目・2枚目…）のまま左へ。
+  assert.deepEqual(view.displayOrder(list, ['d','a']).map(c => c.id), ['d','a','e','c','b']);
+  // 保存の順（古い順）は変えない。
+  assert.deepEqual(list.map(c => c.id), ['a','b','c','d','e']);
+  assert.deepEqual(view.displayOrder(undefined, ['x']), []);
+});

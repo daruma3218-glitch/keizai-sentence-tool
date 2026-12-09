@@ -308,7 +308,7 @@ def register(module):
         if not store.ID.fullmatch(request_id):
             raise ValueError("操作番号が不正です")
         kind = body.get("kind")
-        if kind not in {"generate", "edit", "flip", "upload"}:
+        if kind not in {"generate", "edit", "flip", "upload", "reuse"}:
             raise ValueError("操作が不正です")
         no = str(body.get("no", ""))
         row = next((r for r in store.source_rows(d) if str(r.get("no")) == no), None)
@@ -317,6 +317,14 @@ def register(module):
             raise ValueError("素材を読み込んでから操作してください")
         extra = body.get("instruction", "").strip()[:2000]
         count = 2 if body.get("count") == "2" else 1
+        # 別の場面の画像をこの場面の候補に入れる（2026-12-09 さゆみさん「16で作った画像を35で使いたい」
+        # 「26と28の画像を並べたい」）。画像代はかからない。入れた後は採用・2枚目・手直し・編集への指示が使える。
+        source_no = str(body.get("source_no", "")).strip()
+        if kind == "reuse":
+            if not source_no.isdigit() or source_no == no:
+                raise ValueError("使う画像の場面を選んでください")
+            if not any(str(r.get("no")) == source_no for r in store.source_rows(d)):
+                raise ValueError("指定した場面が見つかりません")
         ch = store.channel(context.get("channel_id") or context.get("source_channel_id"))
         preset = body.get("preset", "")
         target_type = body.get("target_type", "")
@@ -368,6 +376,8 @@ def register(module):
             source = None
             if kind in {"edit", "flip"} or target_type:
                 source = store.candidate(lib, no, body.get("candidate_id"))
+            elif kind == "reuse":
+                source = store.candidate(lib, source_no, body.get("candidate_id"))
             if (preset or target_type) and source["id"] in lib.get("hidden_candidates", {}):
                 raise ValueError("候補に戻してから手直ししてください")
             source_type = (source or {}).get("route") or row.get("route")
@@ -414,6 +424,11 @@ def register(module):
                 with open_image(target) as im:
                     im.verify()
                 produced.append((target, "取り込んだ候補", {"origin": "upload"}))
+            elif kind == "reuse":
+                preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license") if k in source}
+                produced.append((store.safe_path(d, source["filename"]), f"場面{source_no}の画像",
+                                 {**preserved, "parent_id": source["id"], "origin": "reuse",
+                                  "reused_from_no": source_no, "request_id": request_id}))
             elif kind == "flip":
                 target = output / "flipped.png"
                 with open_image(store.safe_path(d, source["filename"])) as im:
