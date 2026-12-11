@@ -48,7 +48,6 @@ def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all")
     with store.LOCK:
         library = store.load_library(d)
         discussions = export_lines(d, comments, library)
-        number_single_images = store.is_russia_job(d)
         sources = store.source_rows(d)
         rows, previous, chapter = [], None, None
         for row in sources:
@@ -102,7 +101,7 @@ def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all")
                 # Pending previews keep their candidate notes unless the scene has its own directions.
                 edit_note = scene_note or (library["edit_notes"].get(candidate["id"], "") if candidate and mode == "image" else "")
                 number = store.image_number(row["no"], index)
-                filename = store.adopted_filename(number, path, len(ids), number_single_images)
+                filename = store.adopted_filename(number, path, len(ids))
                 rows.append({"source_no": no, "adopted_filename": filename,
                              "license": (candidate or {}).get("license", row.get("license", "")),
                              "values": [number, "", "", discussions.get(str(number), ""), row.get("sentence", ""), edit_note, status,

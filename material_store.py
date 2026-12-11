@@ -244,18 +244,12 @@ def image_number(no, index):
     return no if index == 0 else f"{no}-{index + 1}"
 
 
-def is_russia_job(job_dir):
-    for filename in ("material_context.json", "manifest.json", "job.json"):
-        info = read(Path(job_dir) / filename, {}) or {}
-        channel_id = info.get("channel_id") or info.get("source_channel_id")
-        if channel_id:
-            return channel_id in ("russia", "roshia")
-    return False
-
-
-def adopted_filename(number, path, selected_count, number_single_images):
-    """Number multi-image scenes everywhere. Keep each channel's existing single-image paths."""
-    if selected_count > 1 or (selected_count == 1 and number_single_images):
+def adopted_filename(number, path, selected_count):
+    """採用した画像は、全チャンネルで場面の番号を名前にする（場面12なら 12.png、2枚目は 12-2.png）。
+    12/11 さゆみさん「「採用した画像を書き出す」でDLした画像にセンテンスナンバーが振られていない…対応するシーンの番号を振って」。
+    それまではロシアだけで、ほかのチャンネルの1枚だけの場面は material_assets/<SHA-256>.png のままだった。
+    書き出しは押した時に採用の記録から作るので、前からある案件も、もう一度書き出せば番号つきになる。"""
+    if selected_count >= 1:
         return f"{number}{path.suffix.lower()}"
     return ""
 
@@ -425,7 +419,7 @@ def selection_hash(job_dir, lib=None):
     return hashlib.sha256(json.dumps(contents, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def handoff_images(job_dir, lib, no, number_single_images):
+def handoff_images(job_dir, lib, no):
     images = []
     ids = selected_ids(lib, no)
     for index, cid in enumerate(ids):
@@ -434,7 +428,7 @@ def handoff_images(job_dir, lib, no, number_single_images):
         if not path.is_file() or digest(path) != asset["sha256"]:
             raise ValueError("採用素材の内容が変わっています")
         number = image_number(no, index)
-        filename = adopted_filename(number, path, len(ids), number_single_images)
+        filename = adopted_filename(number, path, len(ids))
         if filename:
             asset["archive_filename"] = "images/" + filename
         images.append({"number": number, "asset": asset, "edit_note": lib["edit_notes"].get(cid, "")})
@@ -453,7 +447,6 @@ def handoff(job_dir):
     if not context:
         raise ValueError("先にチャンネルと案件をひも付けてください")
     lib = load_library(job_dir)
-    number_single_images = is_russia_job(job_dir)
     state = read(Path(job_dir) / "job.json", {}) or {}
     rows, missing, previous, previous_chapter = [], [], None, None
     for r in source_rows(job_dir):
@@ -462,7 +455,7 @@ def handoff(job_dir):
         previous_chapter = r.get("chapter_index", 0)
         no = str(r["no"])
         display = display_mode(r, lib)
-        images = handoff_images(job_dir, lib, r["no"], number_single_images) if display == "image" else []
+        images = handoff_images(job_dir, lib, r["no"]) if display == "image" else []
         first = images[0] if images else {}
         if display == "image":
             if not images:

@@ -121,7 +121,7 @@ def test_csv_preserves_old_columns_and_appends_current_status(sample):
     response = client.get("/download/csv/sample")
     rows = list(csv.reader(io.StringIO(response.data.decode("utf-8-sig"))))
     assert rows[0][:4] == ["章", "センテンス", "№", "画像"]
-    assert rows[1][:4] == ["1", "元の原稿", "1", "old.png"]
+    assert rows[1][:4] == ["1", "元の原稿", "1", "1.png"]  # 12/11〜 採用した画像は全チャンネルで場面の番号の名前（採用素材の ZIP と同じ）
     assert rows[0][-5:] == ["画像URL", "生成・採用状態", "編集への指示", "要修正メモ", "コメント"]
     assert rows[1][-4:] == ["採用済み", "", "数字を確認", ""]
     assert rows[2][-4] == "スキップ"

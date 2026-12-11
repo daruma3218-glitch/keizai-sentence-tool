@@ -145,7 +145,7 @@ def test_existing_job_can_append_from_the_library_and_reload(studio, channel):
     assert 'id="review-image-actions"' in page.text  # 直す・種類を変えた作り直しは 2026-12-09 から全チャンネル
     endpoint = "/api/material-jobs/" + job.name
     first = store.handoff(job)["rows"][0]["asset"]
-    assert first.get("archive_filename") == ("images/12.png" if channel == "russia" else None)
+    assert first.get("archive_filename") == "images/12.png"  # 12/11〜 全チャンネルで場面の番号（さゆみさん）
     body = {"no": 12, "action": "append", "candidate_id": images[1]["id"],
             "selection_revision": store.load_library(job)["selection_revision"]}
     assert client.post(endpoint + "/selection", headers=headers, json=body).status_code == 200

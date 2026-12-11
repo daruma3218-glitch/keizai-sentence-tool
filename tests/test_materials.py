@@ -1,5 +1,6 @@
 """Offline integration checks for persistent adoption and channel isolation."""
 import errno
+import csv
 import io
 import json
 import sys
@@ -327,8 +328,13 @@ def test_export_exact_adoption_and_no_video_approval(studio):
         assert payload["approval"]["video_approved"] is False
         assert payload["cost"]["amount"] is None
         assert payload["rows"][1]["timing_status"] == "narration_alignment_required"
-        assert archive.read(original["filename"]) == (d / original["filename"]).read_bytes()
-        assert len([p for p in archive.namelist() if p.startswith("material_assets/")]) == 1
+        # 12/11〜 全チャンネルで場面の番号の名前（さゆみさん「対応するシーンの番号を振って」）。JSON の参照も ZIP の中の名前
+        assert payload["rows"][0]["asset"]["filename"] == "images/1.png"
+        assert archive.read("images/1.png") == (d / original["filename"]).read_bytes()
+        assert not [p for p in archive.namelist() if p.startswith("material_assets/")]
+        assert [p for p in archive.namelist() if p.startswith("images/")] == ["images/1.png"]  # 継続（hold）の場面は画像を足さない
+        sheet = list(csv.reader(io.StringIO(archive.read("採用素材.csv").decode("utf-8-sig"))))
+        assert sheet[1][1:5] == ["1", "価格と供給の関係を見ます。", "image", "images/1.png"]
     (d / original["filename"]).write_bytes(b"changed")
     assert client.get("/materials/jobs/sample/download").status_code == 409
 
