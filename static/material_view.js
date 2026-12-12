@@ -6,6 +6,7 @@
     .filter(c => includeHidden || !lib.hidden_candidates?.[c.id]);
   const selectedIds = (lib, no) => lib.selections[no] ? [lib.selections[no], ...(lib.additional_selections?.[no] || [])] : [];
   const imageNumber = (no, index) => index ? no + '-' + (index + 1) : String(no);
+  const noneWithCandidates = '素材なし・候補あり';
   // 一覧での候補の並び（2026-12-09 さゆみさん・社長「一番左に採用、残りは新しい順」）。
   // 採用中の画像を採用の順に左へ、残りは新しく足した候補ほど左へ。保存の順（古い順）は変えない。
   function displayOrder(list, ids) {
@@ -25,6 +26,7 @@
   function matches(row, lib, view) {
     const no = String(row.no);
     return (!view.chapter || chapter(row) === view.chapter) &&
+      (!view.reviewStatus || row.review_status === view.reviewStatus) &&
       (!view.query || String(row.sentence || '').toLowerCase().includes(view.query.toLowerCase())) &&
       (view.filter === 'all' || view.filter === 'pending' && mode(row, lib) === 'image' && !lib.selections[no] ||
        view.filter === 'selected' && mode(row, lib) === 'image' && !!lib.selections[no] || view.filter === 'flagged' && !!lib.flags[no] ||
@@ -34,6 +36,9 @@
   function nextPending(rows, lib, no, view) {
     const index = rows.findIndex(row => String(row.no) === String(no));
     const ordered = rows.slice(index + 1).concat(rows.slice(0, Math.max(0, index)));
+    // G列を指定したときは、素材なしのまま候補が残った場面も順に確認できる。
+    if (view.reviewStatus) return ordered.find(row => matches(row, lib, view) &&
+      (view.reviewStatus === noneWithCandidates || mode(row, lib) === 'image' && !lib.selections[String(row.no)])) || null;
     return ordered.find(row => matches(row, lib, {...view, filter:'pending'})) || null;
   }
   function remaining(rows, lib) {
@@ -55,13 +60,14 @@
   function saved(value) {
     if (!value || typeof value !== 'object') return null;
     return {filter:['all','pending','selected','flagged','comments'].includes(value.filter) ? value.filter : 'all',
+      reviewStatus:typeof value.reviewStatus === 'string' ? value.reviewStatus.slice(0,100) : '',
       chapter:typeof value.chapter === 'string' ? value.chapter.slice(0,200) : '',
       query:typeof value.query === 'string' ? value.query.slice(0,256) : '',
       no:typeof value.no === 'string' ? value.no.slice(0,40) : '',
       offset:Number.isFinite(value.offset) ? Math.max(-5000, Math.min(5000, value.offset)) : 0,
       y:Number.isFinite(value.y) ? Math.max(0, value.y) : 0};
   }
-  const api = {mode, chapter, state, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, displayOrder};
+  const api = {mode, chapter, state, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, displayOrder, noneWithCandidates};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MaterialView = api;
 })(typeof window === 'object' ? window : {});

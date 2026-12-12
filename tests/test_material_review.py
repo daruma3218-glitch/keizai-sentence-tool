@@ -68,6 +68,45 @@ def test_all_rows_adoption_hold_and_skips_are_preserved(sample):
     assert before == {p:p.read_bytes() for p in d.rglob("*") if p.is_file()}
 
 
+def test_library_status_matches_column_g_per_scene_through_selection_and_notes(sample):
+    d, client = sample
+    lib = store.load_library(d)
+    second = store.snapshot(d, lib, 1, d / "images" / "2.png", "2枚目")
+    lib["additional_selections"]["1"] = [second["id"]]
+    added = store.snapshot(d, lib, 3, d / "images" / "1.png", "後から作った候補")
+    lib["display"]["6"] = "none"  # legacy image before sync
+    store.commit_library(d, lib, "fixture")
+    base = "/api/material-jobs/sample"
+    headers = {"X-Material-CSRF": "test-csrf"}
+
+    def check(response, third):
+        assert response.status_code == 200
+        scenes = response.json["rows"]
+        expected = {1: "採用済み", 2: "前の素材を継続", 3: third, 4: "継続元なし・要確認",
+                    5: "生成失敗", 6: "素材なし・候補あり"}
+        assert {r["no"]: r["review_status"] for r in scenes} == expected
+        assert scenes[2]["status"] == "skipped"
+        workbook = client.post(base + "/review.xlsx", headers=headers)
+        book = load_workbook(io.BytesIO(workbook.data), read_only=True)
+        sheet = list(book.active.values)
+        book.close()
+        assert sheet[0][6] == "状態"
+        assert [r[0] for r in sheet[1:]] == ["1", "1-2", "2", "3", "4", "5", "6"]
+        assert [r[6] for r in sheet[1:]] == [expected[int(r[0].split("-")[0])] for r in sheet[1:]]
+        assert all("review_status" not in r for r in store.source_rows(d))
+        return response.json["library"]["selection_revision"]
+
+    revision = check(client.get(base), "素材なし・候補あり")
+    for note, expected in [("動画を使用", "素材なし・編集指示あり"), ("", "素材なし・候補あり")]:
+        check(client.post(base + "/edit-note", headers=headers,
+                          json={"scope": "scene", "no": 3, "note": note}), expected)
+    for action, status in [("hide", "スキップ"), ("restore", "素材なし・候補あり"),
+                           ("image", "候補あり・未採用"), ("select", "採用済み"),
+                           ("undo", "候補あり・未採用")]:
+        revision = check(client.post(base + "/selection", headers=headers, json={
+            "selection_revision": revision, "no": 3, "action": action, "candidate_id": added["id"]}), status)
+
+
 def test_rendered_progress_scripts_parse_before_running_controls(sample):
     node = shutil.which("node")
     if not node:

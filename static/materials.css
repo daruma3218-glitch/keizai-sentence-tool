@@ -332,3 +332,12 @@ body:has(dialog[open]){overflow:hidden}
 /* 拡大画面から直す・候補を足す（2026-12-09・全チャンネル） */
 .review-scene-tools{margin:10px 0;padding:8px 10px;border:1px dashed #cfd8d2;border-radius:10px;background:#fafcfb}.review-scene-tools .hint{margin:0 0 6px}
 #review-no-candidate .review-scene-tools{text-align:left}
+/* 素材レビューの状態（G列） */
+.selection-toolbar .library-controls{flex-wrap:wrap}
+.selection-toolbar .selection-filters{flex-wrap:wrap;max-width:100%}
+.review-filter{display:flex;align-items:center;gap:6px;margin:0;white-space:nowrap;min-width:0;font-size:12px}
+.selection-toolbar #review-status-filter{width:218px;min-width:0}
+.selection-toolbar #review-status-filter:has(option:checked:not([value=""])){border-color:#087f73;background-color:#edf8f5;color:#14564c;font-weight:700}
+.selection-toolbar #check-none-candidates{background:#fff4d9;color:#804500;border:1px solid #e7c580;border-radius:7px;font-size:12px;font-weight:700;padding:6px 10px}
+.selection-toolbar #check-none-candidates:hover{background:#ffebbc}
+@media(max-width:650px){.review-filter{width:100%}.selection-toolbar #review-status-filter{flex:1}}

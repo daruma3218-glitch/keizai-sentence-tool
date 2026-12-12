@@ -150,3 +150,91 @@ def exercise_grid(browser, origin, root, width):
         print(f"Chrome {width}px: grid, popup keys, download, edit and reuse, chapter pages, saved layout and last instructions passed", flush=True)
     finally:
         context.close()
+
+
+def exercise_review_filter(browser, origin, root, width, output):
+    job = f"reviewfilter{width}"
+    d, _ = seed_chapters(root, job)
+    lib = store.load_library(d)
+    lib["display"].update({str(no): "none" for no in [2, 3, 4, 6]})
+    lib["scene_edit_notes"]["3"] = "別の動画を使用"
+    lib["flags"]["4"] = "採用を確認"
+    store.commit_library(d, lib, "fixture")
+    context = browser.new_context(viewport={"width": width, "height": 900}, service_workers="block")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def local_only(route):
+        parsed = urlsplit(route.request.url)
+        if parsed.netloc == urlsplit(origin).netloc:
+            if route.request.method == "GET" or parsed.path.endswith(("/sync", "/selection", "/edit-note")):
+                return route.continue_()
+            errors.append(parsed.path)
+        route.abort()
+
+    context.route("**/*", local_only)
+    try:
+        page.goto(f"{origin}/materials/jobs/{job}")
+        scenes = page.locator("#rows .scene")
+        status = page.get_by_role("combobox", name="状態（G列）")
+        shortcut = page.locator("#check-none-candidates")
+        target = "素材なし・候補あり"
+        expect(scenes).to_have_count(6)
+        expect(shortcut).to_contain_text(target + " 3場面")
+        status.select_option(target)
+        expect(scenes).to_have_count(3)
+        assert scenes.evaluate_all("items => items.map(el => el.dataset.no)") == ["2", "4", "6"]
+        page.locator("#chapter-filter").select_option("i:2")
+        expect(scenes).to_have_count(2)
+        page.locator("#search").fill("場面4")
+        page.locator('[data-filter="flagged"]').click()
+        expect(scenes).to_have_count(1)
+        expect(scenes).to_have_attribute("data-no", "4")
+        page.reload()
+        expect(status).to_have_value(target)
+        expect(scenes).to_have_count(1)
+        shortcut.click()
+        expect(scenes).to_have_count(3)
+        expect(page.locator("#chapter-filter")).to_have_value("")
+        expect(page.locator("#search")).to_have_value("")
+        assert store.load_library(d)["selections"] == lib["selections"]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        page.screenshot(path=output / f"status-{width}.png")
+        page.locator('[data-layout="grid"]').click()
+        expect(page.locator(".grid-scene")).to_have_count(3)
+        expect(page.locator(".grid-image img")).to_have_count(3)
+        expect(page.locator(".grid-count").first).to_have_text("未採用の候補")
+        page.locator("#review-next").click()
+        expect(page.locator("#review-position")).to_have_text("1 / 3 場面")
+        page.keyboard.press("ArrowRight")
+        expect(page.locator("#review-sentence")).to_have_text("場面4の原稿です。")
+        page.locator("#review-adopt-next").click()
+        expect(page.locator("#review-sentence")).to_have_text("場面6の原稿です。")
+        page.keyboard.press("Escape")
+        expect(scenes).to_have_count(2)
+        assert store.load_library(d)["display"]["4"] == "image"
+        page.locator('[data-layout="list"]').click()
+        field = page.locator("#scene-note-2")
+        with page.expect_response(lambda r: r.url.endswith("/edit-note") and r.ok):
+            field.fill("動画を使用")
+        expect(field).to_be_focused()
+        field.press("Tab")
+        expect(scenes).to_have_count(1)
+        expect(scenes).to_have_attribute("data-no", "6")
+        scenes.locator('[data-action="select"]').first.click()
+        expect(scenes).to_have_count(0)
+        expect(status).to_have_value(target)
+        expect(status.locator("option:checked")).to_have_text(target + "（0）")
+        expect(shortcut).to_be_hidden()
+        page.locator("#undo").click()
+        expect(scenes).to_have_count(1)
+        status.select_option("素材なし・編集指示あり")
+        expect(scenes).to_have_count(2)
+        page.locator("#clear-view").click()
+        expect(status).to_have_value("")
+        expect(scenes).to_have_count(6)
+        assert not errors, errors
+        print(f"Chrome {width}px: review status, scope, navigation, scene note, adoption and undo passed", flush=True)
+    finally:
+        context.close()

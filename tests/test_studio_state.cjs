@@ -36,7 +36,28 @@ test('chapter and adoption filters are scene based and do not count held/hidden 
 test('old or malformed browser state has bounded, usable defaults', () => {
   assert.equal(view.saved(null), null);
   assert.deepEqual(view.saved({filter:'invalid',chapter:12,query:null,no:{},offset:Infinity,y:-10}),
-    {filter:'all',chapter:'',query:'',no:'',offset:0,y:0});
+    {filter:'all',reviewStatus:'',chapter:'',query:'',no:'',offset:0,y:0});
+});
+test('column G matches exactly, combines with existing filters and scopes adoption navigation', () => {
+  const target = '素材なし・候補あり';
+  const scenes = [
+    {no:81,chapter_index:1,sentence:'価格',display:'none',review_status:target},
+    {no:82,chapter_index:1,sentence:'価格',display:'none',review_status:'素材なし・編集指示あり'},
+    {no:109,chapter_index:1,sentence:'内容量',display:'image',review_status:'候補あり・未採用'},
+    {no:201,chapter_index:2,sentence:'価格',display:'none',review_status:target},
+    {no:283,chapter_index:2,sentence:'内容量',display:'none',review_status:target},
+  ];
+  const library = {display:{},selections:{},flags:{'283':'確認'}};
+  const scope = view.saved({filter:'all',reviewStatus:target});
+  const selected = extra => scenes.filter(row => view.matches(row, library, {...scope,...extra})).map(row => row.no);
+  assert.deepEqual(selected(), [81,201,283]);
+  assert.deepEqual(selected({chapter:'i:2',query:'価格'}), [201]);
+  assert.deepEqual(selected({filter:'flagged'}), [283]);
+  assert.deepEqual(selected({filter:'pending'}), []);
+  assert.deepEqual(selected({filter:'pending',reviewStatus:'候補あり・未採用'}), [109]);
+  assert.equal(view.nextPending(scenes, library, 81, scope).no, 201);
+  assert.equal(view.nextPending(scenes, library, 283, {...scope,filter:'flagged'}), null);
+  assert.equal(view.nextPending(scenes, library, 81, {...scope,reviewStatus:''}).no, 109);
 });
 test('progress buckets are exclusive even when active/failed/completed rows carry flags', () => {
   const rows = [{status:'failed',flag:true}, {status:'generating',flag:true}, {status:'ok',flag:true},

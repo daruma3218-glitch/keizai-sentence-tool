@@ -201,7 +201,9 @@ def register(module):
     def payload(d):
         lib = store.load_library(d)
         receipt = store.read(d / "material_last_export.json")
-        return {"library": lib, "rows": store.source_rows(d),
+        rows = [dict(scene.row, review_status=scene.status)
+                for scene in material_review.review_scenes(store.source_rows(d), lib)]
+        return {"library": lib, "rows": rows,
                 "context": store.read(d / "material_context.json"),
                 "export": {"last": receipt, "changed": bool(receipt and receipt.get("selection_hash") != store.selection_hash(d, lib))},
                 "status": (store.read(d / "job.json", {}) or {}).get("status", "unknown")}

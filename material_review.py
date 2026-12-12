@@ -5,6 +5,7 @@ import csv
 import io
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
@@ -42,6 +43,58 @@ def csv_text(value):
     return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
 
 
+@dataclass
+class ReviewScene:
+    row: dict
+    mode: str
+    ids: list
+    note: str
+    preview: dict | None
+    original: str
+    status: str
+
+
+def review_scenes(sources, library):
+    """Resolve column G once per scene, without opening images or reading comments."""
+    previous, chapter = False, None
+    for row in sources:
+        no = str(row["no"])
+        if chapter != row.get("chapter_index", 0):
+            previous = False
+        chapter = row.get("chapter_index", 0)
+        mode = store.display_mode(row, library)
+        ids = store.selected_ids(library, no) if mode == "image" else []
+        note = "" if ids else store.selected_edit_note(library, no, mode)
+        visible = store.visible_candidates(library, no)
+        preview = visible[-1] if visible else None
+        # A hidden original must never reappear through the legacy file fallback.
+        registered = library["candidates"].get(no)
+        original = "" if registered else row.get("filename") or row.get("web_local_file") or ""
+        has_image = bool(ids or preview or original)
+        raw = row.get("status")
+        if mode == "hold":
+            status = "前の素材を継続" if previous else "継続元なし・要確認"
+        elif mode == "none":
+            previous = False
+            if note:
+                status = "素材なし・編集指示あり"
+            else:
+                status = "素材なし・候補あり" if has_image else STATUS.get(raw, "素材なし")
+        else:
+            previous = has_image
+            if ids:
+                status = "採用済み"
+            elif preview:
+                status = "候補あり・未採用"
+            elif registered:
+                status = "候補はすべて非表示・未採用"
+            elif original and raw not in {"failed", "generating"}:
+                status = "生成済み・未採用"
+            else:
+                status = STATUS.get(raw, raw or "未生成")
+        yield ReviewScene(row, mode, ids, note, preview, original, status)
+
+
 def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all"):
     """All scenes, with adopted assets first and generated candidates clearly labelled."""
     d = Path(job_dir)
@@ -50,51 +103,35 @@ def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all")
         discussions = export_lines(d, comments, library)
         sources = store.source_rows(d)
         rows, previous, chapter = [], None, None
-        for row in sources:
+        for scene in review_scenes(sources, library):
+            row, mode, ids, scene_note = scene.row, scene.mode, scene.ids, scene.note
             no = str(row["no"])
             if chapter != row.get("chapter_index", 0):
                 previous = None
             chapter = row.get("chapter_index", 0)
-            mode = store.display_mode(row, library)
-            ids = store.selected_ids(library, no) if mode == "image" else []
-            scene_note = "" if ids else store.selected_edit_note(library, no, mode)
-            candidates = store.visible_candidates(library, no)
-            images = [store.candidate(library, no, cid) for cid in ids] or [candidates[-1] if candidates else None]
-            chosen = bool(ids)
+            images = [store.candidate(library, no, cid) for cid in ids] or [scene.preview]
             for index, candidate in enumerate(images):
                 path, image_url, source, credit, checksum = None, "", row.get("web_source_url", ""), row.get("attribution", ""), ""
-                status = STATUS.get(row.get("status", ""), row.get("status") or "未生成")
                 route = row.get("route", "")
                 if mode == "none" and scene_note:
                     source = credit = route = ""
-                    status = "素材なし・編集指示あり"
                 elif candidate:
                     path = store.safe_path(d, candidate["filename"])
                     checksum = candidate["sha256"]
                     image_url = origin + "/materials/asset/" + quote(d.name, safe="") + "/" + quote(candidate["id"], safe="")
                     source, credit = candidate.get("web_source_url", source), candidate.get("attribution", credit)
                     route = candidate.get("route") or route
-                    status = "採用済み" if chosen else "候補あり・未採用"
-                elif library["candidates"].get(no):
-                    # Do not reintroduce a hidden original through the legacy fallback.
-                    status = "候補はすべて非表示・未採用"
-                elif row.get("filename") or row.get("web_local_file"):
-                    filename = row.get("filename") or row["web_local_file"]
+                elif scene.original:
+                    filename = scene.original
                     path = store.safe_path(d / "images", filename)
                     image_url = origin + "/results/" + quote(d.name, safe="") + "/images/" + quote(filename, safe="")
-                    if row.get("status") not in {"failed", "generating"}:
-                        status = "生成済み・未採用"
                 if mode == "hold":
                     if previous:
                         path, image_url, source, credit, checksum, route = previous
-                        status = "前の素材を継続"
                     else:
                         path, image_url, checksum = None, "", ""
-                        status = "継続元なし・要確認"
                 elif mode == "none":
                     previous = None
-                    if not scene_note:
-                        status = ("素材なし・候補あり" if path else STATUS.get(row.get("status"), "素材なし"))
                 else:
                     previous = (path, image_url, source, credit, checksum, route) if path else None
                 note = library["flags"].get(no) or row.get("verify_reason") or row.get("error", "")
@@ -104,7 +141,7 @@ def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all")
                 filename = store.adopted_filename(number, path, len(ids))
                 rows.append({"source_no": no, "adopted_filename": filename,
                              "license": (candidate or {}).get("license", row.get("license", "")),
-                             "values": [number, "", "", discussions.get(str(number), ""), row.get("sentence", ""), edit_note, status,
+                             "values": [number, "", "", discussions.get(str(number), ""), row.get("sentence", ""), edit_note, scene.status,
                                          DISPLAY.get(mode, mode), row.get("chapter_title") or chapter,
                                          ROUTES.get(route, route),
                                          image_url, source, credit, note], "path": path, "sha256": checksum})
