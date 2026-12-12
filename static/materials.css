@@ -341,3 +341,58 @@ body:has(dialog[open]){overflow:hidden}
 .selection-toolbar #check-none-candidates{background:#fff4d9;color:#804500;border:1px solid #e7c580;border-radius:7px;font-size:12px;font-weight:700;padding:6px 10px}
 .selection-toolbar #check-none-candidates:hover{background:#ffebbc}
 @media(max-width:650px){.review-filter{width:100%}.selection-toolbar #review-status-filter{flex:1}}
+
+
+/* 章や絞り込みを越えて、採用番号から場面を開く。 */
+#studio-main:has(.selection-toolbar) { padding-top:22px; }
+.library-heading { margin-bottom:12px; }
+.library-heading h1 { margin-top:4px; overflow-wrap:anywhere; }
+.library-heading > div { min-width:0; }
+.selection-toolbar { padding:12px 14px; }
+.selection-toolbar.flow-toolbar { position:static; }
+.selection-toolbar .summary-bar { padding:11px 14px; margin-bottom:7px; }
+.selection-toolbar .summary-bar > .library-task-heading { flex-wrap:nowrap; }
+.selection-toolbar #jump-to-list { color:#116554; background:#e6f2ec; font-weight:700; border-radius:8px; border:0; }
+.selection-toolbar #jump-to-list:hover { background:#d3ebdf; }
+.selection-toolbar .next-kicker { margin-bottom:2px; }
+.selection-toolbar #next-action { margin-top:4px; }
+.selection-toolbar .adoption-progress { margin-bottom:9px; }
+.selection-toolbar .library-location { gap:6px 10px; }
+.selection-toolbar .library-location button { min-height:34px; font-size:12px; padding:5px 8px; }
+.selection-toolbar #scene-jump { display:flex; align-items:center; gap:7px; flex:0 1 auto; min-width:0; margin:0; }
+#scene-jump label { display:flex; align-items:center; gap:5px; flex-shrink:0; color:#173f3d; font-weight:700; font-size:13px; margin:0; }
+#scene-jump input { padding:6px 9px; width:92px; min-width:0; height:36px; border-radius:8px; font-size:14px; }
+.selection-toolbar #scene-jump button, .selection-toolbar #before-jump { background:#fff; border:1px solid #99c8bf; border-radius:8px; height:36px; white-space:nowrap; font-size:13px; font-weight:700; color:#086a5f; padding-inline:13px; }
+#scene-jump button:hover, .selection-toolbar #before-jump:hover { background:#e4f6ef; }
+#scene-jump input:focus-visible, .library-location button:focus-visible { outline:3px solid #087f73; outline-offset:2px; }
+#scene-return:not([hidden]) { position:sticky; top:0; z-index:9; display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; padding:5px 0; background:#f6f8f5; }
+#to-filters { border:1px solid #badad3; background:#fff; border-radius:9px; color:#075f54; font-size:13px; padding:8px 10px; font-weight:700; flex:none; }
+#rows .scene { scroll-margin-top:var(--toolbar-offset,20px); }
+@media(max-width:1000px) {
+  .selection-toolbar .summary-bar .actions { width:100%; }
+  .selection-toolbar #review-next, .selection-toolbar #download { min-height:44px; padding:8px 12px; font-size:14px; }
+  .selection-toolbar .library-controls, .selection-toolbar .library-location { gap:8px; }
+  .selection-toolbar .summary-bar { gap:9px; }
+  .library-heading { gap:12px; }
+}
+@media(max-width:650px) {
+  .selection-toolbar { display:flex; flex-direction:column; }
+  .selection-toolbar .library-controls { order:1; margin-top:10px; padding-top:10px; border-top:1px solid #d5e6de; }
+  .selection-toolbar .library-location { margin-top:0; }
+  .selection-toolbar .library-task-heading > img { width:32px; height:32px; }
+  .selection-toolbar .library-task-heading .next-kicker { display:none; }
+  .selection-toolbar .summary-bar .actions { flex-wrap:wrap; }
+  .selection-toolbar .summary-bar #download, .selection-toolbar .summary-bar #review-next { font-size:13px; }
+  #studio-main:has(.selection-toolbar) { padding-top:14px; }
+  .selection-toolbar { padding:9px; }
+  .selection-toolbar .summary-bar { padding:12px 8px; }
+  .selection-toolbar .library-location { gap:4px 7px; }
+  .selection-toolbar .library-location .layout-switch { margin-right:auto; }
+  .selection-toolbar .hidden-candidates-control { order:2; }
+  .selection-toolbar #scene-jump { flex:1 1 100%; padding-bottom:4px; }
+  #scene-jump input { flex:1; width:0; font-size:16px; height:40px; }
+  .selection-toolbar #scene-jump button { height:40px; }
+  .selection-toolbar .library-controls #search { min-width:100px; }
+  .selection-toolbar .library-controls select { min-width:0; }
+  .library-heading .actions { gap:6px; flex-wrap:wrap; }
+}

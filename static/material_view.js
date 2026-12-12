@@ -6,6 +6,20 @@
     .filter(c => includeHidden || !lib.hidden_candidates?.[c.id]);
   const selectedIds = (lib, no) => lib.selections[no] ? [lib.selections[no], ...(lib.additional_selections?.[no] || [])] : [];
   const imageNumber = (no, index) => index ? no + '-' + (index + 1) : String(no);
+  const normalize = value => String(value || '').normalize('NFKC').toLowerCase();
+  // 19-2 は採用の2枚目。生成順の候補番号では探さない。
+  function numberedScene(rows, lib, input) {
+    const match = normalize(input).trim().match(/^(?:no\.?|#|場面|第)?\s*(\d+)(?:\s*[-‐‑‒–—−ー]\s*(\d+))?\s*(?:場面|番)?$/);
+    if (!match || !Number(match[1])) return {error:'場面番号を入力してください。例　19、19-2'};
+    const row = rows.find(row => Number(row.no) === Number(match[1]));
+    if (!row) return {error:'この原稿にその場面はありません。'};
+    if (match[2] === undefined) return {row};
+    const id = selectedIds(lib, row.no)[Number(match[2]) - 1];
+    if (!id || !candidates(lib, row.no).some(c => c.id === id)) {
+      return {error:'その番号の採用画像はありません。場面番号だけでも開けます。'};
+    }
+    return {row, id};
+  }
   const noneWithCandidates = '素材なし・候補あり';
   // 一覧での候補の並び（2026-12-09 さゆみさん・社長「一番左に採用、残りは新しい順」）。
   // 採用中の画像を採用の順に左へ、残りは新しく足した候補ほど左へ。保存の順（古い順）は変えない。
@@ -27,7 +41,7 @@
     const no = String(row.no);
     return (!view.chapter || chapter(row) === view.chapter) &&
       (!view.reviewStatus || row.review_status === view.reviewStatus) &&
-      (!view.query || String(row.sentence || '').toLowerCase().includes(view.query.toLowerCase())) &&
+      (!view.query || normalize(view.query).trim().split(/\s+/).every(word => normalize(row.sentence).includes(word))) &&
       (view.filter === 'all' || view.filter === 'pending' && mode(row, lib) === 'image' && !lib.selections[no] ||
        view.filter === 'selected' && mode(row, lib) === 'image' && !!lib.selections[no] || view.filter === 'flagged' && !!lib.flags[no] ||
        view.filter === 'comments' && !!view.openScenes?.has(no));
@@ -67,7 +81,7 @@
       offset:Number.isFinite(value.offset) ? Math.max(-5000, Math.min(5000, value.offset)) : 0,
       y:Number.isFinite(value.y) ? Math.max(0, value.y) : 0};
   }
-  const api = {mode, chapter, state, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, displayOrder, noneWithCandidates};
+  const api = {mode, chapter, state, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MaterialView = api;
 })(typeof window === 'object' ? window : {});

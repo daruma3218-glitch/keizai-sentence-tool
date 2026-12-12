@@ -28,3 +28,18 @@ test('the list shows adopted images first, then the rest newest first (2026-12-0
   assert.deepEqual(list.map(c => c.id), ['a','b','c','d','e']);
   assert.deepEqual(view.displayOrder(undefined, ['x']), []);
 });
+
+
+test('場面の番号と採用の順を区別する。ない番号で別の画像を表示しない', () => {
+  const rows = [{no:7, sentence:'令和５年の物価と 価格'}, {no:19}];
+  const lib = {selections:{19:'z'}, additional_selections:{19:['a']}, candidates:{19:[{id:'a'},{id:'z'}]}};
+  assert.deepEqual(view.numberedScene(rows,lib,' Ｎｏ．０１９－２ '), {row:rows[1], id:'a'});
+  assert.deepEqual(view.numberedScene(rows,lib,'場面 19-1'), {row:rows[1], id:'z'});
+  assert.deepEqual(view.numberedScene(rows,lib,'第７場面'), {row:rows[0]});
+  assert.equal(view.matches(rows[0], lib, {filter:'all',query:'価格　令和5'}), true);
+  for (const invalid of ['19-0','19-3','7-1','20','-1','0','19.2','1 9','19--2','']) {
+    assert.ok(view.numberedScene(rows,lib,invalid).error, invalid);
+  }
+  lib.hidden_candidates = {a:true};
+  assert.ok(view.numberedScene(rows,lib,'19-2').error);
+});

@@ -219,10 +219,15 @@
     shortcut.hidden = !counts.get(target);
     shortcut.textContent = target + ' ' + counts.get(target) + '場面を全章から確認 →';
   }
-  function savePosition() {
-    if (!canSavePosition || !data) return;
+  function viewPosition() {
     const scene = [...document.querySelectorAll('.scene')].find(el => el.getBoundingClientRect().bottom > 0);
-    try { localStorage.setItem(storageKey, JSON.stringify({...currentView(), no:scene?.dataset.no || '', offset:scene?.getBoundingClientRect().top || 0, y:window.scrollY})); } catch (_) { /* Selection remains usable. */ }
+    return {...currentView(), no:scene?.dataset.no || '', offset:scene?.getBoundingClientRect().top || 0, y:window.scrollY};
+  }
+  function persistView(view) {
+    try { localStorage.setItem(storageKey, JSON.stringify(MaterialView.saved(view))); } catch (_) { /* Selection remains usable. */ }
+  }
+  function savePosition() {
+    if (canSavePosition && data) persistView(viewPosition());
   }
   function restorePosition(view) {
     if (!view) { canSavePosition = true; return; }
@@ -257,7 +262,7 @@
   function setBusy(value) {
     busy = value;
     $('comment-review-start').disabled = value || !firstCommentRow;
-    document.querySelectorAll('#rows button, #review-sequence button, #refresh, #undo, #variant-submit, #review-adopt, #review-adopt-next, #review-skip, #review-next, #review-use-reference, #review-candidate-id, #review-reference-id, #review-visibility, #show-hidden-candidates, #review-show-hidden, #review-scene-none').forEach(button => { button.disabled = value || button.dataset.visibilityLocked === 'true'; });
+    document.querySelectorAll('#rows button, #scene-jump button, #before-jump, #review-sequence button, #refresh, #undo, #variant-submit, #review-adopt, #review-adopt-next, #review-skip, #review-next, #review-use-reference, #review-candidate-id, #review-reference-id, #review-visibility, #show-hidden-candidates, #review-show-hidden, #review-scene-none').forEach(button => { button.disabled = value || button.dataset.visibilityLocked === 'true'; });
     updateReviewNavigation();
     if (regionEditor && !regionEditor.valid()) $('variant-submit').disabled = true;
     updateOperations();
@@ -335,7 +340,7 @@
     });
     $('download').classList.toggle('dark', !choosing && data.status === 'completed');
     $('review-next').classList.toggle('dark', pending > 0);
-    $('review-next').textContent = pending ? '次の未採用を確認 →' : remaining ? '確認が必要な場面へ →' : '採用した素材を見直す';
+    $('review-next').textContent = pending ? '次の未採用を確認' : remaining ? '確認が必要な場面へ' : '採用した素材を見直す';
     $('review-next').classList.toggle('dark', choosing);
     $('next-action').textContent = pending ? '画像を押して比較 → 採用して次へ。あと ' + pending + ' 場面。' : remaining ? '要修正や表示方法を確認してください。採用済みでも確認が残っている場面があります。' : data.status === 'completed' ? '選び終わりました。「採用素材を書き出す」で編集担当へ渡すZIPを保存します。' : '完成した素材から確認できます。生成の完了までお待ちください。';
     document.querySelectorAll('[data-filter]').forEach(button => {
@@ -363,7 +368,7 @@
     if (reviewStatus === MaterialView.noneWithCandidates) {
       $('next-action').textContent = '候補を採用すると表示も切り替わります。画像を使わない場面は「素材なし」のままで構いません。';
     }
-    $('visible-count').textContent = visible.length + ' / ' + rows.length + ' 場面を表示';
+    $('scene-count').textContent = $('visible-count').textContent = visible.length + ' / ' + rows.length + ' 場面を表示';
     // 候補の帯の横位置を場面ごとに保つ。採用中が左・新しい候補ほど左に並ぶ（2026-12-09）ので、
     // 見ていた候補を同じ位置に戻し、新しく増えた候補・いま採用した候補は帯の中に見えるようにする。
     const list = $('rows'), stripPositions = new Map();
@@ -1024,12 +1029,73 @@
   }
   $('clear-view').addEventListener('click', () => showAllChapters(''));
   $('check-none-candidates').addEventListener('click', () => showAllChapters(MaterialView.noneWithCandidates));
-  $('restore-view').addEventListener('click', () => {
-    if (!lastVisit) return;
-    filter = lastVisit.filter; reviewStatus = lastVisit.reviewStatus;
-    $('search').value = lastVisit.query; $('chapter-filter').value = lastVisit.chapter;
-    draw(); restorePosition(lastVisit);
+  function restoreView(view) {
+    if (!view || busy || composingNote) return;
+    filter = view.filter; reviewStatus = view.reviewStatus;
+    $('search').value = view.query; $('chapter-filter').value = view.chapter;
+    draw();
+    // すぐに再読み込みしても、スクロールの復元を待つ間に古い条件へ戻さない。
+    persistView(view);
+    restorePosition(view);
+  }
+  $('restore-view').addEventListener('click', () => restoreView(lastVisit));
+
+  $('jump-to-list').addEventListener('click', () => {
+    const scene = $('rows').querySelector('.scene');
+    if (!scene) {
+      Studio.notice('表示できる候補がありません。章や絞り込みを確認してください。');
+      return;
+    }
+    scene.focus({preventScroll:true});
+    scene.scrollIntoView({block:'start', behavior:'instant'});
   });
+  const numberInput = $('scene-jump-input');
+  let beforeJump = null;
+  numberInput.addEventListener('input', () => numberInput.setCustomValidity(''));
+  $('scene-jump').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!data || busy || composingNote) return;
+    const {row, id, error} = MaterialView.numberedScene(data.rows, data.library, numberInput.value);
+    if (error) {
+      numberInput.setCustomValidity(error);
+      numberInput.reportValidity();
+      return;
+    }
+    const outside = !MaterialView.matches(row, data.library, currentView());
+    if (outside) {
+      beforeJump = viewPosition();
+      $('before-jump').hidden = false;
+      showAllChapters('');
+    }
+    numberInput.value = '';
+    openReview(row.no, id);
+    if (outside) $('review-status').textContent = '全場面から開きました。閉じた後に「元の絞り込みへ」で戻れます。';
+  });
+  $('before-jump').addEventListener('click', () => {
+    if (busy || composingNote) return;
+    restoreView(beforeJump);
+    beforeJump = null;
+    $('before-jump').hidden = true;
+    numberInput.focus({preventScroll:true});
+  });
+  if (window.ResizeObserver) {
+    const toolbar = document.querySelector('.selection-toolbar');
+    // 縦の余白が足りない時は一覧を覆わず、必要なときだけ上の操作欄に戻れるようにする。
+    function sizeToolbar() {
+      const compact = toolbar.offsetHeight > innerHeight * 0.43 || innerWidth <= 650;
+      toolbar.classList.toggle('flow-toolbar', compact);
+      $('scene-return').hidden = !compact;
+      const height = compact ? $('scene-return').offsetHeight : toolbar.offsetHeight;
+      $('rows').style.setProperty('--toolbar-offset', (height + 12) + 'px');
+    }
+    new ResizeObserver(sizeToolbar).observe(toolbar);
+    window.addEventListener('resize', sizeToolbar);
+    sizeToolbar();
+    $('to-filters').addEventListener('click', () => {
+      numberInput.focus({preventScroll:true});
+      numberInput.scrollIntoView({block:'center', behavior:'instant'});
+    });
+  }
   let positionTimer;
   window.addEventListener('scroll', () => { clearTimeout(positionTimer); positionTimer = setTimeout(savePosition, 250); }, {passive:true});
   window.addEventListener('pagehide', savePosition);
