@@ -17,6 +17,10 @@ TWO_ARMS = {"figures": [{"who": "先生", "hands": [
     "other_problems": []}
 
 
+def test_subscription_judges():
+    assert JUDGES == (("claude-opus-5-5", "medium"), ("gpt-6.3-astra", "medium"))
+
+
 def test_three_hands_fail():
     v = limb_verdict(THREE_ARMS)
     assert v["ok"] is False

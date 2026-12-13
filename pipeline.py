@@ -2547,7 +2547,7 @@ class SentencePipeline:
                 targets.append(t)
         if not targets:
             return
-        self._log("verify", f"腕・手の検品（Opus 5.5 と GPT-6 Sol）: {len(targets)} 枚")
+        self._log("verify", f"腕・手の検品（Opus 5.5 と GPT-6.3 Astra）: {len(targets)} 枚")
         job_id = self.output_dir.name
         gemini_key, openai_key = keys
 
