@@ -58,6 +58,92 @@ def choose(d, candidate):
                                       "action": "select", "candidate_id": candidate["id"]})
 
 
+
+
+def test_archive_proof_and_safe_compaction(studio, monkeypatch):
+    import base64
+    import hashlib
+    import os
+    import shutil
+    import time
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import material_archive as archive
+
+    client, _, root = studio
+    now = int(time.time())
+    job = "20260801_121314_abcdef"
+    d, _, image = make_job(root, name=job)
+    context = store.read(d / "material_context.json")
+    context.update(trello_url="https://trello.com/c/AbcDE012", project_id="trello-AbcDE012")
+    store.save(d / "material_context.json", context)
+    choose(d, image)
+    lib = store.load_library(d)
+    lib["requests"]["old"] = {"status": "completed", "no": 1, "finished_at": "2026-08-01T00:00:00+00:00"}
+    store.commit_library(d, lib, "fixture")
+    exported = store.handoff(d)
+    blob = d / image["filename"]
+    scratch = d / "material_operations" / "old" / "1.png"
+    scratch.parent.mkdir(parents=True)
+    shutil.copyfile(blob, scratch)
+    unverified = scratch.with_name("2.png")
+    unverified.write_bytes(b"not archived")
+    published = now - 30 * 86400
+    for f in d.rglob("*"):
+        if f.is_file():
+            os.utime(f, (published - 60, published - 60))
+    p = dict(purpose="material-dedup-v1", job=job, card="AbcDE012", channel="economy",
+             video="Abc1234DEfg", archive="e"*64, assets=hashlib.sha256(image["sha256"].encode()).hexdigest(),
+             selection=exported["selection_hash"], revision=exported["material_revision"],
+             published=published, checked=now)
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(archive, "PUBLIC", key.public_key())
+
+    def packet(**delta):
+        raw = json.dumps(dict(p, **delta), sort_keys=True, separators=(",", ":")).encode()
+        return base64.b64encode(key.sign(raw) + raw).decode()
+
+    with pytest.raises(InvalidSignature):
+        archive.verify(base64.b64encode(b"x" * 200).decode(), now)
+    for bad in ({"job": "../images"}, {"published": published + 1}, {"checked": now + 30}):
+        with pytest.raises(ValueError):
+            archive.verify(packet(**bad), now)
+    with pytest.raises(ValueError):
+        archive.verify(packet(), now + 21600)
+    assert archive.verify(packet(), now) == p
+    for bad in ({"card": "WrongID1"}, {"revision": 93}, {"selection": "0"*64}, {"assets": "1"*64}):
+        assert archive.compact(root / "output", dict(p, **bad), now) == 0
+    import material_comments
+    with monkeypatch.context() as ctx:
+        ctx.setattr(material_comments, "counts", lambda _: {"open": 1})
+        assert archive.compact(root / "output", p, now) == 0
+    assert not scratch.samefile(blob)
+    archive.compact(root / "output", p, now)
+    assert scratch.samefile(blob)
+    assert store.digest(scratch) == image["sha256"] and unverified.read_bytes() == b"not archived"
+    original = d / "images" / "one.png"
+    assert not original.samefile(blob)
+    original.write_bytes(b"later edit")
+    assert archive.compact(root / "output", p, now) == 0
+    assert store.digest(blob) == image["sha256"] and original.read_bytes() == b"later edit"
+
+
+def test_heartbeat_proof_cannot_affect_liveness(monkeypatch):
+    import time
+    import material_archive
+    import subsk_gateway
+    seen = []
+    def bad(value):
+        seen.append(value)
+        raise RuntimeError()
+    monkeypatch.setattr(material_archive, "offer", bad)
+    for age in (0, 400):
+        body = json.dumps({"ts": time.time() - age, "material_archive": "opaque"}).encode()
+        monkeypatch.setattr(subsk_gateway, "_storage", lambda *a, **kw: (200, body))
+        assert subsk_gateway._worker_alive() is (age == 0)
+    assert seen == ["opaque"]
+
+
 def test_only_list_uses_small_private_previews(studio):
     client, _, root = studio
     d, _, tiny = make_job(root)

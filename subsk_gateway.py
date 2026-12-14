@@ -80,7 +80,14 @@ def _worker_alive() -> bool:
         if status != 200:
             return False
         hb = json.loads(body.decode("utf-8"))
-        return (time.time() - float(hb.get("ts", 0))) <= HEARTBEAT_FRESH_SEC
+        age = time.time() - float(hb.get("ts", 0))
+        if 0 <= age <= HEARTBEAT_FRESH_SEC and hb.get("material_archive"):
+            try:
+                import material_archive
+                material_archive.offer(hb["material_archive"])
+            except Exception:
+                pass  # Optional housekeeping must never change worker availability.
+        return age <= HEARTBEAT_FRESH_SEC
     except Exception:
         return False
 
