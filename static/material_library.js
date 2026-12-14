@@ -245,6 +245,7 @@
     });
   }
   const src = candidate => '/materials/asset/' + encodeURIComponent(window.materialJobId) + '/' + encodeURIComponent(candidate.id);
+  const cardSrc = candidate => src(candidate) + '?view=card';
   const sceneCandidates = no => data ? MaterialView.candidates(data.library, no, $('show-hidden-candidates').checked) : [];
   const display = row => MaterialView.mode(row, data.library);
   const comments = MaterialComments.mount({
@@ -281,7 +282,7 @@
     const selectionState = MaterialView.state(row, lib), open = comments.openScenes.get(no);
     const placeholder = text => '<span class="grid-placeholder">' + text + '</span>';
     const media = mode === 'hold' ? placeholder('前の素材を継続') : mode === 'none' && !checking ? placeholder('素材なし') :
-      shown ? '<img loading="lazy" src="' + src(shown) + '" alt="' + esc(shown.label) + '">' : placeholder('候補なし');
+      shown ? '<img loading="lazy" src="' + cardSrc(shown) + '" alt="' + esc(shown.label) + '">' : placeholder('候補なし');
     return '<article tabindex="-1" class="scene grid-scene" data-tone="' + StudioStatus.describe(selectionState).tone + '" data-selection-tone data-no="' + esc(no) + '">' +
       '<button type="button" class="grid-image" data-action="compare" data-candidate="' + esc(shown?.id || '') + '" aria-label="' + esc('No.' + no + 'を大きく比較・採用') + '">' + media +
       (checking && shown ? '<span class="grid-count">未採用の候補</span>' :
@@ -411,7 +412,7 @@
           const chooseLabel = chosen ? (sequenceTools ? '✓ 採用中 ' + esc(MaterialView.imageNumber(no, position)) + '（解除）' : '✓ 採用中（解除する）') :
             sequenceTools && ids.length ? '1枚目と入れ替える' : 'この候補を採用';
           return '<div class="candidate ' + (chosen ? 'selected' : hidden ? 'candidate-hidden' : '') + '" data-candidate="' + esc(c.id) + '">' +
-            '<button class="image-button" data-action="preview" aria-label="候補を拡大"><img loading="lazy" src="' + src(c) + '" alt="' + esc(c.label) + '"></button>' +
+            '<button class="image-button" data-action="preview" aria-label="候補を拡大"><img loading="lazy" src="' + cardSrc(c) + '" alt="' + esc(c.label) + '"></button>' +
             '<div class="candidate-body"><div class="candidate-caption"><strong>' + esc(c.label) + '</strong><span class="hint">' + esc(c.created_at?.slice(0,10)) + '</span></div>' +
             (hidden ? '<p class="hidden-candidate-label">非表示</p>' : '') +
             (poseNames[c.presenter?.pose_id] ? '<p class="hint">すあし社長：' + esc(poseNames[c.presenter.pose_id]) + '</p>' : '') +
@@ -530,7 +531,7 @@
     $('reuse-options').innerHTML = list.map(c => {
       const position = ids.indexOf(c.id), checked = c.id === operation.candidate_id;
       return '<button type="button" class="reuse-option" role="radio" aria-checked="' + checked + '" data-id="' + esc(c.id) + '">' +
-        '<img loading="lazy" src="' + src(c) + '" alt=""><span>' + esc(position >= 0 ? '採用中 ' + MaterialView.imageNumber(sourceNo, position) : c.label) + '</span></button>';
+        '<img loading="lazy" src="' + cardSrc(c) + '" alt=""><span>' + esc(position >= 0 ? '採用中 ' + MaterialView.imageNumber(sourceNo, position) : c.label) + '</span></button>';
     }).join('');
     $('variant-submit').disabled = busy || !operation.candidate_id;
   }

@@ -7,6 +7,7 @@ import secrets
 import tempfile
 import threading
 import zipfile
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -23,11 +24,31 @@ import russia_materials
 from character_refs import edit_subject
 from channel_styles import resolve_style, style_choices
 from safe_images import open_image
-from image_memory import REQUEST_CAPACITY
+from image_memory import REQUEST_CAPACITY, image_slot
 from image_files import STORAGE_FULL
 
 IMAGE_SLOTS = threading.BoundedSemaphore(REQUEST_CAPACITY)
 ACTIVE = {}
+
+
+@lru_cache(maxsize=48)
+def _card_image(path, size, mtime_ns, digest):
+    """Bound the cache to 6 MiB of encoded data. Never store previews on the job disk."""
+    if size <= 32 * 1024:
+        return None
+    try:
+        with image_slot(), open_image(path) as image:
+            if image.width * image.height > 6_000_000 or getattr(image, "is_animated", False):
+                return None
+            image.thumbnail((640, 640), Image.Resampling.LANCZOS)
+            ImageOps.exif_transpose(image, in_place=True)
+            out = io.BytesIO()
+            image.save(out, format="WEBP", quality=85, method=2)
+            if out.tell() < size and out.tell() <= 128 * 1024:
+                return out.getvalue()
+    except (OSError, ValueError, KeyError, Image.DecompressionBombError):
+        pass  # The original asset remains usable even when a decoder cannot build a preview.
+    return None
 
 
 def current_library(d):
@@ -316,7 +337,17 @@ def register(module):
         found = next((c for values in lib["candidates"].values() for c in values if c["id"] == candidate_id), None)
         if not found:
             raise ValueError("画像が見つかりません")
-        return send_file(store.safe_path(d, found["filename"]), conditional=True, max_age=3600)
+        path = store.safe_path(d, found["filename"])
+        if request.args.get("view") == "card":
+            stat = path.stat()
+            data = _card_image(path, stat.st_size, stat.st_mtime_ns, found["sha256"])
+            if data:
+                response = send_file(io.BytesIO(data), mimetype="image/webp", conditional=True,
+                                     etag="card-v1-" + found["sha256"], max_age=3600)
+                response.cache_control.public = False
+                response.cache_control.private = True
+                return response
+        return send_file(path, conditional=True, max_age=3600)
 
     @bp.route("/api/material-jobs/<job_id>/variant", methods=["POST"])
     @module.login_required

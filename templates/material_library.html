@@ -37,7 +37,7 @@
 <div class="selection-summary" id="selection-summary" aria-live="polite" hidden></div>
 <p id="export-state" class="hint export-status" role="status"></p>
 <details class="review-export-details"><summary>コメント用の一覧を書き出す <span>Googleシート・CSV</span></summary>{% include '_material_review_export.html' %}</details>
-<details class="selection-help"><summary>保存・書き出しについて</summary><p class="hint">採用・要修正は保存されます。章と表示位置は、このブラウザで続きから開けます。ダウンロードは絞り込みに関係なく全体が対象です。書き出しの比較は、この画面で作成したZIPが対象です。従来画面からのダウンロードは照合の対象外です。</p></details>
+<details class="selection-help"><summary>保存・書き出しについて</summary><p class="hint">一覧には軽量な画像を表示します。原寸で保存するときは、画像を拡大して「この画像を保存」を押してください。採用・要修正は保存されます。章と表示位置は、このブラウザで続きから開けます。ダウンロードは絞り込みに関係なく全体が対象です。書き出しの比較は、この画面で作成したZIPが対象です。従来画面からのダウンロードは照合の対象外です。</p></details>
 <p id="operation-state" class="operation-status" data-tone="working" hidden></p>
 <nav id="chapter-tabs" class="chapter-tabs" aria-label="章ごとに表示" hidden></nav>
 <div id="scene-return" hidden><span class="hint" id="scene-count"></span><button type="button" id="to-filters">番号・絞り込み ↑</button></div>
@@ -166,6 +166,6 @@
 <script src="{{ url_for('static', filename='material_view.js', v='20261212b') }}"></script>
 <script src="{{ url_for('static', filename='material_comments.js') }}"></script>
 {% if channel.id == 'economy' %}<script src="{{ url_for('static', filename='material_regions.js', v='20261124') }}"></script>{% endif %}
-<script src="{{ url_for('static', filename='material_library.js', v='20261214') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261214b') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

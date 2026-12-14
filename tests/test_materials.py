@@ -58,6 +58,37 @@ def choose(d, candidate):
                                       "action": "select", "candidate_id": candidate["id"]})
 
 
+def test_only_list_uses_small_private_previews(studio):
+    client, _, root = studio
+    d, _, tiny = make_job(root)
+    path = d / "images" / "large.png"
+    # A valid PNG with a large ancillary field, independent of generator/API availability.
+    from PIL.PngImagePlugin import PngInfo
+    metadata = PngInfo()
+    metadata.add_text("fixture", "x" * 40_000)
+    Image.new("RGBA", (1280, 720), (20, 40, 50, 120)).save(path, pnginfo=metadata)
+    lib = store.load_library(d)
+    c = store.snapshot(d, lib, 1, path, "試験用")
+    store.commit_library(d, lib, "sync")
+    url = "/materials/asset/sample/" + c["id"]
+    files = {p: p.stat().st_size for p in d.rglob("*") if p.is_file()}
+    small = client.get(url + "?view=card")
+    assert small.status_code == 200 and small.mimetype == "image/webp"
+    assert small.cache_control.private and not small.cache_control.public
+    assert len(small.data) < path.stat().st_size
+    with Image.open(io.BytesIO(small.data)) as image:
+        assert image.size == (640, 360) and image.mode == "RGBA"
+    conditional = {"If-None-Match": small.headers["ETag"]}
+    assert client.get(url + "?view=card", headers=conditional).status_code == 304
+    assert client.get(url, headers=conditional).data == path.read_bytes()
+    assert client.get("/materials/asset/sample/" + tiny["id"] + "?view=card").data == (d / tiny["filename"]).read_bytes()
+    assert files == {p: p.stat().st_size for p in d.rglob("*") if p.is_file()}
+    # Access checks must happen before serving a cached preview.
+    with client.session_transaction() as session:
+        session.clear()
+    assert client.get(url + "?view=card").status_code != 200
+
+
 def test_suasi_pose_selector_is_scoped_and_saved_with_new_candidate(studio, monkeypatch):
     import generator
     import suasi_presenter
