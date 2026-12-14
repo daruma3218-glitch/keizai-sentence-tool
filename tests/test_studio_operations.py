@@ -344,6 +344,25 @@ def test_regenerate_in_background_and_interrupted_row_is_released(studio, monkey
     assert row["status"] == "failed" and "中断" in row["error"]
 
 
+def test_variant_record_write_full_releases_operation_and_removes_partial_file(studio, monkeypatch):
+    import errno
+    client, root = studio
+    d, _, _ = make_job(root)
+    original_write = Path.write_text
+    def partial(path, *args, **kwargs):
+        if path.parent == root / "operations" and path.suffix == ".tmp":
+            path.write_bytes(b"partial")
+            raise OSError(errno.ENOSPC, "No space")
+        return original_write(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "write_text", partial)
+    response = client.post("/api/material-jobs/sample/variant",
+        data={"request_id": "blocked", "kind": "generate", "no": "1", "revision": "1"},
+        headers=async_headers("no-room-for-record", **{"X-Material-CSRF": "offline-token"}))
+    assert response.status_code == 507 and response.get_json() == store.CAPACITY_ERROR
+    assert not list((root / "operations").glob("*"))
+    assert not ops.running_count() and not store.load_library(d)["requests"]
+
+
 def test_variant_in_background_and_interrupted_request_is_released(studio, monkeypatch):
     client, root = studio
     d, _, original = make_job(root)

@@ -102,7 +102,12 @@
   }
   function applyPayload(next, background = false) {
     if (data && next.library.revision < data.library.revision) return;
-    if (background && data && next.library.revision === data.library.revision) { updateOperations(); return; }
+    Studio.showStorage(next.storage);
+    if (background && data && next.library.revision === data.library.revision) {
+      // Failure to persist a final status can leave the revision unchanged.
+      data.library.requests = next.library.requests;
+      updateOperations(); return;
+    }
     const anchor = background && [...document.querySelectorAll('.scene')].find(el => el.getBoundingClientRect().bottom > 0);
     const position = anchor ? {no:anchor.dataset.no, offset:anchor.getBoundingClientRect().top, y:window.scrollY} : null;
     const focused = background && document.activeElement;

@@ -151,7 +151,8 @@ def test_live_board_is_global_fifo_read_only_and_excludes_private_settings(studi
     assert sorted(str(p) for p in root.rglob("*")) == before
     monkeypatch.setattr(appmod, "_RUNNING", {"job_id": None})
     monkeypatch.setattr(appmod, "_QUEUE", [])
-    assert client.get("/api/material-generation-board").get_json() == {"running": None, "waiting": [], "accepting": True, "other_operations": 0}
+    assert client.get("/api/material-generation-board").get_json() == {
+        "running": None, "waiting": [], "accepting": True, "other_operations": 0, "storage": board["storage"]}
 
 
 def test_scene_fix_entry_preserves_chosen_channel(studio):
@@ -212,7 +213,8 @@ def test_generation_board_reports_guard_intake_without_private_details(studio, m
     monkeypatch.setattr(appmod, "_deploy_guard", SimpleNamespace(intake_open=lambda: False), raising=False)
     board = client.get("/api/material-generation-board").get_json()
     assert board["accepting"] is False
-    assert set(board) == {"running", "waiting", "accepting", "other_operations"}
+    assert set(board) == {"running", "waiting", "accepting", "other_operations", "storage"}
+    assert set(board["storage"]) == {"level", "message"}
 
 
 def test_individual_work_counter_includes_legacy_route_and_releases_on_failure(studio, monkeypatch):
@@ -380,6 +382,12 @@ def test_generate_uses_frozen_style_and_keeps_selection(studio, monkeypatch):
     assert len(calls) == 1
     assert calls[0]["style_lock_text"] == "same flat drawing"
     assert calls[0]["edit_image_path"] == str((d / original["filename"]).resolve())
+    assert not calls[0]["output_dir"].exists()
+    assert not (d / "material_operations").exists()
+    saved = store.load_library(d)["candidates"]["1"]
+    assert len(saved) == 2
+    for entry in saved:
+        assert store.digest(d / entry["filename"]) == entry["sha256"]
     # 背景の色を選ぶ段落の番号も元の行から渡す（無いと1・2番目の色になっていた・2026-11-15）
     assert calls[0]["prompts"][0]["chapter_index"] == 1
     assert "block_index" in calls[0]["prompts"][0]
@@ -387,6 +395,106 @@ def test_generate_uses_frozen_style_and_keeps_selection(studio, monkeypatch):
     assert calls[0]["prompts"][0]["edit_mode"] == "instruction_only"
     assert calls[0]["prompts"][0]["edit_instruction"] == "図を大きく"
     assert store.load_library(d)["selections"]["1"] == original["id"]
+
+
+def test_storage_warning_then_read_only_variants_before_any_writes(studio, monkeypatch):
+    from types import SimpleNamespace
+    client, headers, root = studio
+    d, _, original = make_job(root)
+    choose(d, original)
+    before = (d / "material_library.json").read_bytes()
+    usage = SimpleNamespace(total=10_000_000_000, free=2_000_000_001)
+    monkeypatch.setattr(store.shutil, "disk_usage", lambda path: usage)
+    assert store.storage_status(d) == {"level": "ok", "message": ""}
+    usage.free = 1_750_000_000
+    for page in ("/materials", "/materials/jobs/sample"):
+        assert "1.75 GB" in client.get(page, follow_redirects=True).text
+    for url in ("/api/material-generation-board", "/api/material-jobs/sample"):
+        status = client.get(url).get_json()["storage"]
+        assert status["level"] == "low" and "1.75 GB" in status["message"]
+    usage.free = store.MIN_VARIANT_FREE
+    assert store.storage_status(d)["level"] == "low"
+    usage.free -= 1
+    monkeypatch.setattr(store, "sync_originals", lambda *a: pytest.fail("No imports when full"))
+    saved = client.post("/api/material-jobs/sample/sync", headers=headers).get_json()
+    assert saved["library"]["selections"]["1"] == original["id"]
+    assert saved["storage"]["level"] == "full"
+    for extra in ({}, {"X-Studio-Async": "1", "X-Studio-Operation": "blocked-variant-0001"}):
+        response = client.post("/api/material-jobs/sample/variant", headers={**headers, **extra},
+                               data={"request_id": "blocked-variant-0001", "kind": "generate", "no": "1", "revision": "2"})
+        assert response.status_code == 507 and response.get_json() == store.CAPACITY_ERROR
+    assert not (root / "operations" / "blocked-variant-0001.json").exists()
+    assert (d / "material_library.json").read_bytes() == before
+    assert not material_routes.ACTIVE
+    def unavailable(path):
+        raise OSError("private path")
+    monkeypatch.setattr(store.shutil, "disk_usage", unavailable)
+    status = store.storage_status(d)
+    assert status["level"] == "unknown" and "private" not in status["message"]
+
+
+@pytest.mark.parametrize("failure", ["upload", "snapshot", "receipt"])
+def test_interrupted_upload_can_retry_manually_even_if_failure_receipt_does_not_fit(studio, monkeypatch, failure):
+    from werkzeug.datastructures import FileStorage
+    client, headers, root = studio
+    d, _, original = make_job(root)
+    choose(d, original)
+    def upload(key):
+        image = io.BytesIO()
+        Image.new("RGB", (32, 18), "orange").save(image, format="JPEG")
+        image.seek(0)
+        return client.post("/api/material-jobs/sample/variant", headers=headers, data={
+            "request_id": key, "kind": "upload", "no": "1", "revision": "2", "image": (image, "source.jpeg")})
+    def partial(source, target):
+        Path(target).write_bytes(b"partial")
+        raise OSError(errno.ENOSPC, "disk full")
+    commit = store.commit_library
+    def except_failure(d, lib, action, detail):
+        if action == "operation_failed":
+            raise OSError(errno.ENOSPC, "disk full")
+        return commit(d, lib, action, detail)
+    with monkeypatch.context() as limited:
+        if failure == "snapshot":
+            limited.setattr(store.shutil, "copyfile", partial)
+        else:
+            limited.setattr(FileStorage, "save", partial)
+        if failure == "receipt":
+            limited.setattr(store, "commit_library", except_failure)
+        response = upload("interrupted-1")
+    assert response.status_code == 507 and response.get_json() == store.CAPACITY_ERROR
+    assert not material_routes.ACTIVE and not list(d.glob(".variant-*"))
+    assert not list((d / "material_assets").glob("*.tmp"))
+    before = (d / "material_library.json").read_bytes()
+    if failure == "receipt":
+        assert store.load_library(d)["requests"]["interrupted-1"]["status"] == "running"
+    latest = client.get("/api/material-jobs/sample").get_json()["library"]
+    assert latest["requests"]["interrupted-1"]["status"] == "failed"
+    assert len(latest["candidates"]["1"]) == 1
+    assert (d / "material_library.json").read_bytes() == before
+    assert upload("retry-2").status_code == 200
+    saved = store.load_library(d)
+    assert saved["requests"]["interrupted-1"]["status"] == "failed"
+    assert saved["requests"]["retry-2"]["status"] == "completed"
+    assert saved["selections"]["1"] == original["id"]
+    assert len(saved["candidates"]["1"]) == 2 and len(list(d.rglob("*.jpeg"))) == 1
+    assert not list(d.glob(".variant-*"))
+    assert store.digest(d / original["filename"]) == original["sha256"]
+
+
+def test_image_worker_disk_full_is_reported_as_capacity_error(studio, monkeypatch):
+    client, headers, root = studio
+    d, _, original = make_job(root)
+    choose(d, original)
+    monkeypatch.setenv("KEIZAI_OPENAI_API_KEY", "offline-key")
+    monkeypatch.setattr("generator.run_parallel_generation", lambda **kwargs: [
+        {"success": False, "error": material_routes.STORAGE_FULL}])
+    res = client.post("/api/material-jobs/sample/variant", headers=headers, data={
+        "request_id": "edit-no-space", "no": "1", "kind": "edit", "revision": "2",
+        "candidate_id": original["id"], "instruction": "図を大きく"})
+    assert res.status_code == 507 and res.get_json() == store.CAPACITY_ERROR
+    lib = store.load_library(d)
+    assert lib["requests"]["edit-no-space"]["status"] == "failed"
+    assert lib["selections"]["1"] == original["id"] and not list(d.glob(".variant-*"))
 
 
 def test_full_disk_at_registration_stops_before_image_generation(studio, monkeypatch):
@@ -462,6 +570,7 @@ def test_different_scenes_generate_while_selection_and_undo_remain_usable(studio
         first = pool.submit(submit, 1, "parallel-one")
         try:
             assert entered["parallel-one"].wait(5)
+            assert material_routes.current_library(d)["requests"]["parallel-one"]["status"] == "running"
             assert submit(1, "duplicate-scene").status_code == 409
             second = pool.submit(submit, 2, "parallel-two")
             assert entered["parallel-two"].wait(5), "another scene must start without waiting for the first"

@@ -27,7 +27,7 @@ from google.genai import types
 from PIL import Image
 from image_memory import effective_concurrency, image_operation, image_slot
 from image_transport import consume_openai_image, consume_gemini_image, before_gemini_image_body
-from image_files import save_png_atomic
+from image_files import NO_SPACE, STORAGE_FULL, save_png_atomic
 import russia_materials
 import zukai_style
 from channel_styles import is_suasi_style
@@ -922,6 +922,8 @@ def _sync_generate_image_gemini(
         except russia_materials.BlackBackground as e:
             return False, str(e)
         except Exception as e:
+            if isinstance(e, OSError) and e.errno in NO_SPACE:
+                return False, STORAGE_FULL
             err = str(e)
             last_error = err[:200]
             if "429" in err or "RESOURCE_EXHAUSTED" in err:
@@ -1011,6 +1013,8 @@ def _sync_generate_image_openai(
         except russia_materials.BlackBackground as e:
             return False, str(e)
         except Exception as e:
+            if isinstance(e, OSError) and e.errno in NO_SPACE:
+                return False, STORAGE_FULL
             err = str(e)
             last_error = err[:200]
             err_lower = err.lower()

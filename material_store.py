@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from PIL import Image
 from json_storage import read as _read_json, save
+from image_files import NO_SPACE
 from safe_images import open_image
 
 VERSION = "2026-11-20.1"
@@ -36,6 +37,25 @@ CHANNELS = {
 ALIASES = {v["source_id"]: k for k, v in CHANNELS.items()}
 ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$")
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+
+# Keep space for the library, comments and operation receipts, even while an
+# upload (20 MiB limit) and its verified snapshot coexist.
+MIN_VARIANT_FREE = 64 * 1024 * 1024
+CAPACITY_ERROR = {"ok": False, "code": "material_storage_full",
+                  "error": "サーバーの空き容量が不足しています。管理者に連絡し、空きが戻ってからもう一度操作してください。"}
+
+
+def storage_status(root):
+    try:
+        usage = shutil.disk_usage(root)
+    except OSError:
+        return {"level": "unknown", "message": "サーバーの空き容量を確認できません。時間をおいて再読み込みしてください。"}
+    if usage.free < MIN_VARIANT_FREE:
+        return {"level": "full", "message": "空き容量が少ないため、候補の追加・手直しを一時停止しています。管理者にお知らせください。"}
+    if usage.free <= min(usage.total // 5, 2_000_000_000):
+        remaining = f"{usage.free / 1e9:.2f} GB" if usage.free >= 1e9 else f"{usage.free // 1_000_000} MB"
+        return {"level": "low", "message": f"サーバーの空き容量が残り約{remaining}です。作業は続けられます。管理者にお知らせください。"}
+    return {"level": "ok", "message": ""}
 
 
 def now():
@@ -182,11 +202,13 @@ def snapshot(job_dir, library, no, path, label, metadata=None):
     blob.parent.mkdir(exist_ok=True)
     if not blob.exists():
         temp = blob.with_name(uuid.uuid4().hex + ".tmp")
-        shutil.copyfile(path, temp)
-        if digest(temp) != checksum:
-            temp.unlink()
-            raise ValueError("画像が更新中です。少し待って読み込み直してください")
-        temp.replace(blob)
+        try:
+            shutil.copyfile(path, temp)
+            if digest(temp) != checksum:
+                raise ValueError("画像が更新中です。少し待って読み込み直してください")
+            temp.replace(blob)
+        finally:
+            temp.unlink(missing_ok=True)
     metadata = dict(metadata or {})
     if presenter_raw and not metadata.get("presenter"):
         from suasi_presenter import read_recipe

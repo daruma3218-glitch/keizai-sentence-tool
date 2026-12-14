@@ -19,6 +19,7 @@
     finally { clearTimeout(timeout); }
   }
   function render(board) {
+    Studio.showStorage(board.storage);
     const active = !!(board.running || board.waiting.length || board.other_operations || board.accepting === false);
     const panel = document.getElementById('queue-board');
     if (wasActive !== null && active !== wasActive) panel.open = active;

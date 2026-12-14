@@ -24,9 +24,23 @@ from character_refs import edit_subject
 from channel_styles import resolve_style, style_choices
 from safe_images import open_image
 from image_memory import REQUEST_CAPACITY
+from image_files import STORAGE_FULL
 
 IMAGE_SLOTS = threading.BoundedSemaphore(REQUEST_CAPACITY)
-ACTIVE = set()
+ACTIVE = {}
+
+
+def current_library(d):
+    # One serving worker owns all variant threads. Registration and ACTIVE
+    # updates hold the same lock. A full disk can prevent even the failure
+    # receipt being written. Present that request as interrupted on reload,
+    # and persist the correction with the next variant, never from a GET.
+    with store.LOCK:
+        lib = store.load_library(d)
+        for key, op in lib["requests"].items():
+            if op.get("status") == "running" and op.get("no") and ACTIVE.get((d.name, str(op["no"]))) != key:
+                op.update(status="failed", interrupted=True)
+        return lib
 
 
 def register(module):
@@ -53,7 +67,7 @@ def register(module):
         guard = getattr(module, "_deploy_guard", None)
         with store.LOCK:
             count = image_activity["count"]
-        return {**module.generation_board(), "other_operations": count,
+        return {**module.generation_board(), "other_operations": count, "storage": store.storage_status(module.OUTPUT_ROOT),
                 "accepting": guard.intake_open() if guard else True}
 
     def token():
@@ -192,18 +206,18 @@ def register(module):
         from channel_styles import is_suasi_style
         saved = dict((context or {}).get("profile") or {}, **((context or {}).get("generation_settings") or {}))
         return render_template("material_library.html", job_id=job_id, channel=ch, csrf=token(),
-                               studio_comments=True,
+                               studio_comments=True, storage=store.storage_status(d),
                                google_sheets_client_id=material_review.google_client_id(),
                                suasi_presenter_enabled=is_suasi_style(saved.get("worldview_desc", "")),
                                style_name=((context or {}).get("profile") or {}).get("style_name", ""),
                                title=(context or {}).get("title") or manifest.get("title") or job_id)
 
     def payload(d):
-        lib = store.load_library(d)
+        lib = current_library(d)
         receipt = store.read(d / "material_last_export.json")
         rows = [dict(scene.row, review_status=scene.status)
                 for scene in material_review.review_scenes(store.source_rows(d), lib)]
-        return {"library": lib, "rows": rows,
+        return {"library": lib, "rows": rows, "storage": store.storage_status(d),
                 "context": store.read(d / "material_context.json"),
                 "export": {"last": receipt, "changed": bool(receipt and receipt.get("selection_hash") != store.selection_hash(d, lib))},
                 "status": (store.read(d / "job.json", {}) or {}).get("status", "unknown")}
@@ -218,6 +232,9 @@ def register(module):
     def sync(job_id):
         d = job(job_id)
         with store.LOCK:
+            # Keep the saved library readable without trying to copy new originals.
+            if store.storage_status(d)["level"] == "full":
+                return jsonify(payload(d))
             if not (d / "material_context.json").exists():
                 manifest = store.read(d / "manifest.json", {}) or {}
                 state = store.read(d / "job.json", {}) or {}
@@ -363,7 +380,7 @@ def register(module):
         if pose_override and (pose_override not in POSE_NAMES or not is_suasi_style(defaults.get("worldview_desc", ""))):
             raise ValueError("この素材で使える表情・ポーズを選んでください")
         with store.LOCK:
-            lib = store.load_library(d)
+            lib = current_library(d)
             old = lib["requests"].get(request_id)
             if old:
                 if old["status"] == "completed":
@@ -372,6 +389,8 @@ def register(module):
             scene_key = (job_id, no)
             if scene_key in ACTIVE:
                 raise ValueError("この場面の候補を作成中です。別の場面は操作できます")
+            if store.storage_status(d)["level"] == "full":
+                return jsonify(store.CAPACITY_ERROR), 507
             # Candidates are immutable additions. Other scenes/selection may change
             # while an accepted operation waits for its generation slot.
             if not 0 <= int(body.get("revision", -1)) <= lib["revision"]:
@@ -407,13 +426,13 @@ def register(module):
             try:
                 store.commit_library(d, lib, "operation_started", {"request_id": request_id})
             except OSError as exc:
-                if exc.errno != errno.ENOSPC:
+                if exc.errno not in store.NO_SPACE:
                     raise
-                return jsonify(ok=False, error="サーバーの空き容量が足りず、候補の作成を開始できませんでした。管理者にお知らせください。"), 507
-            ACTIVE.add(scene_key)
-        output = d / "material_operations" / request_id
-        try:
-            output.mkdir(parents=True, exist_ok=True)
+                return jsonify(store.CAPACITY_ERROR), 507
+            ACTIVE[scene_key] = request_id
+
+        def produce(output):
+            output.mkdir()
             produced = []
             if kind == "upload":
                 upload = request.files.get("image")
@@ -507,28 +526,44 @@ def register(module):
                                           "provider": provider, "request_id": request_id,
                                           "presenter": result.get("presenter")}))
                 if not produced:
+                    if any(r.get("error") == STORAGE_FULL for r in results) or store.storage_status(d)["level"] == "full":
+                        raise OSError(errno.ENOSPC, STORAGE_FULL)
                     if any(r.get("error") == russia_materials.BLACK_BACKGROUND_MESSAGE for r in results):
                         raise russia_materials.BlackBackground(russia_materials.BLACK_BACKGROUND_MESSAGE)
                     if region:
                         raise material_regions.RegionEditError("部分修正案を作成できませんでした。元画像と採用状態を保持しました。")
                     raise ValueError("候補を作成できませんでした。元画像と採用状態は保持しています")
-            with store.LOCK:
-                lib = store.load_library(d)
-                for path, label, metadata in produced:
-                    store.snapshot(d, lib, no, path, label, metadata)
-                lib["requests"][request_id].update(status="completed", finished_at=store.now(), created_images=len(produced))
-                store.commit_library(d, lib, "operation_completed", {"request_id": request_id})
+            return produced
+
+        try:
+            # Only this request's scratch files are disposable. The snapshot
+            # is independent of mutable originals and of legacy operation paths.
+            with tempfile.TemporaryDirectory(dir=d, prefix=".variant-", ignore_cleanup_errors=True) as scratch:
+                produced = produce(Path(scratch) / request_id)
+                with store.LOCK:
+                    lib = store.load_library(d)
+                    for path, label, metadata in produced:
+                        store.snapshot(d, lib, no, path, label, metadata)
+                    lib["requests"][request_id].update(status="completed", finished_at=store.now(), created_images=len(produced))
+                    store.commit_library(d, lib, "operation_completed", {"request_id": request_id})
         except Exception as exc:
             with store.LOCK:
                 lib = store.load_library(d)
                 lib["requests"][request_id].update(status="failed", finished_at=store.now())
-                store.commit_library(d, lib, "operation_failed", {"request_id": request_id})
+                try:
+                    store.commit_library(d, lib, "operation_failed", {"request_id": request_id})
+                except OSError as failure:
+                    if failure.errno not in store.NO_SPACE:
+                        raise
+                    return jsonify(store.CAPACITY_ERROR), 507
+            if isinstance(exc, OSError) and exc.errno in store.NO_SPACE:
+                return jsonify(store.CAPACITY_ERROR), 507
             if isinstance(exc, (material_regions.RegionEditError, russia_materials.MapUnavailable, russia_materials.BlackBackground)):
                 raise
             raise ValueError("候補の作成に失敗しました。元画像・採用状態を保持しました。再読込で結果を確認してください")
         finally:
             with store.LOCK:
-                ACTIVE.discard(scene_key)
+                ACTIVE.pop(scene_key, None)
         return jsonify(payload(d))
 
     @bp.route("/api/material-jobs/<job_id>/handoff")

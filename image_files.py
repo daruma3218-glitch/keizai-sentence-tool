@@ -1,5 +1,6 @@
 """Keep interrupted image writes away from completed/reusable image paths."""
 from contextlib import closing
+import errno
 import hashlib
 from pathlib import Path
 import shutil
@@ -8,6 +9,9 @@ import uuid
 from PIL import Image
 from image_memory import image_operation
 from safe_images import open_image
+
+NO_SPACE = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+STORAGE_FULL = "画像の保存先に空き容量がありません"
 
 
 @image_operation

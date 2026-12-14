@@ -46,6 +46,7 @@ function fixture(saved = []) {
       querySelectorAll(selector) { return selector === '.scene' ? scenes : selector.startsWith('#rows button') ? [...scenes.flatMap(s => s.actions), element('review-next')] : []; }},
     MaterialView:require('../static/material_view.js'), StudioStatus:require('../static/studio_status.js'),
     Studio:{escape:value => String(value ?? ''), notice:(...args) => notices.push(args),
+      showStorage:status => { element('storage-notice').textContent = status?.message || ''; },
       api:async (url, options = {}) => {
         calls.push({url,options});
         if (url.endsWith('/variant')) return new Promise((resolve,reject) => work.push({resolve,reject,options}));
@@ -126,6 +127,22 @@ test('a live disk-full response unlocks the button and preserves the capacity me
   assert.equal(f.element('1-generate').disabled, false);
   assert.equal(f.element('1-status').textContent, message);
   assert.equal(f.work.length, 1);
+});
+
+test('a failed save releases the scene and refreshes the warning even on the same revision', async () => {
+  const id = 'f'.repeat(32);
+  const f = fixture([{request_id:id,no:'1',kind:'upload',state:'uncertain'}]);
+  f.latest.library.requests[id] = {no:'1',status:'running',operation_id:id};
+  await tick();
+  assert.equal(f.element('1-upload').disabled, true);
+  f.latest.library.requests[id].status = 'failed';
+  f.latest.storage = {level:'low',message:'残り約1.75 GB'};
+  f.resumes[0].resolve({ok:false,status:507,operationFinished:true,json:async () => ({error:'空き容量不足'})});
+  await tick();
+  assert.equal(f.element('storage-notice').textContent, '残り約1.75 GB');
+  assert.equal(f.element('1-upload').disabled, false);
+  assert.deepEqual(JSON.parse(f.storage.get('material.pending.v1.sample')), []);
+  assert.equal(f.work.length, 0);
 });
 
 test('a polling timeout without a library entry keeps checking the original operation', async () => {

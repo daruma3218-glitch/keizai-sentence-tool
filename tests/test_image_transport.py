@@ -2,9 +2,11 @@
 import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import errno
 from io import BytesIO
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import threading
 import weakref
@@ -17,6 +19,19 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import generator
 import image_memory
+
+
+@pytest.mark.parametrize("provider", ["gemini", "openai"])
+def test_local_storage_failure_does_not_repeat_generation(tmp_path, monkeypatch, provider):
+    attempts = []
+    def full(*args, **kwargs):
+        attempts.append(1)
+        raise OSError(errno.ENOSPC, "No space")
+    monkeypatch.setattr(generator, "MAX_RETRIES", 3)
+    monkeypatch.setattr(generator, f"consume_{provider}_image", full)
+    generate = getattr(generator, f"_sync_generate_image_{provider}")
+    assert generate(SimpleNamespace(images=None), "test", tmp_path / "output.png") == (False, generator.STORAGE_FULL)
+    assert attempts == [1]
 
 
 def image_json():

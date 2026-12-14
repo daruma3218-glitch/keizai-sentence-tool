@@ -111,8 +111,8 @@ def _write(module, op_id, record):
     path = _record_path(module, op_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    temp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
+        temp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
         for attempt in range(40):
             try:
                 os.replace(temp, path)
@@ -231,6 +231,8 @@ def start(module, request, kind, parts):
         existing = _read(module, op_id)
         if existing:
             return _accepted(op_id, existing.get("status") or "running")
+        if kind == "variant" and store.storage_status(module.OUTPUT_ROOT)["level"] == "full":
+            return store.CAPACITY_ERROR, 507
         if len(_RUNNING) >= queue_limit():
             return {"ok": False, "code": "operations_busy",
                     "error": "時間のかかる操作が混み合っています。少し待ってから、もう一度押してください。"}, 429
@@ -246,9 +248,11 @@ def start(module, request, kind, parts):
             record["variant_request_id"] = variant_request_id
         _write(module, op_id, record)
         threading.Thread(target=_run, args=(module, record, captured), daemon=True, name="studio-operation").start()
-    except Exception:
+    except Exception as exc:
         with _LOCK:
             _RUNNING.pop(op_id, None)
+        if kind == "variant" and isinstance(exc, OSError) and exc.errno in store.NO_SPACE:
+            return store.CAPACITY_ERROR, 507
         logging.error("Could not start a studio operation")
         return {"ok": False, "error": "受け付けられませんでした。もう一度押してください。"}, 500
     _prune(module)

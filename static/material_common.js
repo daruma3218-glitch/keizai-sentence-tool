@@ -12,10 +12,18 @@ window.Studio = {
     if (!response.ok) {
       const error = new Error(data.error || (response.status === 503 ? 'サーバーを更新しています。少し待って読み込み直してください。' : '読み込みに失敗しました。再読み込みしてください。'));
       error.status = response.status;
-      error.operationFinished = response.operationFinished === true;
+      error.operationFinished = response.operationFinished === true ||
+        (response.status === 507 && data.code === 'material_storage_full');
       throw error;
     }
     return data;
+  },
+  showStorage(storage) {
+    const banner = document.getElementById('storage-notice');
+    if (!banner || !storage || typeof storage.message !== 'string') return;
+    banner.dataset.level = storage.level;
+    if (banner.textContent !== storage.message) banner.textContent = storage.message;
+    banner.hidden = !storage.message;
   },
   notice(message, error = false) {
     const element = document.getElementById('notice');

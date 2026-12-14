@@ -142,7 +142,9 @@ estimated_start は既存の文字数からの推定。ナレーションに同�
 - DATA_DIR/material_projects/*.json：案件とジョブの対応、設定の写し
 - DATA_DIR/output/<job>/material_context.json：案件と生成設定
 - 同 material_library.json, material_previous.json：候補と採用履歴、1操作を戻す状態
-- 同 material_assets/, material_operations/：固定した画像と追加処理の結果
+- 同 `material_assets/` に固定した候補を保存。手直し・取り込みなどの作業ファイルは処理専用の一時フォルダーで扱い、成功・失敗とも処理を抜ける際に片付ける。従来の `material_operations/` には書き込まない。
+- 空き容量が全体の20%以下（上限2 GB）なら一覧と素材選びで知らせる。64 MiB未満では候補の追加を受け付けず、保存済みの候補を表示する。枯渇時は空きを戻してから手動で再操作する。手直しの自動再送はしない。
+- 素材選びは本番の単一ワーカーが処理中の依頼を管理する。容量不足で失敗の記録も書けなかった場合は、動いていない依頼を次の読み込みで中断扱いにし、次の候補操作で記録する。複数ワーカー化の際は処理中の判定を共有すること。
 - 1 worker / 8 threads の既存構成で使用。ロックはプロセス内。複数workerへ拡張する際は共有ストアとロックが必要。
 - 新APIは既存認証を引き継ぎ、変更リクエストにCSRFトークンを要求する。
 - python scripts/check_production.py：138件のオフライン検査。追加生成・再開はモックで検査し、実API課金なし。
