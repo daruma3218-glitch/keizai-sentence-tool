@@ -112,6 +112,18 @@ def share_blocks(source, blob, digest, cutoff):
     return status == 0 and amount > 0 and store.digest(source) == digest
 
 
+def same_project(data, proof):
+    ctx = data["context"]
+    if ctx.get("trello_url"):
+        return (ctx["project_id"] == "trello-" + proof["card"]
+                and ctx["trello_url"] == "https://trello.com/c/" + proof["card"])
+    # Legacy standalone job. No metadata changes. The PC must have verified a
+    # unique, card-bound final draft, then checked the same text from R2.
+    text = re.sub(r"\s+", "", "".join(r["sentence"] for r in data["rows"]))
+    return (bool(re.fullmatch("ms-[0-9a-f]{32}", ctx["project_id"])) and len(text) >= 500
+            and proof.get("script") == hashlib.sha256(text.encode()).hexdigest())
+
+
 def compact(root, proof, now):
     import material_routes
     job = proof["job"]
@@ -127,8 +139,7 @@ def compact(root, proof, now):
             return 0
     data = store.handoff(d)
     ctx = data["context"]
-    if (ctx["job_id"] != job or ctx["project_id"] != "trello-" + proof["card"]
-            or ctx["trello_url"] != "https://trello.com/c/" + proof["card"]
+    if (ctx["job_id"] != job or not same_project(data, proof)
             or ctx["channel_id"] != proof["channel"] or data["material_revision"] != proof["revision"]
             or data["selection_hash"] != proof["selection"] or not data["ready_for_editing"]
             or data["review_comments"]["open"] != 0 or data["missing"]

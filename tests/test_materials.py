@@ -128,6 +128,22 @@ def test_archive_proof_and_safe_compaction(studio, monkeypatch):
     assert store.digest(blob) == image["sha256"] and original.read_bytes() == b"later edit"
 
 
+def test_standalone_job_requires_full_signed_manuscript():
+    import hashlib
+    import material_archive
+    body = "別の案件の文章を混ぜない" * 70
+    d = {"context": {"project_id": "ms-" + "0" * 32, "trello_url": ""},
+         "rows": [{"sentence": body + "　\n"}]}
+    p = {"card": "AbcDE012", "script": hashlib.sha256(body.encode()).hexdigest()}
+    assert material_archive.same_project(d, p)
+    assert not material_archive.same_project(d, dict(p, script=""))
+    d["rows"].append({"sentence": "後から追記"})
+    assert not material_archive.same_project(d, p)
+    d["rows"].pop()
+    d["context"]["trello_url"] = "https://trello.com/c/Other012"
+    assert not material_archive.same_project(d, p)
+
+
 def test_heartbeat_proof_cannot_affect_liveness(monkeypatch):
     import time
     import material_archive
