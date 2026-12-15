@@ -283,6 +283,7 @@ def version():
         "service": "keizai-sentence-tool",
         "openai_image_models": [m for m, _ in OPENAI_IMAGE_MODEL_CHOICES],
         "default_openai_image_model": default_model,
+        "russia_realphoto_frame": "16:9",
         "default_openai_quality": _initial_openai_quality(default_model, get_channel("default")["defaults"]),
         "material_studio": {"version": material_store.VERSION, "entry": "/materials",
                             "immutable_candidates": True, "handoff_schema": 1,

@@ -11,6 +11,7 @@ asyncio + Semaphore で同時 N 枚を並列生成する。
 
 import asyncio
 import base64
+import functools
 import os
 import re
 import time
@@ -104,13 +105,13 @@ def gemini_timeouts(thinking_level="", image_size="") -> tuple:
     return API_TIMEOUT_SEC, PER_IMAGE_HARD_TIMEOUT
 
 
-def _gemini_config_extras(region_edit=False, thinking_level="", image_size="") -> dict:
-    """GenerateContentConfig に足す image_config / thinking_config。何も選ばず部分修正でもなければ空（従来どおり）。"""
+def _gemini_config_extras(region_edit=False, thinking_level="", image_size="", full_photo=False) -> dict:
+    """部分修正とロシアの実写風は、解像度の選択がなくても16:9を指定する。"""
     thinking_level = normalize_gemini_thinking_level(thinking_level)
     image_size = normalize_gemini_image_size(image_size)
     extras = {}
     image = {}
-    if region_edit or image_size:
+    if region_edit or image_size or full_photo:
         image["aspect_ratio"] = "16:9"
     if image_size:
         image["image_size"] = image_size
@@ -219,9 +220,16 @@ def openai_size_for(model: str, lock_text: str, default: str = "1536x1024") -> s
     return default
 
 
-def _crop_to_16_9(img: Image.Image) -> Image.Image:
+def _crop_to_16_9(img: Image.Image, *, exact=False) -> Image.Image:
     """中央を 16:9 に切り出す（3:2 なら上下を切る・横長すぎなら左右を切る）。"""
     w, h = img.size
+    if exact and w * 9 != h * 16:
+        # 16:9に近い寸法でも、写真は伸縮せず整数ピクセルで一致させる。
+        unit = min(w // 16, h // 9)
+        if not unit:
+            raise ValueError("実写風の画像が小さすぎます")
+        x, y = (w - 16 * unit) // 2, (h - 9 * unit) // 2
+        return img.crop((x, y, x + 16 * unit, y + 9 * unit))
     if not h or abs(w / h - TARGET_RATIO) < 0.01:
         return img
     if w / h < TARGET_RATIO:
@@ -234,15 +242,7 @@ def _crop_to_16_9(img: Image.Image) -> Image.Image:
 
 
 def _save_as_16_9(image_bytes: bytes, output_path: Path, fill: str = "pad", *, light_background=False) -> None:
-    """画像バイト列を 16:9 で保存する（fill="pad": レターボックス方式 / fill="crop": 画面いっぱい）。
-
-    クロップせず画像全体を 16:9 フレーム内に収め、はみ出さないようにする。
-    余白は四隅から検出した背景色で埋めるので、図解の端が欠けない。
-
-    - 既に 16:9 ならそのまま保存
-    - 横長すぎ（例 OpenAI 3:2）→ 上下に余白を足す
-    - 縦長すぎ → 左右に余白を足す
-    """
+    """padは端を保つ余白、cropは全面、photoは厳密な16:9の全面。regionは部分修正用。"""
     with ExitStack() as stack:
         source = stack.enter_context(BytesIO(image_bytes))
         img = stack.enter_context(closing(open_image(source)))
@@ -258,9 +258,9 @@ def _save_as_16_9(image_bytes: bytes, output_path: Path, fill: str = "pad", *, l
             img = matte
         if img.mode not in ("RGB", "RGBA"):
             img = stack.enter_context(closing(img.convert("RGB")))
-        if fill == "crop":
+        if fill in ("crop", "photo"):
             rgb = img if img.mode == "RGB" else stack.enter_context(closing(img.convert("RGB")))
-            cropped = _crop_to_16_9(rgb)
+            cropped = _crop_to_16_9(rgb, exact=fill == "photo")
             if cropped is not rgb:
                 stack.enter_context(closing(cropped))
             img = cropped
@@ -268,7 +268,7 @@ def _save_as_16_9(image_bytes: bytes, output_path: Path, fill: str = "pad", *, l
             raise russia_materials.BlackBackground(russia_materials.BLACK_BACKGROUND_MESSAGE)
         w, h = img.size
         current = w / h if h else 1.0
-        if fill == "crop" or abs(current - TARGET_RATIO) < 0.01:
+        if fill in ("crop", "photo") or abs(current - TARGET_RATIO) < 0.01:
             save_png_atomic(img, output_path)
             return
         bg = _detect_background_color(img)
@@ -650,6 +650,7 @@ def _build_full_prompt(
     board: int = 0,
     preserve_source_text: bool = False,
     keep_source_background: bool = False,
+    full_photo: bool = False,
 ) -> str:
     """画像生成用のシステム接頭辞を付与
 
@@ -809,7 +810,13 @@ def _build_full_prompt(
             "- DO NOT add any title text or heading.\n"
         )
 
-    if lock and full_bleed(lock):
+    if full_photo:
+        composition = (
+            "- COMPOSITION: Fill the entire 16:9 frame edge to edge with one continuous photograph. "
+            "Extend the actual scenery to all four edges. No side bars, letterboxing, frames or blank margins.\n"
+            "  Keep faces, hands and key objects within the central 80% of the picture.\n"
+        )
+    elif lock and full_bleed(lock):
         composition = (
             "- COMPOSITION (CRITICAL): Fill the WHOLE 16:9 frame edge to edge with the scene, the board surface or "
             "the backdrop: no outer frame, no border, no side bars and no blank margins around the picture.\n"
@@ -877,6 +884,7 @@ def _sync_generate_image_gemini(
     light_background: bool = False,
     thinking_level: str = "",
     image_size: str = "",
+    full_photo: bool = False,
 ) -> tuple:
     """1 枚の画像を同期生成（Gemini）。
 
@@ -897,7 +905,7 @@ def _sync_generate_image_gemini(
                 img_data = inline.data
                 if isinstance(img_data, str):
                     img_data = base64.b64decode(img_data)
-                _save_as_16_9(img_data, output_path, fill="region" if region_edit else "pad",
+                _save_as_16_9(img_data, output_path, fill="region" if region_edit else ("photo" if full_photo else "pad"),
                               light_background=light_background)
                 return True, ""
         for part in parts_iter:
@@ -915,7 +923,7 @@ def _sync_generate_image_gemini(
             success, last_error = consume_gemini_image(client, save_response, defer_body=defer_body,
                 model=model_name, contents=contents,
                 config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"],
-                    **_gemini_config_extras(region_edit, thinking_level, image_size)))
+                    **_gemini_config_extras(region_edit, thinking_level, image_size, full_photo)))
             if success:
                 return True, ""
 
@@ -944,7 +952,7 @@ def _sync_generate_image_openai(
     full_prompt: str,
     output_path: Path,
     model_name: str = DEFAULT_OPENAI_MODEL,
-    size: str = "1536x1024",  # 3:2 横長（16:9 に最も近い）
+    size: str = "1536x1024",
     quality: str = "medium",  # low / medium / high
     reference_bytes: Optional[bytes] = None,  # キャラ固定の参照画像（あれば images.edit）
     fill: str = "pad",  # 16:9 への合わせ方（"crop" で画面いっぱい）
@@ -1079,7 +1087,8 @@ class ParallelImageGenerator:
         self.api_timeout_sec, self.hard_timeout_sec = (
             gemini_timeouts(self.gemini_thinking_level, self.gemini_image_size)
             if provider == PROVIDER_NANOBANANA else (API_TIMEOUT_SEC, PER_IMAGE_HARD_TIMEOUT))
-        self.light_background = channel_id in ("roshia", "russia")
+        self.is_russia = channel_id in ("roshia", "russia")
+        self.light_background = self.is_russia
         self.keizai_reference = bool(reference_image_path and Path(reference_image_path).name == "keizai_professor.png")
 
         # 参照画像（キャラ固定用）。character=True のシーンでのみ使用。
@@ -1171,7 +1180,7 @@ class ParallelImageGenerator:
     def _dispatch_sync_generate(self, full_prompt: str, output_path: Path,
                                 use_reference: bool = False,
                                 ref_bytes_override: Optional[bytes] = None,
-                                ref_mime_override: Optional[str] = None) -> tuple:
+                                ref_mime_override: Optional[str] = None, *, full_photo=False) -> tuple:
         """provider に応じた同期生成関数を呼び分ける。
 
         use_reference=True かつ参照画像があれば、キャラ固定モードで生成する。
@@ -1198,18 +1207,25 @@ class ParallelImageGenerator:
                 reference_bytes=ref, reference_mime=ref_mime,
                 defer_body=self.gemini_deferred_body,
                 light_background=self.light_background,
+                full_photo=full_photo,
                 **({"region_edit": True} if self.region_edit else {}),
                 **({"thinking_level": self.gemini_thinking_level} if self.gemini_thinking_level else {}),
                 **({"image_size": self.gemini_image_size} if self.gemini_image_size else {}),
             )
         else:  # gpt-image
+            size = openai_size_for(self.openai_model, self.style_lock_text, self.openai_size)
+            fill = "crop" if full_bleed(self.style_lock_text) else "pad"
+            if self.region_edit:
+                size, fill = NATIVE_16_9_SIZE, "region"
+            elif full_photo:
+                size, fill = NATIVE_16_9_SIZE, "photo"
             return _sync_generate_image_openai(
                 self.openai_client, full_prompt, output_path,
                 model_name=self.openai_model,
-                size=NATIVE_16_9_SIZE if self.region_edit else openai_size_for(self.openai_model, self.style_lock_text, self.openai_size),
+                size=size,
                 quality=self.openai_quality,
                 reference_bytes=ref,
-                fill="region" if self.region_edit else ("crop" if full_bleed(self.style_lock_text) else "pad"),
+                fill=fill,
                 light_background=self.light_background,
                 **({"mask_png": self.region_edit.mask_png} if self.region_edit else {}),
             )
@@ -1269,10 +1285,12 @@ class ParallelImageGenerator:
             instruction_edit = bool(prompt_entry.get("edit_mode") == "instruction_only"
                                     and prompt_entry.get("edit_source") and self.edit_reference_bytes
                                     and str(prompt_entry.get("edit_instruction") or "").strip())
+            full_photo = self.is_russia and prompt_type == "realphoto" and not self.region_edit
             if instruction_edit:
                 full_prompt = instruction_edit_prompt(prompt_entry["edit_instruction"])
             else:
                 full_prompt = _build_full_prompt(prompt_text, prompt_type, allowed_terms=allowed_terms,
+                                                 full_photo=full_photo,
                                                  style_preset=row_style, style_lock=self.style_lock_text,
                                                  backdrop=backdrop_key(prompt_entry), board=idx,
                                                  preserve_source_text=bool(self.suasi_artwork
@@ -1358,10 +1376,13 @@ class ParallelImageGenerator:
             try:
                 # 専用 executor + asyncio.wait_for で、1 枚が固まっても
                 # 全体（asyncio.gather）を巻き込まないようハード上限を設ける
+                dispatch = self._dispatch_sync_generate
+                if full_photo:
+                    dispatch = functools.partial(dispatch, full_photo=True)
                 success, error = await asyncio.wait_for(
                     loop.run_in_executor(
                         self._executor,
-                        self._dispatch_sync_generate,
+                        dispatch,
                         full_prompt,
                         output_path,
                         use_reference,
