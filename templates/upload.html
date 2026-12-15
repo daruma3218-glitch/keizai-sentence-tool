@@ -78,6 +78,13 @@
         </div>
 
         <p class="mb-4"><a href="/materials" class="text-cyan-700 font-bold">← 素材スタジオ・チャンネルと案件</a></p>
+        {% if selected_channel == 'roshia' %}
+        <nav class="mb-4 flex flex-wrap gap-3 text-sm" aria-label="作り方">
+          <strong aria-current="page">通常モード</strong>
+          <a class="text-cyan-700 underline" href="/materials/diagram{% if material_project and material_project.trello_url %}?card={{ material_project.trello_url.split('/')[-1] }}{% endif %}" target="_blank" rel="noopener">図解モードで新しく作る ↗</a>
+          <a class="text-cyan-700 underline" href="/materials/diagram/history" target="_blank" rel="noopener">過去の図解を編集 ↗</a>
+        </nav>
+        {% endif %}
         {% if material_project %}
         <div class="mb-4 p-4 bg-emerald-50 rounded-xl border border-emerald-200">
           <strong>{{ material_project.title }}</strong><br><small>この案件のチャンネル設定を使います。{% if material_project.profile.style_name %} テイスト：{{ material_project.profile.style_name }}{% endif %}</small>
@@ -175,6 +182,15 @@
               <span class="text-xs text-gray-400 ml-auto">この回の追加生成・手直しにも引き継ぎます</span>
             </div>
           </div>
+
+          <section id="russiaWebPhotos" class="rounded-xl border border-emerald-200 bg-emerald-50 p-4" hidden>
+            <label class="flex gap-3 items-center cursor-pointer">
+              <input class="h-5 w-5" id="autoWebPhotos" type="checkbox" name="auto_web_photos" disabled>
+              <strong class="text-sm text-emerald-950">一括生成でWeb写真を探す</strong>
+              <span id="webPhotoState" class="ml-auto text-sm font-bold text-emerald-800" aria-live="polite">オフ</span>
+            </label>
+            <p class="text-xs text-gray-700 mt-2 leading-relaxed">オフでも、あとから「大きく比較・採用」→「Web写真」で1場面ずつ探せます。図解などのAI画像には通常の生成料金がかかります。</p>
+          </section>
 
           <!-- 枚数上限は原稿に応じて変更。他はチャンネルの既定値で始められる。 -->
           <details id="advancedSettings" class="group bg-white rounded-xl border border-gray-200">
@@ -308,7 +324,7 @@
                 <input type="radio" name="route_mode" value="auto" class="peer sr-only" checked>
                 <div class="px-4 py-3 bg-white border-2 border-gray-200 rounded-lg text-xs peer-checked:border-emerald-500 peer-checked:bg-emerald-50 transition">
                   <div class="font-semibold text-gray-800 mb-0.5">🤖 ルーター自動振り分け（推奨）</div>
-                  <div class="text-gray-500 leading-snug">各文を AI が判定。歴史人物→Web写真、地理→位置関係図解、概念→図解、数値→グラフ、繋ぎ→スキップ。</div>
+                  <div class="text-gray-500 leading-snug">各文をAIが判定し、チャンネルと今回の設定で使える種類から選びます。</div>
                 </div>
               </label>
               <label class="cursor-pointer">
@@ -349,7 +365,7 @@
               </div>
             </div>
 
-            <div class="bg-white rounded-xl border border-purple-200 p-4">
+            <div id="webCountSettings" class="bg-white rounded-xl border border-purple-200 p-4">
               <label class="block text-sm font-medium text-gray-700 mb-3">
                 Web画像URL取得
                 <span class="ml-1 text-purple-600 font-bold" id="webImageCountLabel">50</span>
@@ -559,7 +575,27 @@
 
     const webImageCount = document.getElementById('webImageCount');
     const webImageCountLabel = document.getElementById('webImageCountLabel');
-    webImageCount.addEventListener('input', () => { webImageCountLabel.textContent = webImageCount.value; });
+    const autoWeb = document.getElementById('autoWebPhotos');
+    function updateWebPhotos() {
+      const russia = document.getElementById('channelSelect').value === 'roshia';
+      const off = russia && !autoWeb.checked;
+      document.getElementById('russiaWebPhotos').hidden = !russia;
+      autoWeb.disabled = !russia;
+      document.getElementById('webPhotoState').textContent = off ? 'オフ' : 'オン';
+      webImageCount.disabled = off;
+      document.getElementById('webCountSettings').hidden = off;
+    }
+    autoWeb.addEventListener('change', () => {
+      if (autoWeb.checked && !Number(webImageCount.value)) setRange('webImageCount', 'webImageCountLabel', currentDefaults().web_image_count || 45);
+      updateWebPhotos();
+    });
+    webImageCount.addEventListener('input', () => {
+      webImageCountLabel.textContent = webImageCount.value;
+      if (!autoWeb.disabled && !Number(webImageCount.value)) {
+        autoWeb.checked = false;
+        updateWebPhotos();
+      }
+    });
 
     const modelSelect = form.elements.openai_model;
     function applyModelQuality(defaults) {
@@ -611,6 +647,8 @@
       setRange('concurrency', 'concurrencyLabel', d.concurrency);
       setRange('maxDiagrams', 'maxDiagramsLabel', d.max_diagrams);
       setRange('webImageCount', 'webImageCountLabel', d.web_image_count);
+      autoWeb.checked = false;
+      updateWebPhotos();
       const want = d.openai_image_model;
       modelSelect.value = [...modelSelect.options].some(o => o.value === want) ? want : {{ default_openai_model | tojson }};
       applyModelQuality(d);
@@ -670,7 +708,8 @@
           ? '実写: Commons・出典付き写真の候補を探す（AIの実写風は作らない）'
           : '実写: AIの実写風は作らない（本物の写真は Commons から）') : null,
         check,
-        `枚数: 画像は最大 ${fd.get('max_diagrams')} 枚・Web写真は ${fd.get('web_image_count')} 件まで`,
+        `枚数: 画像は最大 ${fd.get('max_diagrams')} 枚・` + (webImageCount.disabled ? 'Web写真はオフ' :
+          `Web写真は ${fd.get('web_image_count')} 件を目安に検索`),
       ].filter(Boolean);
       list.replaceChildren(...items.map(t => { const li = document.createElement('li'); li.textContent = '・' + t; return li; }));
     }

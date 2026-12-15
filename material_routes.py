@@ -18,6 +18,8 @@ import material_store as store
 import cloudflare_access
 import material_comments
 import material_history
+import material_diagram
+import material_web_photo
 import material_review
 import material_regions
 import russia_materials
@@ -149,6 +151,13 @@ def register(module):
                                board=board_snapshot(),
                                prefill_title=request.args.get("title", "")[:160],
                                prefill_trello=card)
+
+    @bp.get("/materials/diagram")
+    @bp.get("/materials/diagram/history")
+    @bp.get("/materials/diagram/jobs/<diagram_id>")
+    @module.login_required
+    def diagram(diagram_id=None):
+        return material_diagram.workspace(diagram_id)
 
     @bp.route("/api/material-projects/<project_id>/trello-source")
     @module.login_required
@@ -386,7 +395,8 @@ def register(module):
                 if kind != "edit" or preset not in russia_materials.EDIT_PRESETS:
                     raise ValueError("この手直しは選べません")
                 extra = russia_materials.EDIT_PRESETS[preset][1]
-            if target_type and (kind != "generate" or target_type not in russia_materials.TYPE_LABELS):
+            web_photo = target_type == "web_photo" and ch["id"] == "russia"
+            if target_type and (kind != "generate" or (not web_photo and target_type not in russia_materials.TYPE_LABELS)):
                 raise ValueError("作り直す種類を選んでください")
             if target_type and not str(row.get("sentence") or "").strip():
                 raise ValueError("この場面に作り直し元の原稿がありません")
@@ -442,7 +452,7 @@ def register(module):
                 if target_type:
                     raise ValueError("この案件の設定では実写風を生成できません")
                 route = "illustration"
-            uses_image_ai = kind in {"generate", "edit"} and target_type != "map"
+            uses_image_ai = kind in {"generate", "edit"} and target_type not in {"map", "web_photo"}
             if uses_image_ai:
                 type_providers, _ = module._effective_type_providers(defaults, keys)
                 provider = type_providers.get(route) or defaults.get("provider") or "gpt-image"
@@ -489,6 +499,9 @@ def register(module):
                         mirrored.save(target)
                 preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license") if k in source}
                 produced.append((target, "左右反転", {**preserved, "parent_id": source["id"], "request_id": request_id}))
+            elif target_type == "web_photo":
+                path, metadata = material_web_photo.find(row, output, lib["candidates"].get(no, []))
+                produced.append((path, "Web写真", {**metadata, "parent_id": source["id"], "request_id": request_id}))
             elif target_type == "map":
                 target = output / "map.png"
                 notes = russia_materials.make_map(row["sentence"], target, no_text=bool(defaults.get("no_image_text")),
@@ -589,7 +602,8 @@ def register(module):
                     return jsonify(store.CAPACITY_ERROR), 507
             if isinstance(exc, OSError) and exc.errno in store.NO_SPACE:
                 return jsonify(store.CAPACITY_ERROR), 507
-            if isinstance(exc, (material_regions.RegionEditError, russia_materials.MapUnavailable, russia_materials.BlackBackground)):
+            if isinstance(exc, (material_regions.RegionEditError, russia_materials.MapUnavailable,
+                                material_web_photo.PhotoUnavailable, russia_materials.BlackBackground)):
                 raise
             raise ValueError("候補の作成に失敗しました。元画像・採用状態を保持しました。再読込で結果を確認してください")
         finally:

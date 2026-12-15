@@ -634,6 +634,8 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             character_ref_path=character_ref_path,
             skip_decorative=skip_decorative,
             web_image_count=web_image_count,
+            # Preserve the original routing of jobs saved before this option existed.
+            auto_web_photos=channel_id != "roshia" or _saved_state.get("auto_web_photos", True),
             max_diagrams=max_diagrams,
             route_mode=route_mode,
             chart_engine=defaults.get("chart_engine", "ai"),
@@ -1399,6 +1401,10 @@ def start_job():
     except ValueError:
         web_image_count = 0
     web_image_count = max(0, min(web_image_count, 200))
+    auto_web_photos = channel_id != "roshia" or (
+        request.form.get("auto_web_photos") == "on" and web_image_count > 0)
+    if not auto_web_photos:
+        web_image_count = 0
     try:
         max_diagrams = int(request.form.get("max_diagrams", "150"))
     except ValueError:
@@ -1489,6 +1495,7 @@ def start_job():
             style_lock=bool(defaults.get("style_lock")) and bool(worldview_desc),
             character_ref=defaults.get("character_ref", "") if worldview_on else "",
             route_mode=route_mode, max_diagrams=max_diagrams, user_instructions=user_instructions,
+            auto_web_photos=auto_web_photos, web_image_count=web_image_count,
             extra_instructions=extra_instructions)
         material_store.save(job_dir / "material_context.json", context)
         title_override = material_project["title"]
@@ -1524,6 +1531,7 @@ def start_job():
         skip_decorative=skip_decorative,
         style_preset=style_preset,
         web_image_count=web_image_count,
+        auto_web_photos=auto_web_photos,
         max_diagrams=max_diagrams,
         # 途中再開用に全パラメータを保存（サーバー再起動でメモリが消えても復元できる）
         route_mode=route_mode,

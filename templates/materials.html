@@ -1,4 +1,5 @@
 {% extends "material_base.html" %}
+{% block page_styles %}{% if selected == 'russia' %}<link rel="stylesheet" href="{{ url_for('static', filename='material_diagram.css', v='20261215') }}">{% endif %}{% endblock %}
 {% block content %}
 {% if not selected %}
 <section class="intro home-intro"><div><p class="eyebrow">SOZAI STUDIO</p><h1><span>伝えたいことを、</span><span>使える素材に。</span></h1><p class="subtle">前回の続きも、新しい制作も。<br>まずはチャンネルを選びましょう。</p></div><ol class="home-workflow" aria-label="素材制作の流れ"><li><span>01</span><div><strong>原稿を入れる</strong><small>チャンネルに合う素材を作成</small></div></li><li><span>02</span><div><strong>見比べて採用</strong><small>気になる場面はそのまま手直し</small></div></li><li><span>03</span><div><strong>編集へ渡す</strong><small>採用画像と原稿をまとめて保存</small></div></li></ol></section>
@@ -26,7 +27,14 @@
 {% endif %}
 {% include "material_queue.html" %}
 {% if selected == 'russia' %}
-<section class="legacy-workspace"><div><strong>いつもの図解スタジオで作った素材</strong><p>制作中の図解と過去の履歴は、図解スタジオに保存されています。</p></div><a class="button dark" href="https://zukai.apprendre.jp/" target="_blank" rel="noopener">図解の履歴・続きへ ↗</a></section>
+<section class="diagram-entry" aria-label="図解モード">
+  <div><h2>図解モード</h2><p>原稿の要所に図解や地図をまとめて作れます。以前の図解も、採用や手直しの続きから開けます。</p></div>
+  <div class="diagram-actions">
+    <a class="button dark" href="/materials/diagram{% if prefill_trello %}?card={{ prefill_trello.split('/')[-1] }}{% endif %}">図解を作る</a>
+    <a class="button" href="/materials/diagram/history">過去の図解を編集</a>
+    <a class="diagram-original" href="https://zukai.apprendre.jp/" target="_blank" rel="noopener">従来の図解スタジオ ↗</a>
+  </div>
+</section>
 {% endif %}
 {% if selected == 'china' %}<p class="info">中国チャンネルは準備用の枠です。正式な画風・キャラクターは未設定です。専用の生成設定を用意してから制作を始めます。</p>{% endif %}
 <details class="secondary-tools"><summary>手直し・過去の版の比較・使い方</summary><nav class="studio-tools" aria-label="制作ツール">
@@ -64,7 +72,7 @@
 <div id="history-no-match" class="empty history-empty" hidden><strong>条件に合う制作履歴が見つかりません</strong><p class="hint">言葉を短くするか、絞り込みを解除して探してください。</p><button class="button" type="button" data-clear-history>すべての履歴に戻す</button></div>
 <div class="history-pagination"><p id="history-count" class="hint" aria-live="polite"></p><button id="history-more" class="button" type="button" hidden>さらに表示</button></div>
 <p class="hint history-note">従来のセンテンスで作った制作履歴も表示しています。生成済みは、素材選びの前の段階です。</p>
-{% else %}<div class="empty history-empty"><span aria-hidden="true">▧</span><strong>最初の素材を作りましょう</strong><p class="hint">原稿を入れると、ここに制作の続きが保存されます。{% if selected == 'russia' %}<br>従来の図解は「図解の履歴・続きへ」から開けます。{% endif %}</p><button class="button dark" type="button" data-open-project>＋ 新しく作る</button></div>{% endif %}
+{% else %}<div class="empty history-empty"><span aria-hidden="true">▧</span><strong>最初の素材を作りましょう</strong><p class="hint">原稿を入れると、ここに制作の続きが保存されます。{% if selected == 'russia' %}<br>従来の図解は「過去の図解を編集」から開けます。{% endif %}</p><button class="button dark" type="button" data-open-project>＋ 新しく作る</button></div>{% endif %}
 {% if history.drafts %}
 <section class="draft-list"><h3>原稿を入れる案件 <span class="count">{{ history.drafts | length }} 件</span></h3>
 {% for p in history.drafts %}<article class="draft-row"><div><h3>{{ p.title }}</h3><p class="hint">{% if p.missing_jobs %}過去の制作データが見つかりません。案件の設定は保存されています。{% else %}案件を作成済み · 原稿の入力待ち{% endif %}</p></div><a class="button compact" href="/?channel_id={{ p.source_channel_id }}&amp;project_id={{ p.project_id }}">原稿を入れる →</a></article>{% endfor %}
@@ -72,6 +80,14 @@
 </div>
 <dialog id="new-project-dialog" aria-labelledby="new-project-title"><form id="new-project" class="panel new-project" data-channel="{{ selected }}">
   <div class="dialog-heading"><h2 id="new-project-title">新しく作る</h2><button class="icon-button" type="button" data-close-project aria-label="閉じる">×</button></div><p class="hint">チャンネルの画風と設定を引き継ぎます。</p>
+  {% if selected == 'russia' %}
+  <fieldset class="style-choices diagram-choices"><legend>作り方</legend>
+    <label class="style-choice"><input type="radio" name="studio_mode" value="normal" checked><span><strong>通常モード</strong><small>原稿を文ごとに確認し、素材と編集指示を渡す</small></span></label>
+    <label class="style-choice"><input type="radio" name="studio_mode" value="diagram"><span><strong>図解モード</strong><small>図にする箇所数を指定。1案、構図違いの2案、種類違いの2〜3案から選ぶ</small></span></label>
+  </fieldset>
+  <p id="diagram-hint" class="hint" hidden>図解の題名は原稿から決まります。次の画面で設定を確認し、生成ボタンを押すまで画像代はかかりません。</p>
+  {% endif %}
+  <div id="normal-project-fields">
   <label for="project-title">動画のタイトル</label><input id="project-title" name="title" required autofocus maxlength="160" value="{{ prefill_title }}" placeholder="例：どうして値上げが続くのか">
   {% if chosen.styles %}
   <fieldset class="style-choices"><legend>素材のテイスト</legend>
@@ -81,8 +97,9 @@
     {% endfor %}
   </fieldset><p class="hint">選んだテイストは、この案件の追加生成・手直しにも引き継ぎます。</p>
   {% endif %}
+  </div>
   <label for="trello-url">案件カードのURL <span class="subtle">任意</span></label><input id="trello-url" name="trello_url" type="url" value="{{ prefill_trello }}" placeholder="https://trello.com/c/…">
-  <p class="hint">同じTrelloカードから開くと、同じ案件に戻れます。</p><button class="button dark wide" type="submit">原稿の入力へ →</button>
+  <p class="hint" id="normal-trello-hint">同じTrelloカードから開くと、同じ案件に戻れます。</p><button class="button dark wide" type="submit">原稿の入力へ →</button>
   {% if not chosen.ready %}<p class="hint">案件の保存はできます。AI生成には、このチャンネルの生成設定が必要です。</p>{% endif %}
 </form></dialog>
 </section>
@@ -92,4 +109,4 @@
 {% endif %}
 <footer>素材の採用情報は、原稿とセットでAI編集へ渡せます。動画の確認・最終承認は編集後に行います。</footer>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='material_home.js', v='20261110') }}"></script><script src="{{ url_for('static', filename='material_queue.js', v='20261214') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='material_home.js', v='20261215') }}"></script><script src="{{ url_for('static', filename='material_queue.js', v='20261214') }}"></script>{% endblock %}

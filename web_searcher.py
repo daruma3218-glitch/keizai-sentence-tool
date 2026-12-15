@@ -449,6 +449,8 @@ def search_single_sentence(
     client: anthropic.Anthropic,
     selection: dict,
     profile: str = "",
+    *,
+    image_lookup=None,
 ) -> dict:
     """1 センテンスに対する Web 画像 URL を取得"""
     no = selection["no"]
@@ -556,7 +558,9 @@ def search_single_sentence(
         cu = cand.get("url", "")
         if not cu:
             continue
-        if "wikipedia.org/wiki/" in cu:
+        if image_lookup is not None:
+            t = image_lookup(cu)
+        elif "wikipedia.org/wiki/" in cu:
             t = _wikipedia_image_url(cu)
         else:
             t = _page_main_image(cu)

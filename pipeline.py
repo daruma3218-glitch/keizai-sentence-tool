@@ -100,6 +100,7 @@ class SentencePipeline:
         progress_callback: Optional[Callable] = None,
         log_callback: Optional[Callable] = None,
         item_callback: Optional[Callable] = None,
+        auto_web_photos: bool = True,
     ):
         self.resume = bool(resume)
         self.build_source_pack = bool(build_source_pack)
@@ -123,7 +124,8 @@ class SentencePipeline:
         self.openai_key = openai_key or ""
         self.character_ref_path = character_ref_path or ""
         self.skip_decorative = skip_decorative
-        self.web_image_count = max(0, min(web_image_count, 200))
+        self.auto_web_photos = auto_web_photos
+        self.web_image_count = max(0, min(web_image_count, 200)) if auto_web_photos else 0
         self.max_diagrams = max(1, min(max_diagrams, 300))
         self.route_mode = route_mode if route_mode in VALID_ROUTE_MODES else "auto"
         self.chart_engine = (chart_engine or "ai").strip()  # "render" で matplotlib 描画
@@ -362,6 +364,15 @@ class SentencePipeline:
     def _realphoto_fallback_route(self) -> str:
         """AI実写風を作らないチャンネルでは、実写風の代わりに世界観イラストを使う。"""
         return "realphoto" if self.allow_ai_realphoto else "illustration"
+
+    def _apply_web_photo_policy(self, routes: dict) -> None:
+        """Apply last, including cached routes and intro/realism overrides."""
+        if self.auto_web_photos:
+            return
+        for entry in routes.values():
+            if entry.get("route") == "web_photo":
+                entry.update(route="diagram", engine="ai", reason="Web写真オフのため図解で説明",
+                             search_query="", topic="")
 
     def _apply_realphoto_policy(self, routes: dict) -> int:
         """allow_ai_realphoto=False のチャンネルで、realphoto を世界観イラストへ変える。
@@ -868,9 +879,13 @@ class SentencePipeline:
                 few_shot = self._load_route_feedback()
                 if few_shot:
                     self._log("router", f"過去のルート違いフィードバック {len(few_shot)} 件を学習に反映します")
+                route_instructions = self.user_instructions
+                if not self.auto_web_photos:
+                    route_instructions = ("Web写真は使いません。web_photoを選ばず、実在の人物や出来事は"
+                                          "図解やイラストで説明してください。\n" + (route_instructions or ""))
                 routes = route_all_sentences(
                     client, rows, title,
-                    user_instructions=self.user_instructions,
+                    user_instructions=route_instructions,
                     max_workers=self.router_concurrency, log=self._log,
                     few_shot=few_shot,
                 )
@@ -898,6 +913,7 @@ class SentencePipeline:
                     self._log("router", f"グラフなし設定: chart {converted} 件を diagram に変換")
             self._apply_realphoto_policy(routes)
 
+        self._apply_web_photo_policy(routes)
         save_json(self.output_dir / "routes.json", routes)
 
         for r in rows:
@@ -1201,7 +1217,7 @@ class SentencePipeline:
                 self._log("resume", f"再開: Web/Commons 画像 {len(resumed_web_nos)} 件を再利用（検索スキップ）")
                 _web_save_final()
 
-        if self.route_mode == "auto" and (web_photo_rows or self.web_search_profile == "primary_media"):
+        if self.auto_web_photos and self.route_mode == "auto" and (web_photo_rows or self.web_search_profile == "primary_media"):
             # 通常はルーターが web_photo に振った文だけ検索。
             # primary_media（成功の法則）は、記事・一次資料・講演ページも拾うため、
             # web_photo 以外の重要文も追加選定して最大 web_image_count 件まで検索する。
@@ -1271,7 +1287,7 @@ class SentencePipeline:
 
             web_thread = threading.Thread(target=web_task_auto, daemon=True)
 
-        elif self.route_mode == "all_ai" and self.web_image_count > 0:
+        elif self.auto_web_photos and self.route_mode == "all_ai" and self.web_image_count > 0:
             # v1 互換: web_image_count で内部選定
             self._log("websearch",
                       f"Web 画像取得を並列起動: 目標 {self.web_image_count} 件（v1 選定・同時 8 並列）")
@@ -1857,6 +1873,7 @@ class SentencePipeline:
             "generation_batch_size": self.generation_batch_size,
             "generation_batch_mode": self.generation_batch_mode,
             "web_image_count": self.web_image_count,
+            "auto_web_photos": self.auto_web_photos,
             "ai_route_count": len(ai_rows),
             "web_photo_count": len(web_photo_rows),
             "skip_route_count": len(skip_rows),

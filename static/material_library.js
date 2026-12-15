@@ -638,6 +638,13 @@
     $('review-candidate-id').innerHTML = $('review-reference-id').innerHTML = options;
     $('review-candidate-id').value = reviewCandidate; $('review-reference-id').value = reviewReference;
     const focused = candidates.find(c => c.id === reviewCandidate), reference = candidates.find(c => c.id === reviewReference);
+    const webSource = $('review-web-source');
+    if (webSource) {
+      const url = focused?.web_source_url || '';
+      webSource.hidden = !/^https?:\/\//i.test(url);
+      webSource.href = webSource.hidden ? '#' : url;
+      webSource.textContent = '出典・利用条件を確認 ↗';
+    }
     const isHidden = !!data.library.hidden_candidates?.[focused?.id];
     const adopted = ids.includes(focused?.id);
     if (sequenceTools) {
@@ -648,7 +655,7 @@
       imageActions.hidden = reading || !focused || isHidden;
       const type = focused?.route || row.route;
       imageActions.querySelectorAll('[data-type]').forEach(button => {
-        button.hidden = !row.sentence || (button.dataset.type === type && type !== 'diagram') ||
+        button.hidden = !row.sentence || (button.dataset.type === type && !['diagram','web_photo'].includes(type)) ||
           (button.dataset.type === 'realphoto' && (data.context?.generation_settings?.allow_ai_realphoto ?? data.context?.profile?.allow_ai_realphoto) === false);
       });
       imageActions.querySelectorAll('[data-type="diagram"] span').forEach(span => { span.textContent = type === 'diagram' ? '図解（再生成）' : '図解'; });

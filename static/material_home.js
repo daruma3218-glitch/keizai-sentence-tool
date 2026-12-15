@@ -1,6 +1,29 @@
-document.getElementById('new-project')?.addEventListener('submit', async event => {
+const projectForm = document.getElementById('new-project');
+function diagramMode() {
+  return projectForm?.dataset.channel === 'russia' && projectForm.elements.namedItem('studio_mode')?.value === 'diagram';
+}
+function updateProjectMode() {
+  if (!projectForm?.elements.namedItem('studio_mode')) return;
+  const diagram = diagramMode();
+  document.getElementById('normal-project-fields').hidden = diagram;
+  document.getElementById('project-title').disabled = diagram;
+  document.getElementById('normal-trello-hint').hidden = diagram;
+  document.getElementById('diagram-hint').hidden = !diagram;
+  projectForm.querySelector('button[type="submit"]').textContent = diagram ? '図解の原稿を入れる →' : '原稿の入力へ →';
+}
+projectForm?.addEventListener('change', updateProjectMode);
+updateProjectMode();
+projectForm?.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget, button = form.querySelector('button[type="submit"]');
+  if (diagramMode()) {
+    // Switching modes must not create an empty sentence project or start a job.
+    const input = form.elements.namedItem('trello_url');
+    const match = /^https:\/\/trello\.com\/c\/([A-Za-z0-9]{8})(?:\/[^/?#]*)?\/?(?:[?#].*)?$/.exec(input.value.trim());
+    input.setCustomValidity(input.value.trim() && !match ? 'Trelloの案件カードのURLを入力してください。' : '');
+    if (input.reportValidity()) location.assign('/materials/diagram' + (match ? '?card=' + match[1] : ''));
+    return;
+  }
   button.disabled = true;
   const originalLabel = button.textContent;
   button.textContent = '案件を準備しています…';
@@ -20,6 +43,7 @@ document.getElementById('new-project')?.addEventListener('submit', async event =
   }
 });
 
+projectForm?.addEventListener('input', () => projectForm.elements.namedItem('trello_url').setCustomValidity(''));
 const historyRows = Array.from(document.querySelectorAll('.job-row'));
 const historySearch = document.getElementById('history-search');
 const historyMore = document.getElementById('history-more');

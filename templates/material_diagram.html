@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>図解モード｜素材スタジオ</title>
+  {% include '_studio_icons.html' %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='material_diagram.css', v='20261215') }}">
+  <script src="{{ url_for('static', filename='material_diagram.js', v='20261215') }}" defer></script>
+</head>
+<body class="diagram-workspace">
+  <header class="diagram-bar">
+    <a class="diagram-brand" href="/materials?channel=russia"><img src="/static/brand/favicon.svg?v=20261016" width="29" height="29" alt="">素材スタジオ</a>
+    <h1>図解モード</h1>
+    <nav aria-label="図解モード">
+      <a id="diagram-new" href="/materials/diagram{% if card %}?card={{ card }}{% endif %}">新しく作る</a>
+      <a id="diagram-history" href="/materials/diagram/history">過去の図解</a>
+      <a href="/materials?channel=russia">通常モードへ</a>
+    </nav>
+    <a id="diagram-direct" href="{{ frame_src }}" rel="noopener noreferrer" target="_blank">別画面で開く ↗</a>
+  </header>
+  <main>
+    <div id="diagram-help" role="status">
+      <div><strong id="diagram-status">図解を読み込んでいます…</strong>
+        <p>図解スタジオに保存しているデータをそのまま使います。</p>
+        <div id="diagram-recovery" hidden>
+          <p>図解のログインが必要な場合は「図解を直接開く」からログインし、この画面に戻って再読み込みしてください。</p>
+          <a id="diagram-signin" href="{{ frame_src }}" target="_blank" rel="noopener noreferrer">図解を直接開く ↗</a>
+          <button id="diagram-reload" type="button">再読み込み</button>
+        </div>
+        <noscript>ブラウザーのJavaScriptを有効にしてから、もう一度開いてください。</noscript>
+      </div>
+    </div>
+    <iframe id="diagram-editor" title="図解の作成・履歴・編集" data-src="{{ frame_src }}"
+      referrerpolicy="no-referrer"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"></iframe>
+  </main>
+</body>
+</html>
