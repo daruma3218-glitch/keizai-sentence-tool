@@ -20,6 +20,16 @@
       width: 20px; height: 20px;
       background: #0891b2; border-radius: 50%; cursor: pointer; border: none;
     }
+    /* Web写真がオフなら空いた列まで使い、標準のつまみと目盛りを拡大する。 */
+    @media (min-width: 768px) {
+      #diagramCountSettings:has(+ #webCountSettings[hidden]) { grid-column: span 2; }
+    }
+    #diagramCountSettings:has(+ #webCountSettings[hidden]) #maxDiagrams {
+      display: block; min-height: 32px; zoom: 1.5; cursor: pointer;
+    }
+    #diagramCountSettings:has(+ #webCountSettings[hidden]) #maxDiagramsLabel {
+      font-size: 1.25rem; font-variant-numeric: tabular-nums;
+    }
       #submitBtn { min-height:56px; font-size:17px; }
     #dropZone:focus-visible { outline:3px solid #2563eb; outline-offset:3px; }
   </style>
@@ -351,8 +361,8 @@
               </div>
             </div>
 
-            <div class="bg-white rounded-xl border border-gray-200 p-4">
-              <label class="block text-sm font-medium text-gray-700 mb-1">
+            <div id="diagramCountSettings" class="bg-white rounded-xl border border-gray-200 p-4">
+              <label for="maxDiagrams" class="block text-sm font-medium text-gray-700 mb-1">
                 図解枚数（生成対象の上限）
                 <span class="ml-1 text-blue-600 font-bold" id="maxDiagramsLabel">150</span>
                 <span class="text-xs text-gray-400">枚</span>
