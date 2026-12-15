@@ -52,3 +52,14 @@ def test_file_and_pasted_text_notice(monkeypatch):
     assert "下に貼り付けた本文は使いません。" in html
     # 選んだ時・落とした時・本文を打った時・Trello から入れた時に知らせを更新する
     assert html.count("updateManuscriptSource()") >= 5
+
+
+def test_direct_diagram_count_uses_one_submission_field(monkeypatch):
+    html = _page(monkeypatch, lambda cid: {"gemini": "g", "openai": "o", "anthropic": ""})
+    # 直接入力の有効化はチャンネル選択後。サーバーに渡すのは従来のスライダーだけ。
+    assert 'id="maxDiagramsInput"' in html
+    field = html.split('id="maxDiagramsInput"', 1)[1].split('>', 1)[0]
+    assert 'inputmode="numeric"' in field and 'disabled' in field and 'required' in field
+    assert 'name=' not in field
+    assert html.count('name="max_diagrams"') == 1
+    assert 'name="max_diagrams" id="maxDiagrams" min="1" max="300" step="1"' in html

@@ -27,9 +27,13 @@
     #diagramCountSettings:has(+ #webCountSettings[hidden]) #maxDiagrams {
       display: block; min-height: 32px; zoom: 1.5; cursor: pointer;
     }
-    #diagramCountSettings:has(+ #webCountSettings[hidden]) #maxDiagramsLabel {
+    #maxDiagramsInput {
+      width: 4.25rem; min-height: 44px; padding: 4px 6px; text-align: center;
       font-size: 1.25rem; font-variant-numeric: tabular-nums;
+      border: 1px solid #93b5ec; border-radius: 8px; background: #f4f8ff;
     }
+    #maxDiagramsInput:focus { outline: 2px solid #2563eb; outline-offset: 1px; }
+    #maxDiagramsInput[aria-invalid="true"] { border-color: #b91c1c; outline-color: #b91c1c; }
       #submitBtn { min-height:56px; font-size:17px; }
     #dropZone:focus-visible { outline:3px solid #2563eb; outline-offset:3px; }
   </style>
@@ -362,11 +366,17 @@
             </div>
 
             <div id="diagramCountSettings" class="bg-white rounded-xl border border-gray-200 p-4">
-              <label for="maxDiagrams" class="block text-sm font-medium text-gray-700 mb-1">
-                図解枚数（生成対象の上限）
-                <span class="ml-1 text-blue-600 font-bold" id="maxDiagramsLabel">150</span>
-                <span class="text-xs text-gray-400">枚</span>
-              </label>
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-gray-700 mb-2">
+                <label for="maxDiagrams">図解枚数<span class="inline-block">（生成対象の上限）</span></label>
+                <span class="whitespace-nowrap">
+                  <span class="text-blue-600 font-bold" id="maxDiagramsLabel">150</span>
+                  <input id="maxDiagramsInput" type="text" inputmode="numeric" enterkeyhint="done"
+                         aria-label="図解枚数を直接入力（1〜300枚）" aria-errormessage="maxDiagramsError"
+                         class="text-blue-600 font-bold" autocomplete="off" required hidden disabled>
+                  <span class="text-xs text-gray-500">枚</span>
+                </span>
+              </div>
+              <p id="maxDiagramsError" role="alert" class="text-xs text-red-700 mb-2" hidden>1〜300の整数を入力してください。</p>
               <p class="text-xs text-gray-500 mb-2">完成枚数の保証ではありません。場面の区切り・重要度・前の素材の継続などで配置が変わり、失敗した場面も生成対象に含まれます。</p>
               <p class="text-xs text-gray-500 mb-2">画像を多めにしたい場合は、1,000文字あたり約40枚を上限設定の目安にできます（8,500文字なら約340枚 → 設定上限の300枚）。不足する場面は生成後に個別追加できます。</p>
               <input type="range" name="max_diagrams" id="maxDiagrams" min="1" max="300" step="1" value="150" class="w-full">
@@ -581,7 +591,44 @@
 
     const maxDiagrams = document.getElementById('maxDiagrams');
     const maxDiagramsLabel = document.getElementById('maxDiagramsLabel');
-    maxDiagrams.addEventListener('input', () => { maxDiagramsLabel.textContent = maxDiagrams.value; });
+    const maxDiagramsInput = document.getElementById('maxDiagramsInput');
+    const maxDiagramsError = document.getElementById('maxDiagramsError');
+
+    // 送信するのは従来のスライダーだけ。入力途中の空欄や範囲外の値を丸めて送らない。
+    function showCountError(invalid) {
+      maxDiagramsInput.setCustomValidity(invalid ? maxDiagramsError.textContent : '');
+      maxDiagramsInput.setAttribute('aria-invalid', String(invalid));
+      maxDiagramsError.hidden = !invalid;
+    }
+    function syncCountFromSlider() {
+      maxDiagramsLabel.textContent = maxDiagramsInput.value = maxDiagrams.value;
+      showCountError(false);
+    }
+    function syncCountFromInput() {
+      const text = maxDiagramsInput.value.trim().replace(/[０-９]/g, c => String(c.charCodeAt(0) - 0xFF10));
+      const count = Number(text);
+      const valid = /^[0-9]+$/.test(text) && count >= Number(maxDiagrams.min) && count <= Number(maxDiagrams.max);
+      showCountError(!valid);
+      if (valid) maxDiagrams.value = String(count);
+      renderSummary();
+      return valid;
+    }
+    maxDiagrams.addEventListener('input', syncCountFromSlider);
+    maxDiagramsInput.addEventListener('focus', () => maxDiagramsInput.select());
+    maxDiagramsInput.addEventListener('input', e => { if (!e.isComposing) syncCountFromInput(); });
+    maxDiagramsInput.addEventListener('compositionend', syncCountFromInput);
+    maxDiagramsInput.addEventListener('blur', () => {
+      if (syncCountFromInput()) maxDiagramsInput.value = maxDiagrams.value;
+    });
+    maxDiagramsInput.addEventListener('invalid', () => {
+      document.getElementById('advancedSettings').open = true;
+    });
+    maxDiagramsInput.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      if (maxDiagramsInput.validity.valid) maxDiagramsInput.blur();
+      else maxDiagramsInput.reportValidity();
+    });
 
     const webImageCount = document.getElementById('webImageCount');
     const webImageCountLabel = document.getElementById('webImageCountLabel');
@@ -655,7 +702,10 @@
       const noRealNote = document.getElementById('noRealphotoNote');
       if (noRealNote) noRealNote.classList.toggle('hidden', d.allow_ai_realphoto !== false);
       setRange('concurrency', 'concurrencyLabel', d.concurrency);
-      setRange('maxDiagrams', 'maxDiagramsLabel', d.max_diagrams);
+      if (d.max_diagrams != null) maxDiagrams.value = d.max_diagrams;
+      maxDiagramsInput.hidden = maxDiagramsInput.disabled = opt.value !== 'roshia';
+      maxDiagramsLabel.hidden = !maxDiagramsInput.disabled;
+      syncCountFromSlider();
       setRange('webImageCount', 'webImageCountLabel', d.web_image_count);
       autoWeb.checked = false;
       updateWebPhotos();
@@ -718,7 +768,8 @@
           ? '実写: Commons・出典付き写真の候補を探す（AIの実写風は作らない）'
           : '実写: AIの実写風は作らない（本物の写真は Commons から）') : null,
         check,
-        `枚数: 画像は最大 ${fd.get('max_diagrams')} 枚・` + (webImageCount.disabled ? 'Web写真はオフ' :
+        (maxDiagramsError.hidden ? `枚数: 画像は最大 ${fd.get('max_diagrams')} 枚・` : '枚数: 図解枚数を確認してください・') +
+          (webImageCount.disabled ? 'Web写真はオフ' :
           `Web写真は ${fd.get('web_image_count')} 件を目安に検索`),
       ].filter(Boolean);
       list.replaceChildren(...items.map(t => { const li = document.createElement('li'); li.textContent = '・' + t; return li; }));
@@ -820,6 +871,10 @@
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!maxDiagramsInput.disabled && !syncCountFromInput()) {
+        maxDiagramsInput.reportValidity();
+        return;
+      }
       errorBox.classList.add('hidden');
       submitBtn.disabled = true;
       submitText.textContent = '送信中...';

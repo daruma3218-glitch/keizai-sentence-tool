@@ -31,7 +31,8 @@ def test_batch_setting_is_saved_and_reused(studio, monkeypatch, channel, checked
                                    '試験用の回', {'provider':'gpt-image'})
     monkeypatch.setattr(app, 'threading', SimpleNamespace(Thread=lambda **kw: SimpleNamespace(start=lambda: launched.append(kw))))
     body = {'channel_id':channel, 'project_id':project['project_id'], 'provider':'gpt-image',
-            'manuscript_text':'一括生成はテスト用の設定を保存するだけです。'*10, 'web_image_count':str(count)}
+            'manuscript_text':'一括生成はテスト用の設定を保存するだけです。'*10,
+            'web_image_count':str(count), 'max_diagrams':'125'}
     if checked:
         body['auto_web_photos'] = 'on'
     response = client.post('/start', data=body)
@@ -41,9 +42,11 @@ def test_batch_setting_is_saved_and_reused(studio, monkeypatch, channel, checked
     state = store.read(job/'job.json')
     assert len(launched) == 1 and state['auto_web_photos'] is enabled
     assert state['web_image_count'] == (count if enabled else 0)
-    assert store.read(job/'material_context.json')['generation_settings']['auto_web_photos'] is enabled
+    settings = store.read(job/'material_context.json')['generation_settings']
+    assert settings['auto_web_photos'] is enabled
     args, error = app._build_resume_args(jid)
     assert not error and args[8] == state['web_image_count']
+    assert args[9] == settings['max_diagrams'] == state['max_diagrams'] == 125
 
 
 @pytest.mark.parametrize('mode', ['auto', 'all_ai'])
