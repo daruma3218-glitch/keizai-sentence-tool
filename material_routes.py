@@ -19,6 +19,7 @@ import cloudflare_access
 import material_comments
 import material_history
 import material_diagram
+import material_photo
 import material_web_photo
 import material_review
 import material_regions
@@ -366,7 +367,10 @@ def register(module):
         request_id = body.get("request_id", "")
         if not store.ID.fullmatch(request_id):
             raise ValueError("操作番号が不正です")
-        kind = body.get("kind")
+        # A plain upload never starts a paid edit, even with a stray instruction.
+        action = body.get("kind")
+        new_photo = action == "photo_edit"
+        kind = "edit" if new_photo else action
         if kind not in {"generate", "edit", "flip", "upload", "reuse"}:
             raise ValueError("操作が不正です")
         no = str(body.get("no", ""))
@@ -387,6 +391,16 @@ def register(module):
         ch = store.channel(context.get("channel_id") or context.get("source_channel_id"))
         preset = body.get("preset", "")
         target_type = body.get("target_type", "")
+        combine_no = body.get("combine_no", "")
+        combine_id = body.get("combine_id", "")
+        combine_file = request.files.get("combine_image")
+        combine = bool(combine_no or combine_id or combine_file is not None)
+        if new_photo and (body.get("candidate_id") or preset or count != 1 or body.get("edit_scope", "whole") != "whole"
+                          or len(request.files.getlist("image")) != 1):
+            raise ValueError("加工する元画像を1枚選んでください。部分修正は取り込んだ候補から使えます。")
+        if combine and (kind != "edit" or preset or bool(combine_id) != bool(combine_no)
+                        or (combine_id and combine_file is not None) or len(request.files.getlist("combine_image")) > 1):
+            raise ValueError("組み合わせる画像を1枚選んでください。")
         if preset or target_type:
             # 文字消し・アイコン追加・種類を変えた作り直しは全チャンネル共通（2026-12-09。それまではロシアだけ）
             if count != 1 or (preset and target_type):
@@ -437,12 +451,17 @@ def register(module):
             if not 0 <= int(body.get("revision", -1)) <= lib["revision"]:
                 raise ValueError("別の操作で更新されています。読み込み直してください")
             source = None
-            if kind in {"edit", "flip"} or target_type:
+            if (kind in {"edit", "flip"} and not new_photo) or target_type:
                 source = store.candidate(lib, no, body.get("candidate_id"))
             elif kind == "reuse":
                 source = store.candidate(lib, source_no, body.get("candidate_id"))
-            if (preset or target_type) and source["id"] in lib.get("hidden_candidates", {}):
+            if source and (kind == "edit" or target_type) and source["id"] in lib.get("hidden_candidates", {}):
                 raise ValueError("候補に戻してから手直ししてください")
+            artwork = store.candidate(lib, combine_no, combine_id) if combine_id else None
+            if artwork and combine_id in lib["hidden_candidates"]:
+                raise ValueError("組み合わせる画像を候補に戻してください。")
+            photo_edit = kind == "edit" and (new_photo or combine or source.get("origin") == "upload"
+                                              or bool(source.get("photo_edit")))
             source_type = (source or {}).get("route") or row.get("route")
             variant_offset = sum(c.get("route") == target_type for c in lib["candidates"].get(no, [])) if target_type else 0
             route = target_type or source_type
@@ -458,7 +477,7 @@ def register(module):
                 provider = type_providers.get(route) or defaults.get("provider") or "gpt-image"
                 if provider not in {"gpt-image", "nanobanana"} or not keys["openai" if provider == "gpt-image" else "gemini"]:
                     raise ValueError("このチャンネルの画像生成設定が未完了です")
-            lib["requests"][request_id] = {"status": "running", "kind": kind, "no": no,
+            lib["requests"][request_id] = {"status": "running", "kind": action, "no": no,
                                           "operation_id": request.environ.get("studio.operation", ""),
                                           "requested_images": count if uses_image_ai else 0,
                                           **({"preset": preset} if preset else {}),
@@ -473,22 +492,16 @@ def register(module):
             ACTIVE[scene_key] = request_id
 
         def produce(output):
+            nonlocal source
             output.mkdir()
             produced = []
             if kind == "upload":
-                upload = request.files.get("image")
-                if not upload:
-                    raise ValueError("画像を選んでください")
-                ext = Path(upload.filename or "").suffix.lower()
-                if ext not in store.EXTENSIONS:
-                    raise ValueError("PNG・JPEG・WebPを選んでください")
-                target = output / ("uploaded" + ext)
-                upload.save(target)
+                target = material_photo.save_upload(request.files.get("image"), output, "uploaded")
                 with open_image(target) as im:
                     im.verify()
-                produced.append((target, "取り込んだ候補", {"origin": "upload"}))
+                produced.append((target, "取り込んだ候補", {**material_photo.UPLOAD_METADATA, "request_id": request_id}))
             elif kind == "reuse":
-                preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license") if k in source}
+                preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license", "photo_edit") if k in source}
                 produced.append((store.safe_path(d, source["filename"]), f"場面{source_no}の画像",
                                  {**preserved, "parent_id": source["id"], "origin": "reuse",
                                   "reused_from_no": source_no, "request_id": request_id}))
@@ -497,7 +510,7 @@ def register(module):
                 with open_image(store.safe_path(d, source["filename"])) as im:
                     with ImageOps.mirror(im) as mirrored:
                         mirrored.save(target)
-                preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license") if k in source}
+                preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license", "photo_edit") if k in source}
                 produced.append((target, "左右反転", {**preserved, "parent_id": source["id"], "request_id": request_id}))
             elif target_type == "web_photo":
                 path, metadata = material_web_photo.find(row, output, lib["candidates"].get(no, []))
@@ -511,8 +524,34 @@ def register(module):
                                                  "web_source_url": "", "map_notes": notes}))
             else:
                 from generator import run_parallel_generation
-                source_path = store.safe_path(d, source["filename"]) if kind == "edit" else None
+                source_path = None
+                second = None
+                if new_photo:
+                    original = material_photo.save_upload(request.files.get("image"), output, "original")
+                    source_path = original
+                elif kind == "edit":
+                    source_path = material_photo.candidate_path(d, source)
+                if combine:
+                    other_path = (material_photo.candidate_path(d, artwork) if artwork else
+                                  material_photo.save_upload(combine_file, output, "artwork"))
+                    if store.digest(source_path) == store.digest(other_path):
+                        raise material_photo.PhotoError("組み合わせる画像には、元画像と違う画像を選んでください。")
+                    second = material_photo.edit_copy(other_path, output, "second")
+                if photo_edit and not polygons:
+                    source_path = material_photo.edit_copy(source_path, output, "first")
+                if new_photo:
+                    # Save before dispatch so even a failed edit leaves a reusable original. Never auto-adopt.
+                    with store.LOCK:
+                        latest = store.load_library(d)
+                        source = store.snapshot(d, latest, no, original, "取り込んだ元画像", material_photo.UPLOAD_METADATA)
+                        if source["id"] in latest["hidden_candidates"]:
+                            raise material_photo.PhotoError("同じ元画像が非表示です。候補に戻してから加工してください。")
+                        latest["requests"][request_id]["source_id"] = source["id"]
+                        store.commit_library(d, latest, "photo_imported", {"request_id": request_id})
                 locked = defaults.get("worldview_desc", "") if defaults.get("style_lock") else ""
+                if photo_edit:
+                    # Do not turn a photo into a channel board or add an unrequested presenter.
+                    locked = ""
                 prompts = [{"index": i, "prompt": module._build_scene_fix_prompt(
                     row.get("sentence", ""), route, i + variant_offset, extra, defaults,
                     fix_mode="balanced" if target_type else "same_style",
@@ -528,17 +567,19 @@ def register(module):
                     "edit_source": kind == "edit",
                     # 手直しは依頼だけを元画像に当て、ほかは変えない（2026-11-19・generator.instruction_edit_prompt）
                     **({"edit_mode": "instruction_only", "edit_instruction": extra} if kind == "edit" else {}),
+                    **({"photo_edit": True} if photo_edit else {}),
                     **({"edit_subject": subject} if subject else {}),
                     "allowed_terms": module._scene_fix_allowed_terms(row.get("sentence", ""), route)}
                     for i in range(1, count + 1)]
                 reference = defaults.get("character_ref", "")
                 if subject == "professor" and not reference:
                     reference = config.get("defaults", {}).get("character_ref", "")
-                if subject in ("ordinary", "source"):
+                if subject in ("ordinary", "source") or combine or (photo_edit and subject != "professor"):
                     reference = None
                 reference = module.PROJECT_ROOT / reference if reference else None
                 with IMAGE_SLOTS:
                     region = material_regions.prepare(source_path, polygons, provider) if polygons else None
+                    composition = (second.read_bytes(), "image/jpeg" if second.suffix == ".jpg" else "image/png") if second else None
                     results = run_parallel_generation(
                         prompts=prompts, output_dir=output, provider=provider, channel_id=ch["id"],
                         gemini_api_key=keys["gemini"], openai_api_key=keys["openai"],
@@ -547,6 +588,7 @@ def register(module):
                         style_preset=defaults.get("style_preset", "flat_infographic"), concurrency=1,
                         reference_image_path=str(reference) if reference and reference.exists() else None,
                         edit_image_path=str(source_path) if source_path else None,
+                        **({"composition_reference": composition} if composition else {}),
                         **({"region_edit": region} if region else {}),
                         realphoto_watermark=bool(defaults.get("realphoto_watermark", ch["id"] == "russia")) and route == "realphoto",
                         style_lock_text=locked)
@@ -556,6 +598,10 @@ def register(module):
                         if region:
                             material_regions.restore_outside(source_path, path, region, polygons)
                         label = "部分修正案" if region else ("手直し案" if kind == "edit" else "追加の候補")
+                        if combine:
+                            label = "組み合わせ案"
+                        elif photo_edit and not region:
+                            label = "写真の加工案"
                         if preset:
                             label = russia_materials.EDIT_PRESETS[preset][0]
                         elif target_type:
@@ -564,6 +610,11 @@ def register(module):
                         if ch["id"] == "russia":
                             credit = {k: (source or {}).get(k, "") if kind == "edit" else ""
                                       for k in ("web_source_url", "attribution", "license")}
+                        if photo_edit:
+                            credit = material_photo.credits(source, artwork or {})
+                            credit["photo_edit"] = True
+                            if artwork:
+                                credit["combined_with"] = artwork["id"]
                         produced.append((path, label,
                                          {**credit, "parent_id": source["id"] if source else None, "origin": "ai",
                                           "route": source_type if kind == "edit" and source_type else route,
@@ -576,6 +627,8 @@ def register(module):
                         raise russia_materials.BlackBackground(russia_materials.BLACK_BACKGROUND_MESSAGE)
                     if region:
                         raise material_regions.RegionEditError("部分修正案を作成できませんでした。元画像と採用状態を保持しました。")
+                    if new_photo:
+                        raise material_photo.PhotoError("元画像を取り込みましたが、加工に失敗しました。元画像の「この画像を直す」から再度お試しください。")
                     raise ValueError("候補を作成できませんでした。元画像と採用状態は保持しています")
             return produced
 
@@ -602,7 +655,7 @@ def register(module):
                     return jsonify(store.CAPACITY_ERROR), 507
             if isinstance(exc, OSError) and exc.errno in store.NO_SPACE:
                 return jsonify(store.CAPACITY_ERROR), 507
-            if isinstance(exc, (material_regions.RegionEditError, russia_materials.MapUnavailable,
+            if isinstance(exc, (material_photo.PhotoError, material_regions.RegionEditError, russia_materials.MapUnavailable,
                                 material_web_photo.PhotoUnavailable, russia_materials.BlackBackground)):
                 raise
             raise ValueError("候補の作成に失敗しました。元画像・採用状態を保持しました。再読込で結果を確認してください")

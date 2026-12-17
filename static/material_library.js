@@ -80,7 +80,7 @@
         status.dataset.tone = op?.state === 'failed' || op?.state === 'uncertain' ? 'attention' : 'working';
         status.textContent = op ? (op.state === 'failed' ? op.error : labels[op.state] || labels.running) : '';
       }
-      scene.querySelectorAll('[data-action="generate"], [data-action="edit"], [data-action="flip"], [data-action="upload"]').forEach(button => {
+      scene.querySelectorAll('[data-action="generate"], [data-action="edit"], [data-action="flip"], [data-action="upload"], [data-action="photo_edit"]').forEach(button => {
         button.disabled = busy || working;
         if (button.dataset.action === 'generate') button.textContent = working ? (op.state === 'waiting' ? '順番待ち…' : '候補を作成中…') : '候補を生成';
       });
@@ -88,7 +88,7 @@
     $('operation-state').hidden = !active.size;
     if (regionEditor && $('preview-dialog').open) $('review-mark').disabled = busy || active.has(reviewNo);
     if ($('preview-dialog').open) sceneTools.querySelectorAll('button').forEach(button => { button.disabled = busy || active.has(reviewNo); });
-    if (imageActions && !imageActions.hidden) {
+    if ($('preview-dialog').open) {
       const op = sceneOperation(reviewNo);
       imageActions.querySelectorAll('button').forEach(button => {
         button.disabled = busy || active.has(reviewNo);
@@ -169,10 +169,11 @@
         if (saved?.status === 'completed') {
           pending.delete(op.request_id);
           const added = latest.library.candidates[String(op.no)]?.find(c => c.request_id === op.request_id);
-          if (added && op.source_id && $('preview-dialog').open && $('preview-dialog').dataset.mode === 'compare' &&
-              reviewNo === String(op.no) && reviewCandidate === op.source_id &&
+          const imported = op.kind === 'photo_edit';
+          if (added && (op.source_id || imported) && $('preview-dialog').open && $('preview-dialog').dataset.mode === 'compare' &&
+              reviewNo === String(op.no) && (reviewCandidate === op.source_id || imported && reviewCandidate === added.parent_id) &&
               !document.activeElement?.matches('textarea, input')) {
-            reviewReference = op.source_id; reviewCandidate = added.id;
+            reviewReference = imported ? added.parent_id : op.source_id; reviewCandidate = added.id;
           }
         }
         else if (saved?.status === 'failed' && pending.has(op.request_id)) {
@@ -246,6 +247,7 @@
   }
   const src = candidate => '/materials/asset/' + encodeURIComponent(window.materialJobId) + '/' + encodeURIComponent(candidate.id);
   const cardSrc = candidate => src(candidate) + '?view=card';
+  const photo = window.MaterialPhoto?.({getData:() => data, cardSrc, onMode:no => comments.variant(no)});
   const sceneCandidates = no => data ? MaterialView.candidates(data.library, no, $('show-hidden-candidates').checked) : [];
   const display = row => MaterialView.mode(row, data.library);
   const comments = MaterialComments.mount({
@@ -402,7 +404,7 @@
         '</div><p class="sentence">' + esc(row.sentence) + '</p><div class="display-options">' +
         '<span class="hint">表示：</span><button data-action="image" class="' + (mode === 'image' ? 'chosen' : '') + '">素材を切り替え</button><button data-action="hold" class="' + (mode === 'hold' ? 'chosen' : '') + '">前の素材を継続</button>' +
         '<button data-action="none" class="' + (mode === 'none' ? 'chosen' : '') + '">素材なし</button>' +
-        '<button class="compare-scene" data-action="compare">大きく比較・採用</button><button data-action="flag">' + (lib.flags[no] ? '修正メモを変更' : '要修正にする') + '</button></div>' +
+        '<button class="compare-scene" data-action="compare">大きく比較・採用</button><button data-action="photo_edit">写真を加工</button><button data-action="flag">' + (lib.flags[no] ? '修正メモを変更' : '要修正にする') + '</button></div>' +
         (mode !== 'image' || !ids.length ? noteField(no, sceneNoteKey(no)) : '') +
         (lib.flags[no] ? '<p class="hint flag-label">' + esc(lib.flags[no]) + '</p>' : '') +
         '<p class="scene-operation status-text" role="status" aria-live="polite" hidden></p>' +
@@ -495,8 +497,6 @@
     $('instruction').required = kind === 'edit';
     $('instruction-label').textContent = kind === 'edit' ? 'どう直しますか？' : 'どんな案にするか';
     $('instruction').placeholder = kind === 'edit' ? '例：矢印を消す、男性を会社員に変える' : '例：主役を大きく、余白を減らして';
-    $('image-file').hidden = $('file-label').hidden = kind !== 'upload';
-    $('image-file').required = kind === 'upload';
     $('count-field').hidden = !ai;
     $('variant-preview').hidden = !candidate;
     if (candidate) $('variant-preview').src = src(candidate);
@@ -508,6 +508,10 @@
       ai ? '画像生成を実行します（利用先の従量料金が発生します）。元の候補・採用状態は残ります。' : '元の候補を残して取り込みます。PNG・JPEG・WebPに対応しています。';
     $('reuse-field').hidden = kind !== 'reuse';
     if (kind === 'reuse' && !openReuse(no)) return;
+    if (!photo && ['photo_edit','upload'].includes(kind)) {
+      Studio.notice('画像の取り込み画面を読み込めません。再読み込みしてください。', true); return;
+    }
+    photo?.reset(operation);
     $('variant-dialog').showModal();
   }
   // 別の場面の画像を、この場面の候補に入れる（2026-12-09 さゆみさん「16で作った画像を35で使いたい」）。
@@ -549,7 +553,7 @@
     const candidate = (data.library.candidates[no] || []).find(c => c.id === id);
     if (action === 'preview' || action === 'compare' || action === 'comments') {
       openReview(no, candidate?.id, action === 'comments' ? 'comments' : 'compare');
-    } else if (['generate','edit','flip','upload','reuse'].includes(action)) variant(no, action, candidate);
+    } else if (['generate','edit','flip','upload','photo_edit','reuse'].includes(action)) variant(no, action, candidate);
     else if (action === 'flag') {
       flagNo = no;
       $('flag-note').value = data.library.flags[no] || '';
@@ -622,7 +626,11 @@
     const candidates = sceneCandidates(reviewNo), chosen = data.library.selections[reviewNo];
     const ids = MaterialView.selectedIds(data.library, reviewNo);
     if (!candidates.some(c => c.id === reviewCandidate)) reviewCandidate = candidates.find(c => c.id === chosen)?.id || candidates[0]?.id || '';
-    if (!candidates.some(c => c.id === reviewReference) || reviewReference === reviewCandidate) reviewReference = candidates.find(c => c.id !== reviewCandidate)?.id || '';
+    if (!candidates.some(c => c.id === reviewReference) || reviewReference === reviewCandidate) {
+      const current = candidates.find(c => c.id === reviewCandidate);
+      const original = current?.photo_edit && candidates.find(c => c.id === current.parent_id);
+      reviewReference = original?.id || candidates.find(c => c.id !== reviewCandidate)?.id || '';
+    }
     $('review-location').textContent = '場面 ' + String(row.no).padStart(3,'0') + ' · ' + (row.chapter_title || '章 ' + (row.chapter_index ?? 1));
     const reading = $('preview-dialog').dataset.mode === 'comments';
     $('review-sentence').hidden = reading;
@@ -872,11 +880,12 @@
     const body = new FormData();
     if (submitted.kind === 'edit' && regionEditor && !regionEditor.append(body)) return;
     Object.entries({...submitted, revision:data.library.revision}).forEach(([key, value]) => body.append(key, value));
-    body.append('instruction', $('instruction').value); body.append('count', $('variant-count').value);
+    if (!$('instruction').hidden) body.append('instruction', $('instruction').value);
+    body.append('count', $('variant-count').value);
     if ($('suasi-pose') && !$('pose-field').hidden) body.append('suasi_pose', $('suasi-pose').value);
-    if ($('image-file').files[0]) body.append('image', $('image-file').files[0]);
+    if (photo && !photo.append(body)) return;
     $('variant-dialog').close(); operation = null;
-    const slow = submitted.kind === 'generate' || submitted.kind === 'edit';
+    const slow = ['generate','edit','photo_edit'].includes(submitted.kind);
     if (slow) {
       // Only this scene's generation controls wait. Adoption and other scenes
       // remain available, and the server keeps its existing resource limits.

@@ -279,6 +279,7 @@ def version():
         subsk_enabled = False
         subsk_worker = False
     default_model = resolve_openai_image_model()
+    guard = globals().get("_deploy_guard")
     return jsonify({
         "service": "keizai-sentence-tool",
         "openai_image_models": [m for m, _ in OPENAI_IMAGE_MODEL_CHOICES],
@@ -290,7 +291,8 @@ def version():
                             "background_candidates": True, "selection_revision": True,
                             "edit_notes": True, "scene_edit_notes": True,
                             "russia_image_actions": True, "russia_ordered_images": True,
-                            "ordered_images_all_channels": True},
+                            "ordered_images_all_channels": True, "photo_edit": True, "combine_images": True,
+                            "intake_open": guard.intake_open() if guard else None},
         "image_generation": {**generation_status(), "operation_slots": studio_operations.limit(),
                              "accepted_operations_limit": studio_operations.queue_limit()},
         "git_commit": os.environ.get("RENDER_GIT_COMMIT", ""),

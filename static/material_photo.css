@@ -1,0 +1,47 @@
+#variant-dialog.photo-import { width: min(882px, 94vw); max-width: 94vw; max-height: 92dvh; }
+#photo-modes {
+  display: flex; min-width: 0; padding: 4px; border: 0; border-radius: 10px;
+  background: #edf2ee; margin: 16px 0; gap: 4px;
+}
+#photo-modes label { position: relative; flex: 1; margin: 0; cursor: pointer; }
+#photo-modes input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+#photo-modes span {
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline;
+  gap: 2px 10px; padding: 10px 3px; border-radius: 7px; color: #355244;
+}
+#photo-modes small { font-weight: 400; }
+#photo-modes input:checked + span { background: #285a43; color: white; }
+#photo-modes input:focus-visible + span { outline: 3px solid #599b81; outline-offset: 2px; }
+.photo-import .variant-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.photo-import .variant-visual, .photo-import .variant-fields { min-width: 0; }
+#photo-file-field label, .photo-import #combine-field > label { margin-top: 0; }
+#photo-file-field input, #combine-file { width: 100%; font-size: 13px; }
+#photo-file-field input::file-selector-button, #combine-file::file-selector-button {
+  color: #234f3d; background: #f1f6f3; border: 1px solid #acc4b7; border-radius: 6px;
+  padding: 9px 12px; cursor: pointer; font: inherit; margin-right: 10px;
+}
+.photo-import #variant-preview, #combine-preview {
+  display: block; width: 100%; max-height: 34dvh; object-fit: contain; background: #f2f5f2;
+  margin-top: 12px; border: 1px solid var(--line); border-radius: 8px;
+}
+#combine-preview { max-height: 15dvh; }
+#combine-from { max-width: 100%; font-size: 14px; }
+#combine-file { margin-top: 8px; }
+#combine-options { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 23dvh; }
+#combine-options button[aria-pressed="true"] { color: #20583d; border-color: #357456; background: #eef5f0; }
+#combine-options button[aria-pressed="true"] span::before { content: "✓ "; }
+#photo-error { color: #8e321d; margin-top: 8px; font-size: 14px; }
+#photo-example { margin-top: 6px; color: #285a43; }
+.photo-import .hint, #combine-help { font-size: 13px; margin-top: 8px; line-height: 1.65; }
+.display-options button[data-action="photo_edit"] { color: #23553d; font-weight: 700; }
+@media (max-width: 720px) {
+  #variant-dialog.photo-import { padding: 16px; }
+  #photo-modes span { flex-direction: column; align-items: center; font-size: 13px; }
+  .photo-import .variant-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .photo-import #variant-preview { max-height: 23dvh; }
+  .photo-import #variant-form > .actions {
+    position: sticky; bottom: -16px; z-index: 2; margin: 14px -16px -16px;
+    padding: 12px; border-top: 1px solid var(--line); background: white; gap: 6px;
+  }
+  .photo-import #variant-form > .actions .button { font-size: 13px; padding: 10px 8px; }
+}
