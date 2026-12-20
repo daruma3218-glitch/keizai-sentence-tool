@@ -5,6 +5,7 @@ content-addressed in the private store. An export is a list of ZIP records and
 references to the original payloads, not a second upload of the selected images.
 """
 import base64
+from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 import json
@@ -30,6 +31,7 @@ WAKE = threading.Event()
 LIMIT = 2_000_000_000
 LOCAL_BUFFER = 128_000_000
 current = None
+JST = timezone(timedelta(hours=9))
 
 
 def encode(obj):
@@ -365,6 +367,44 @@ class Vault:
             require(not path.is_symlink())
         self.requests = set()
         self.backfilled = False
+        self.last_count = None
+
+    def audit(self, **event):
+        """Small daily records, local only. Do not log users or publication proofs."""
+        now = datetime.now(JST)
+        day = self.state/"daily"/(now.date().isoformat()+".json")
+        previous = read(day) if day.exists() else {}
+        item = dict(at=now.isoformat(), **event)
+        if event.get("scan"):
+            # A restart can add a second scan. Do not count the same run twice.
+            previous.setdefault("scans", {})[str(event["scan"]["checked"])] = event["scan"]
+        elif "result" in event:
+            previous.setdefault("decisions", {})[event["key"]] = item
+        else:
+            previous.update(item)
+        save(day, encode(previous))
+
+    def daily(self, space, now):
+        if not getattr(self.module, "_space_checked", True):
+            return
+        snapshot = getattr(self.module, "_space_snapshot", None)
+        if snapshot:
+            self.audit(scan=snapshot)
+            self.module._space_snapshot = None
+            self.last_count = datetime.fromtimestamp(snapshot["checked"], JST).date()
+        if self.last_count != now.date() and now.hour >= 4:
+            guard = self.module._deploy_guard
+            if guard.intake_open() and not guard._busy():
+                import material_space
+                snapshot = material_space.scan(self.module, self.read_only)
+                if snapshot:
+                    self.audit(scan=snapshot)
+                    self.last_count = now.date()
+                    self.backfilled = False
+        self.audit(free=shutil.disk_usage(self.state).free, peer=space,
+                   pending=len(list(self.pending.glob("*/receipt.gz"))),
+                   verified=len(list(self.ready.glob("*/*.json"))),
+                   cold=len(list(self.cold.glob("*.json"))))
 
     def enqueue(self, d, data, path, origin):
         require(not self.read_only() and d.parent == self.root/"output")
@@ -490,6 +530,7 @@ class Vault:
                         self.transfer(gate, folder)
             except Exception as exc:
                 log_error("prior_export", exc, d.name)
+                self.audit(key="prior-"+tag(d.name), result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
 
     def transfer(self, gate, folder):
         try:
@@ -560,14 +601,22 @@ class Vault:
                                 and doc["files"]["job/"+name][1] <= 50_000_000)
                     marker = self.cold/(job+".json")
                     save(marker, encode(dict(job=job, oid=receipt["oid"], names=targets)))
+                    before = shutil.disk_usage(self.state).free
+                    released = 0
                     for name in targets:
                         path = d / name
                         require(not self.read_only() and not path.parent.is_symlink() and
                                 regular(path).st_mtime_ns == doc["files"]["job/"+name][2]
                                 and store.digest(path) == Path(name).stem)
+                        st = regular(path)
                         path.unlink()
+                        if st.st_nlink == 1:
+                            released += getattr(st, "st_blocks", 0) * 512
+                    after = shutil.disk_usage(self.state).free
                     print(f"[material-vault] retired={tag(job)} files={len(targets)} "
-                          f"free={shutil.disk_usage(self.state).free}", flush=True)
+                          f"last_link_bytes={released} free_before={before} free_after={after}", flush=True)
+                    self.audit(key="retired-"+tag(job), result="retired", files=len(targets),
+                               last_link_bytes=released, free_before=before, free_after=after)
                     return len(targets)
                 finally:
                     store.LOCK.release()
@@ -630,17 +679,17 @@ class Vault:
             if archive.same_project({"context": ctx, "rows": store.source_rows(ctx_path.parent)}, p):
                 matched.append(job)
         if len(matched) != 1:
-            return
+            return "ambiguous" if matched else "unmatched"
         job = matched[0]
         if (self.cold/(job+".json")).exists():
-            return
+            return "already_cold"
         refs = list((self.ready/job).glob("*.json"))
         require(refs, "no_backup")
         ref = max(refs, key=lambda x: read(x)["when"])
         recent = self.state/"reopened"/(job+".json")
         if recent.exists() and read(recent) == read(ref)["oid"]:
-            return
-        self.retire(gate, packet, ref)
+            return "reopened"
+        return "retired" if self.retire(gate, packet, ref) else "no_unused_candidates"
 
     def run(self):
         last_check = 0
@@ -648,11 +697,15 @@ class Vault:
             WAKE.clear()
             try:
                 if not self.read_only() and not (self.state/"stop").exists():
-                    gate = None
+                    gate, space = None, None
                     try:
                         gate, space = self.connect()
                     except Exception as exc:
                         log_error("peer", exc)
+                    try:
+                        self.daily(space, datetime.now(JST))
+                    except Exception as exc:
+                        log_error("daily", exc)
                     if gate and time.time() - last_check > 3600:
                         print("[material-vault] readback=ok " + " ".join(
                             f"{k}={space[k]}" for k in ("free", "reserve", "used", "available")), flush=True)
@@ -664,6 +717,8 @@ class Vault:
                             self.transfer(gate, folder)
                         except Exception as exc:
                             log_error("send", exc, folder.name[:22])
+                            self.audit(key="queue-"+tag(folder.name), result=str(exc) if isinstance(exc, Hold)
+                                       else type(exc).__name__)
                     if (not self.backfilled and getattr(self.module, "_space_checked", True)
                             and not self.module._deploy_guard._busy()):
                         print("[material-vault] prior_exports=checking", flush=True)
@@ -678,10 +733,13 @@ class Vault:
                     with LOCK:
                         requests = self.requests.copy()
                     for packet in requests:
+                        key = "public-" + tag(packet)
                         try:
-                            self.process(gate, packet)
+                            result = self.process(gate, packet)
+                            self.audit(key=key, result=result)
                         except Exception as exc:
                             log_error("publication", exc)
+                            self.audit(key=key, result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
                             if time.time() - publication_time(packet) < archive.MAX_AGE:
                                 continue
                         with LOCK:

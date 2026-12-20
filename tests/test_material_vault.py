@@ -155,6 +155,9 @@ def test_corrupt_and_busy_then_after_30_days_and_reopen(setup):
     v.module._deploy_guard._busy = lambda: False
     v.process(gate, sign())
     assert not old.exists() and (d/"images"/"one.png").exists()
+    daily = vault.read(next((v.state/"daily").glob("*.json")))
+    stats = daily["decisions"]["retired-"+vault.tag(JOB)]
+    assert stats["files"] == 1 and "free_before" in stats and "free_after" in stats
     assert store.handoff(d)["ready_for_editing"]
     objects[target] = b"broken"
     assert client.get(f"/materials/jobs/{JOB}").status_code == 503
@@ -180,3 +183,27 @@ def test_refuse_public_route(monkeypatch):
     monkeypatch.setattr(peer.socket, "getaddrinfo", lambda *args: [(0, 0, 0, "", ("203.0.113.3", 16483))])
     with pytest.raises(peer.Hold, match="network"):
         peer.private_ip()
+
+
+def test_daily_scan_once_when_idle_and_preserve_previous_measurements(setup, monkeypatch):
+    import material_space
+    client, headers, v, gate, d, old, objects, sign = setup
+    now = vault.datetime.now(vault.JST).replace(hour=5)
+    previous = now - vault.timedelta(days=1)
+    v.module._space_snapshot = {"checked": int(previous.timestamp()), "free_after": 10}
+    scans = []
+    def scan(module, read_only):
+        scans.append(1)
+        return {"checked": int(now.timestamp()), "free_after": 20}
+    monkeypatch.setattr(material_space, "scan", scan)
+    v.module._deploy_guard._busy = lambda: True
+    v.daily(None, now)
+    assert not scans
+    v.module._deploy_guard._busy = lambda: False
+    v.daily(gate.space(), now)
+    v.daily(gate.space(), now)
+    assert len(scans) == 1
+    v.audit(key="test", result="later_edit")
+    day = vault.read(next((v.state/"daily").glob("*.json")))
+    assert day["decisions"]["test"]["result"] == "later_edit"
+    assert day["peer"] == gate.space() and len(day["scans"]) == 2

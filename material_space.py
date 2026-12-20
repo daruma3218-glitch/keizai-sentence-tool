@@ -198,10 +198,14 @@ def scan(module, read_only):
             tag = hashlib.sha256(d.name.encode()).hexdigest()[:12]
             jobs.append((amount, tag, int((d / "material_last_export.json").is_file())))
             if (d / "material_library.json").is_file() and not (d / "material_library.json").is_symlink():
+                state = root.parent/"material_vault"
+                if ((state/"ready"/d.name).exists() or (state/"cold"/(d.name+".json")).exists()
+                        or any((state/"pending").glob(d.name+"-*"))):
+                    stats["preserved_snapshots"] += 1
+                    continue
                 seal = None
                 if (safe_replace and writable() and not module._deploy_guard._busy()
-                        and (store.read(d/"job.json", {}) or {}).get("status") == "completed"
-                        and not (root.parent/"material_vault"/"ready"/d.name).exists()):
+                        and (store.read(d/"job.json", {}) or {}).get("status") == "completed"):
                     def seal(src, blob, sha):
                         return seal_pair(module, src, blob, sha, cutoff, writable)
                 _inspect(d, stats, known, cutoff, writable, seal)
@@ -214,3 +218,5 @@ def scan(module, read_only):
     detail = " ".join(f"{k}={v}" for k, v in sorted({**groups, **stats}.items()))
     print(f"[space-audit] jobs={len(jobs)} exports={sum(j[2] for j in jobs)} "
           f"free_before={before} free_after={after} {detail}", flush=True)
+    return dict(checked=int(time.time()), jobs=len(jobs), exports=sum(j[2] for j in jobs),
+                free_before=before, free_after=after, **stats)
