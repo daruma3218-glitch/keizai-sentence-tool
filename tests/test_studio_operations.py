@@ -3,8 +3,11 @@
 新しい入口（Cloudflare）は応答を約100秒しか待たない。印（X-Studio-Async）の付いた要求だけ、受け付けてすぐ番号を返し、
 今までと同じ入口を裏で動かして、結果を問い合わせで返す。印の無い要求は今までどおり待って返す。
 """
+import base64
+import gzip
 import io
 import json
+import os
 import sys
 import threading
 import time
@@ -20,6 +23,7 @@ import deploy_guard  # noqa: E402
 import generator  # noqa: E402
 import material_routes  # noqa: E402
 import material_store as store  # noqa: E402
+import operation_storage as storage  # noqa: E402
 import studio_operations as ops  # noqa: E402
 from test_materials import make_job  # noqa: E402
 
@@ -424,3 +428,171 @@ def test_old_records_are_pruned_but_running_ones_are_kept(studio):
     os.utime(old, (stale, stale))
     ops._prune(appmod, force=True)
     assert not old.exists() and fresh.exists()
+
+
+def large_receipt(op_id="saved-variant-test-1"):
+    return {"id": op_id, "kind": "variant", "status": "done", "job_id": "sample",
+            "result": {"status": 200, "body": {"rows": [{"no": n, "sentence": "候補の検査" * 20}
+                                                          for n in range(265)],
+                                             "library": {"selections": {"237": "saved"}}}}}
+
+
+def legacy_receipt(record):
+    path = ops._record_path(appmod, record["id"])
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def compact(read_only=lambda: False):
+    storage.compact_existing(ops._folder(appmod), ops.OPERATION_ID, read_only,
+                             ops._LOCK, lambda k: k in ops._RUNNING or k in ops._UNSAVED)
+
+
+def test_pack_existing_preserves_bytes_mtime_status_and_expiration(studio, capsys):
+    client, root = studio
+    record = large_receipt()
+    path = legacy_receipt(record)
+    old = time.time() - ops.KEEP_SECONDS + 120
+    os.utime(path, (old, old))
+    original, mtime = path.read_bytes(), path.stat().st_mtime_ns
+    expected = client.get("/api/operations/" + record["id"]).get_json()
+    compact()
+    log = capsys.readouterr().out
+    assert "verified=1" in log and "errors=0" in log and record["id"] not in log
+    packed = path.read_bytes()
+    assert len(packed) < len(original) and path.stat().st_mtime_ns == mtime
+    assert gzip.decompress(base64.b64decode(json.loads(packed)["data"])) == original
+    assert ops.sweep(appmod) == []
+    assert client.get("/api/operations/" + record["id"]).get_json() == expected
+    compact()
+    assert "verified=0" in capsys.readouterr().out and path.read_bytes() == packed
+    os.utime(path, (old - 180, old - 180))
+    ops._prune(appmod, force=True)
+    assert not path.exists()
+
+
+def test_new_receipt_round_trip_and_no_replay(studio, monkeypatch):
+    client, _ = studio
+    record = large_receipt()
+    op_id = record["id"]
+    ops._write(appmod, op_id, record)
+    path = ops._record_path(appmod, op_id)
+    assert json.loads(path.read_bytes())["format"] == storage.FORMAT
+    assert ops._read(appmod, op_id) == record
+    monkeypatch.setattr(ops, "_replay", lambda *a: pytest.fail("Duplicate generation"))
+    for _ in range(2):
+        response = client.post("/api/material-jobs/sample/variant", data={"request_id": "sample"},
+                               headers=async_headers(op_id, **{"X-Material-CSRF": "offline-token"}))
+        assert response.status_code == 202 and response.get_json()["operation"]["status"] == "done"
+        assert client.get("/api/operations/" + op_id).get_json()["result"] == record["result"]
+    assert not ops.running_count()
+
+
+@pytest.mark.parametrize("reason", ["running", "failed", "in_memory", "busy", "other_kind",
+                                    "mismatch", "readonly", "short", "not_json", "bad_id"])
+def test_skip_unrelated_or_unsafe_receipt(studio, reason):
+    record = large_receipt()
+    if reason == "running":
+        record["status"] = "running"
+    if reason == "failed":
+        record["result"]["status"] = 409
+    if reason == "other_kind":
+        record["kind"] = "regenerate"
+    if reason == "short":
+        record["result"]["body"] = {}
+    if reason == "bad_id":
+        record["id"] = "bad"
+    path = legacy_receipt(record)
+    if reason == "busy":
+        ops._RUNNING[record["id"]] = "variant"
+    if reason == "in_memory":
+        ops._UNSAVED[record["id"]] = record
+    if reason == "mismatch":
+        path = path.rename(path.with_name("another-operation-11.json"))
+    if reason == "not_json":
+        path.write_bytes(b"{" * storage.MIN_SIZE)
+    try:
+        original = path.read_bytes()
+        compact(lambda: reason == "readonly")
+        assert path.read_bytes() == original and not list(path.parent.glob("*.tmp"))
+    finally:
+        ops._RUNNING.clear()
+        ops._UNSAVED.clear()
+
+
+@pytest.mark.parametrize("failure", ["corrupt", "no_space", "changed", "readonly", "replace"])
+def test_compaction_never_replaces_on_error_or_race(studio, monkeypatch, failure):
+    path = legacy_receipt(large_receipt())
+    original = path.read_bytes()
+    verify = storage.write_verified
+    def stage(temp, packed, raw, op_id):
+        if failure == "corrupt":
+            packed = packed[:-10]
+        if failure == "no_space":
+            raise OSError(28, "disk full")
+        verify(temp, packed, raw, op_id)
+        if failure == "changed":
+            path.write_bytes(b'{"status":"running"}')
+        if failure == "readonly":
+            (path.parent / "pause").touch()
+    def fail(*args):
+        raise PermissionError("busy")
+    monkeypatch.setattr(storage, "write_verified", stage)
+    if failure == "replace":
+        monkeypatch.setattr(os, "replace", fail)
+    compact(lambda: (path.parent / "pause").exists())
+    expected = b'{"status":"running"}' if failure == "changed" else original
+    assert path.read_bytes() == expected and not list(path.parent.glob("*.tmp"))
+
+
+def test_invalid_gzip_is_unreadable_and_never_requeued(studio, monkeypatch):
+    client, _ = studio
+    record = large_receipt()
+    op_id = record["id"]
+    ops._write(appmod, op_id, record)
+    path = ops._record_path(appmod, op_id)
+    header = json.loads(path.read_bytes())
+    member = base64.b64decode(header["data"])
+    for invalid in [member[:-1], member + b"extra", b"broken"]:
+        header["data"] = base64.b64encode(invalid).decode()
+        path.write_text(json.dumps(header), encoding="utf-8")
+        assert client.get("/api/operations/" + op_id).get_json()["status"] == "unknown"
+        response = client.post("/api/material-jobs/sample/variant", data={"request_id": "sample"},
+                               headers=async_headers(op_id, **{"X-Material-CSRF": "offline-token"}))
+        assert response.get_json()["operation"]["status"] == "unreadable"
+    header["data"] = base64.b64encode(member).decode()
+    path.write_text(json.dumps(header), encoding="utf-8")
+    monkeypatch.setattr(storage, "MAX_SIZE", 16384)
+    assert ops._read(appmod, op_id)["status"] == "unreadable"
+
+
+def test_active_factory_compacts_only_operations_and_skips_readonly(studio, monkeypatch):
+    from migration_entry import create_app
+    client, root = studio
+    record = large_receipt()
+    path = legacy_receipt(record)
+    original = path.read_bytes()
+    other = root / "output" / "material_library.json"
+    other.write_bytes(original)
+    monkeypatch.setenv("DATA_DIR", str(root))
+    monkeypatch.setenv("APP_PASSWORD", "offline-password")
+    monkeypatch.setenv("SECRET_KEY", "offline-key")
+    monkeypatch.setattr(deploy_guard, "install", lambda mod, folder: mod.app)
+    workers = []
+    def run_now(*args, **kwargs):
+        workers.append(kwargs["name"])
+        return SimpleNamespace(start=kwargs["target"])
+    monkeypatch.setattr(ops.threading, "Thread", run_now)
+    monkeypatch.setenv("MIGRATION_ACCESS", "readonly")
+    create_app()
+    monkeypatch.setenv("MIGRATION_ACCESS", "active")
+    marker = root / ".migration-readonly"
+    marker.touch()
+    create_app()
+    assert not workers and path.read_bytes() == original
+    marker.unlink()
+    create_app()
+    assert workers == ["operation-storage"]
+    assert path.stat().st_size < len(original) and other.read_bytes() == original
+    assert client.get("/api/operations/" + record["id"]).get_json()["result"] == record["result"]

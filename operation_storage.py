@@ -1,0 +1,134 @@
+"""Lossless storage for large, completed material operation receipts only.
+
+One JSON path per operation is also the duplicate-submission guard. Keep that
+path and a readable 'done' header, including during a rolling format change.
+The gzip member contains the entire original UTF-8 file, including whitespace.
+"""
+import base64
+import gzip
+import json
+import os
+import shutil
+import stat
+import tempfile
+import zlib
+from pathlib import Path
+
+FORMAT = "variant-json-gzip-v1"
+MIN_SIZE = 64 * 1024
+MAX_SIZE = 8 * 1024 * 1024
+
+
+def _completed(record, op_id):
+    result = record.get("result")
+    return (record.get("id") == op_id and record.get("kind") == "variant"
+            and record.get("status") == "done" and isinstance(result, dict)
+            and result.get("status") == 200 and isinstance(result.get("body"), dict))
+
+
+def _expand(header, op_id):
+    if (header.get("format") != FORMAT or header.get("id") != op_id
+            or header.get("status") != "done" or header.get("kind") != "variant"
+            or not isinstance(header.get("data"), str) or len(header["data"]) > MAX_SIZE):
+        raise ValueError("Invalid operation header")
+    # A limit on the compressed bytes alone does not bound decompression.
+    stream = zlib.decompressobj(wbits=31)
+    raw = stream.decompress(base64.b64decode(header["data"], validate=True), MAX_SIZE + 1)
+    if len(raw) > MAX_SIZE or not stream.eof or stream.unused_data or stream.unconsumed_tail:
+        raise ValueError("Invalid operation gzip member")
+    return raw
+
+
+def read(raw, op_id):
+    record = json.loads(raw)
+    if not isinstance(record, dict):
+        raise ValueError("Invalid operation record")
+    if "format" in record:
+        record = json.loads(_expand(record, op_id))
+        if not isinstance(record, dict) or not _completed(record, op_id):
+            raise ValueError("Invalid compressed operation")
+    return record
+
+
+def pack(raw, record, op_id):
+    if not MIN_SIZE <= len(raw) <= MAX_SIZE or not _completed(record, op_id):
+        return None
+    compressed = gzip.compress(raw, compresslevel=1, mtime=0)
+    header = {"format": FORMAT, "id": op_id, "kind": "variant", "status": "done",
+              "data": base64.b64encode(compressed).decode("ascii")}
+    packed = json.dumps(header, separators=(",", ":")).encode("ascii")
+    return packed if len(packed) < len(raw) else None
+
+
+def write_verified(temp, packed, original, op_id):
+    with temp.open("wb") as target:
+        target.write(packed)
+        target.flush()
+        os.fsync(target.fileno())
+    saved = temp.read_bytes()
+    if saved != packed or _expand(json.loads(saved), op_id) != original:
+        raise ValueError("Operation verification failed")
+
+
+def _identity(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+            st.st_mode, st.st_nlink, st.st_uid, st.st_gid)
+
+
+def _compact_one(path, read_only, lock, busy):
+    old = path.lstat()
+    if (not stat.S_ISREG(old.st_mode) or old.st_nlink != 1
+            or not MIN_SIZE <= old.st_size <= MAX_SIZE):
+        return None
+    raw = path.read_bytes()
+    record = json.loads(raw)
+    if not isinstance(record, dict) or "format" in record:
+        return None
+    packed = pack(raw, record, path.stem)
+    if packed is None:
+        return None
+    # Stage one file on the same disk. Nothing in output/ is opened or changed.
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
+        temp = Path(f.name)
+    try:
+        current = temp.stat()
+        if (current.st_uid, current.st_gid) != (old.st_uid, old.st_gid):
+            return None
+        write_verified(temp, packed, raw, path.stem)
+        os.chmod(temp, stat.S_IMODE(old.st_mode))
+        os.utime(temp, ns=(old.st_atime_ns, old.st_mtime_ns))
+        # Compression and disk verification never hold the request queue lock.
+        with lock:
+            if (busy(path.stem) or read_only() or path.parent.is_symlink()
+                    or _identity(path.lstat()) != _identity(old)):
+                return None
+            os.replace(temp, path)
+        return len(raw), len(packed)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def compact_existing(folder, valid_id, read_only, lock, busy):
+    """One pass per active worker. Keep the original expiry and skip uncertain files."""
+    if read_only() or folder.is_symlink() or not folder.is_dir():
+        return
+    before = shutil.disk_usage(folder).free
+    count = old = new = errors = 0
+    for path in sorted(folder.glob("*.json")):
+        if read_only() or folder.is_symlink():
+            break
+        if not valid_id.fullmatch(path.stem):
+            continue
+        try:
+            sizes = _compact_one(path, read_only, lock, busy)
+            if sizes:
+                count += 1
+                old += sizes[0]
+                new += sizes[1]
+        except FileNotFoundError:
+            continue  # Normal expiry can run concurrently.
+        except (OSError, ValueError, zlib.error, RecursionError):
+            errors += 1
+    after = shutil.disk_usage(folder).free
+    print(f"[operation-storage] verified={count} original_bytes={old} packed_bytes={new} "
+          f"free_before={before} free_after={after} errors={errors}", flush=True)

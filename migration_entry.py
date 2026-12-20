@@ -60,7 +60,9 @@ def create_app():
     module = importlib.import_module("app")
     from deploy_guard import install
     from job_recovery import WorkerRecovery
-    return MigrationGate(install(module, root), root, mode, prepare=WorkerRecovery(module))
+    gate = MigrationGate(install(module, root), root, mode, prepare=WorkerRecovery(module))
+    module.studio_operations.compact_on_start(module, gate.read_only)
+    return gate
 
 
 # Gunicorn's factory syntax migration_entry:create_app() avoids import-time

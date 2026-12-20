@@ -16,6 +16,7 @@
 - 再起動で止まった「実行中」（持ち主のプロセスが無い・始めてから MAX_AGE_SECONDS を超えた）は「中断」として返し、
   自動では作り直さない（作り直しの行・素材の別案の受付は失敗に戻す）。
 - 記録に残すのは結果（今までの応答と同じ中身）だけ。送られた画像そのものは残さない。2日たった記録は消す。
+- 大きな素材候補の完了記録は同じパスで可逆圧縮する。古い形式もそのまま読める。
 """
 import io
 import json
@@ -25,11 +26,13 @@ import re
 import threading
 import time
 import uuid
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
 import job_recovery
 import material_store as store
+import operation_storage
 
 ASYNC_HEADER = "X-Studio-Async"
 ID_HEADER = "X-Studio-Operation"
@@ -96,12 +99,12 @@ def _record_path(module, op_id):
 def _read(module, op_id):
     for attempt in range(20):
         try:
-            return json.loads(_record_path(module, op_id).read_text(encoding="utf-8"))
+            return operation_storage.read(_record_path(module, op_id).read_bytes(), op_id)
         except FileNotFoundError:
             return None
         except PermissionError:
             time.sleep(0.025)  # Windows で置き換えの最中（本番の Linux では起きない）
-        except (OSError, ValueError):
+        except (OSError, ValueError, zlib.error, RecursionError):
             break
     return {"id": op_id, "status": "unreadable"}
 
@@ -112,7 +115,13 @@ def _write(module, op_id, record):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
-        temp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        text = json.dumps(record, ensure_ascii=False, indent=2)
+        raw = text.encode("utf-8")
+        packed = operation_storage.pack(raw, record, op_id)
+        if packed is None:
+            temp.write_text(text, encoding="utf-8")
+        else:
+            operation_storage.write_verified(temp, packed, raw, op_id)
         for attempt in range(40):
             try:
                 os.replace(temp, path)
@@ -362,14 +371,27 @@ def _prune(module, force=False):
     folder = _folder(module)
     if not folder.is_dir():
         return
-    with _LOCK:
-        keep = set(_RUNNING)
     for path in folder.glob("*.json"):
         try:
-            if path.stem not in keep and now - path.stat().st_mtime > KEEP_SECONDS:
-                path.unlink()
+            with _LOCK:
+                if path.stem not in _RUNNING and now - path.stat().st_mtime > KEEP_SECONDS:
+                    path.unlink()
         except OSError:
             continue
+
+
+def compact_on_start(module, read_only):
+    """稼働中の単一ワーカーだけで旧形式の完了記録を圧縮。起動や閲覧を待たせない。"""
+    def compact():
+        try:
+            operation_storage.compact_existing(
+                _folder(module), OPERATION_ID, read_only, _LOCK,
+                lambda op_id: op_id in _RUNNING or op_id in _UNSAVED)
+        except Exception as exc:
+            logging.warning("Operation storage check stopped: %s", type(exc).__name__)
+
+    if not read_only():
+        threading.Thread(target=compact, daemon=True, name="operation-storage").start()
 
 
 def sweep(module):
