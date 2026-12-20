@@ -62,6 +62,8 @@ def create_app():
     from job_recovery import WorkerRecovery
     gate = MigrationGate(install(module, root), root, mode, prepare=WorkerRecovery(module))
     module.studio_operations.compact_on_start(module, gate.read_only)
+    import material_vault
+    material_vault.start(module, gate.read_only)
     return gate
 
 

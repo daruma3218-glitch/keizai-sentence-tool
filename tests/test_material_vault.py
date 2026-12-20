@@ -1,0 +1,182 @@
+"""Offline round trip, including the actual staff HTTP handler."""
+import base64
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import app
+import material_archive
+import material_identity
+import material_peer as peer
+import material_store as store
+import material_vault as vault
+from test_materials import studio, make_job, choose
+
+JOB = "20260801_121314_abcdef"
+
+
+@pytest.fixture()
+def setup(studio, monkeypatch):
+    client, headers, root = studio
+    material_identity.public(root)
+    d, proj, image = make_job(root, name=JOB)
+    # A second version of an image, with its independent source and edit note.
+    from PIL import Image
+    other = d/"one.png"
+    Image.new("RGB", (32, 18), "yellow").save(other)
+    lib = store.load_library(d)
+    extra = store.snapshot(d, lib, 1, other, "alternative")
+    lib["edit_notes"][extra["id"]] = "保存した編集メモ"
+    store.commit_library(d, lib, "add")
+    choose(d, image)
+    context = store.read(d/"material_context.json")
+    context.update(trello_url="https://trello.com/c/AbcDE012", project_id="trello-AbcDE012")
+    store.save(d/"material_context.json", context)
+    store.save(store.project_file(root, context["project_id"]), dict(proj, project_id=context["project_id"], jobs=[JOB]))
+    guard = SimpleNamespace(lock=threading.RLock(), intake_open=lambda: True, _busy=lambda: False)
+    module = SimpleNamespace(OUTPUT_ROOT=root, _deploy_guard=guard)
+    v = vault.Vault(module, lambda: False)
+    monkeypatch.setattr(vault, "current", v)
+    monkeypatch.setattr(peer, "private_ip", lambda: "10.0.0.1")
+    objects = {}
+    def request(self, method, name, data=b""):
+        if name == "space":
+            return vault.encode(dict(reserve=2_700_000_000, free=4_000_000_000, available=1_000_000_000, used=0))
+        if method == "PUT":
+            assert name == peer.digest(data) and data.startswith(b"SMV1")
+            assert b"PK\x03\x04" not in data and JOB.encode() not in data
+            objects[name] = data
+        return objects[name]
+    monkeypatch.setattr(peer.Client, "request", request)
+    gate, _ = v.connect()
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(material_archive, "PUBLIC", key.public_key())
+    now = int(time.time())
+    def sign(**opts):
+        data = dict(purpose="material-public-v2", card="AbcDE012", channel="economy", job="", script="",
+                    video="Abc1234DEfg", published=now - 30*86400, checked=now)
+        raw = vault.encode(dict(data, **opts))
+        return base64.b64encode(key.sign(raw) + raw).decode()
+    return client, headers, v, gate, d, d/extra["filename"], objects, sign
+
+
+def submit(setup, legacy=False):
+    client, headers, v, gate, d, old, objects, sign = setup
+    hand = store.handoff(d)
+    if legacy:
+        result = client.get(f"/materials/jobs/{JOB}/download")
+    else:
+        result = client.post(f"/api/material-jobs/{JOB}/export",
+                             json={"revision": hand["material_revision"], "selection_hash": hand["selection_hash"]},
+                             headers=headers)
+    assert result.status_code == 200
+    data = result.data
+    result.close()
+    folder, = list(v.pending.iterdir())
+    return folder, data
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_real_zip_and_new_worker_retry(setup, tmp_path, legacy):
+    client, headers, v, gate, d, old, objects, sign = setup
+    folder, data = submit(setup, legacy)
+    saved = gate.space
+    gate.space = lambda: {"available": 0}
+    with pytest.raises(peer.Hold, match="reserve"):
+        v.transfer(gate, folder)
+    assert old.exists() and (folder/"local_ok").exists() and not list(v.ready.iterdir())
+    gate.space = saved
+    v2 = vault.Vault(v.module, lambda: False)
+    v2.send(gate, folder)
+    ref, = list(v.ready.glob("*/*.json"))
+    doc = vault.fetch(gate, vault.read(ref)["oid"])
+    check = tmp_path/"isolate"
+    check.mkdir()
+    new, hand = vault.rebuild(doc, check, gate)
+    assert hand["ready_for_editing"] and (check/f"materials_{JOB}.zip").read_bytes() == data
+    assert store.load_library(new)["edit_notes"] == store.load_library(d)["edit_notes"]
+    assert (new/old.relative_to(d)).read_bytes() == old.read_bytes()
+    assert not list(v.pending.iterdir())
+    with pytest.raises(peer.Hold, match="later_edit"):
+        v.process(gate, sign())
+    assert old.is_file()
+
+
+def aged(setup):
+    client, headers, v, gate, d, old, objects, sign = setup
+    for path in list(d.rglob("*")) + list((v.root/"material_projects").glob("*")):
+        if path.is_file():
+            os.utime(path, (1_650_000_000, 1_650_000_000))
+    folder, _ = submit(setup, True)
+    v.send(gate, folder)
+    return next(v.ready.glob("*/*.json"))
+
+
+def test_no_early_or_changed_or_wrong_job(setup):
+    *_, v, gate, d, old, objects, sign = setup
+    ref = aged(setup)
+    now = int(time.time())
+    for proof in [sign(published=now-29*86400), sign(checked=now-21601, published=now-31*86400),
+                  sign(script="bad"), sign(job="../bad"), sign(channel="other")]:
+        with pytest.raises(peer.Hold):
+            v.retire(gate, proof, ref)
+    for proof in [sign(card="wrong123"), sign(channel="russia")]:
+        v.process(gate, proof)
+    assert old.exists()
+    (d/"other.txt").write_bytes(b"modified")
+    with pytest.raises(peer.Hold):
+        v.retire(gate, sign(), ref)
+    assert old.exists()
+
+
+def test_corrupt_and_busy_then_after_30_days_and_reopen(setup):
+    client, headers, v, gate, d, old, objects, sign = setup
+    original = old.read_bytes()
+    ref = aged(setup)
+    doc = vault.fetch(gate, vault.read(ref)["oid"])
+    target = doc["objects"][peer.digest(original)][0]
+    saved = objects[target]
+    objects[target] = b"broken"
+    with pytest.raises(peer.Hold):
+        v.process(gate, sign())
+    assert old.exists()
+    objects[target] = saved
+    v.module._deploy_guard._busy = lambda: True
+    with pytest.raises(peer.Hold, match="busy"):
+        v.process(gate, sign())
+    v.module._deploy_guard._busy = lambda: False
+    v.process(gate, sign())
+    assert not old.exists() and (d/"images"/"one.png").exists()
+    assert store.handoff(d)["ready_for_editing"]
+    objects[target] = b"broken"
+    assert client.get(f"/materials/jobs/{JOB}").status_code == 503
+    assert not old.exists()
+    objects[target] = saved
+    assert client.get(f"/materials/jobs/{JOB}").status_code == 200
+    assert old.read_bytes() == original
+    v.process(gate, sign())
+    assert old.exists()
+
+
+def test_reconstructed_is_explicit(setup):
+    client, headers, v, gate, d, old, objects, sign = setup
+    hand = store.handoff(d)
+    store.save(d/"material_last_export.json", dict(revision=hand["material_revision"],
+               selection_hash=hand["selection_hash"], exported_at=hand["exported_at"]))
+    v.backfill(gate)
+    ref, = list(v.ready.glob("*/*.json"))
+    assert vault.read(ref)["origin"] == "reconstructed"
+
+
+def test_refuse_public_route(monkeypatch):
+    monkeypatch.setattr(peer.socket, "getaddrinfo", lambda *args: [(0, 0, 0, "", ("203.0.113.3", 16483))])
+    with pytest.raises(peer.Hold, match="network"):
+        peer.private_ip()

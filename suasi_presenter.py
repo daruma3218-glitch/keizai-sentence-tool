@@ -176,5 +176,7 @@ def compose_presenter(path, artwork, pose_id="good", pose_reason=""):
               "character_box": [x, y, x + character.width, y + character.height]}
     meta = PngImagePlugin.PngInfo()
     meta.add_text(RECIPE_KEY, json.dumps(recipe, separators=(",", ":")))
-    canvas.convert("RGB").save(path, format="PNG", pnginfo=meta)
+    from image_files import new_version
+    with new_version(path) as tmp:
+        canvas.convert("RGB").save(tmp, format="PNG", pnginfo=meta)
     return recipe

@@ -1,0 +1,727 @@
+"""Material export queue and versioned restoration. No staff-PC dependency.
+
+A receipt describes an immutable export and its entire editable job. Files are
+content-addressed in the private store. An export is a list of ZIP records and
+references to the original payloads, not a second upload of the selected images.
+"""
+import base64
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tempfile
+import threading
+import time
+import uuid
+import zipfile
+
+import material_comments
+import material_store as store
+import material_archive as archive
+from material_peer import CHUNK, HEX, Client, Hold, digest, require
+
+JOB = re.compile(r"[0-9]{8}_[0-9]{6}_[a-z0-9]{6}")
+LOCK = threading.RLock()
+WAKE = threading.Event()
+LIMIT = 2_000_000_000
+LOCAL_BUFFER = 128_000_000
+current = None
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def save(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    require(not path.parent.is_symlink() and not path.is_symlink(), "path")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        with tmp.open("wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        if os.name == "posix":
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def regular(path):
+    s = path.lstat()
+    require(stat.S_ISREG(s.st_mode) and 0 <= s.st_size <= LIMIT, "unsafe_file")
+    return s
+
+
+def relative(raw):
+    require(isinstance(raw, str) and raw and not raw.startswith("/") and len(raw) <= 800
+            and "\\" not in raw and ":" not in raw and "\0" not in raw
+            and all(t not in ("", ".", "..") for t in raw.split("/")), "path")
+    return raw
+
+
+def blob_table(d):
+    lib = store.load_library(d)
+    result = {}
+    for group in lib["candidates"].values():
+        for v in group:
+            sha = v["sha256"]
+            require(HEX.fullmatch(sha) and v["filename"].startswith("material_assets/")
+                    and Path(v["filename"]).stem == sha and len(relative(v["filename"]).split("/")) == 2)
+            result[v["filename"]] = sha
+    return result
+
+
+def zip_map(path, data):
+    # Store exact headers, CSV, JSON and central directory. Reference the image
+    # bodies by digest so a byte-for-byte identical ZIP can be reassembled.
+    expected = {(asset.get("archive_filename") or asset["filename"]): asset["sha256"] for row in data["rows"]
+                for item in store.row_images(row) if (asset := item.get("asset"))}
+    layout = []
+    cursor, saved = 0, 0
+    with zipfile.ZipFile(path) as archive, open(path, "rb") as source:
+        for entry in archive.infolist():
+            if entry.filename not in expected:
+                continue
+            source.seek(entry.header_offset)
+            header = source.read(30)
+            start = entry.header_offset + 30 + int.from_bytes(header[26:28], "little") + int.from_bytes(header[28:30], "little")
+            require(entry.compress_type == zipfile.ZIP_STORED and start >= cursor and header[:4] == b"PK\x03\x04")
+            source.seek(cursor)
+            saved += start - cursor
+            require(saved < 16_000_000)
+            layout.append({"raw": base64.b64encode(source.read(start-cursor)).decode()})
+            h = hashlib.sha256()
+            left = entry.file_size
+            while left:
+                chunk = source.read(min(CHUNK, left))
+                require(chunk)
+                h.update(chunk)
+                left -= len(chunk)
+            require(h.hexdigest() == expected.pop(entry.filename))
+            layout.append({"sha": h.hexdigest()})
+            cursor = source.tell()
+        require(not expected)
+        source.seek(cursor)
+        tail = source.read(16_000_001)
+        require(saved + len(tail) <= 16_000_000)
+        layout.append({"raw": base64.b64encode(tail).decode()})
+    return {"zip": layout, "zip_sha": store.digest(path)}
+
+
+def tag(job):
+    return digest(job.encode())[:12]
+
+
+def walk(folder):
+    require(not folder.is_symlink() and folder.is_dir(), "folder")
+    for path in sorted(folder.iterdir()):
+        require(not path.is_symlink(), "link")
+        if path.is_dir():
+            yield from walk(path)
+        else:
+            regular(path)
+            yield path
+
+
+def files(d):
+    for path in walk(d):
+        name = relative(path.relative_to(d).as_posix())
+        # Only generated display cache is excluded. All editing state and
+        # uploads, including unselected candidates, are part of the backup.
+        if name.startswith("thumbs/"):
+            continue
+        require(not any(part.startswith(".") for part in Path(name).parts)
+                and not name.endswith(".tmp"), "changing")
+        yield "job/" + name, path
+    ctx = store.read(d/"material_context.json")
+    require(ctx["job_id"] == d.name)
+    project = store.project_file(d.parent.parent, ctx["project_id"])
+    if project.exists():
+        require(not project.parent.is_symlink())
+        regular(project)
+        yield "project/" + project.name, project
+
+
+def stamp(p):
+    s = regular(p)
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
+
+
+def freeze(d, folder, data, zip_path):
+    require(JOB.fullmatch(d.name) and data["context"]["job_id"] == d.name, "job")
+    blobs = blob_table(d)
+    require(all(regular(d/n).st_size > 0 for n in blobs))
+    links = {h: d/name for name, h in blobs.items()}
+    listings = {name: stamp(p) for name, p in files(d)}
+    require(len(listings) < 16000, "file_limit")
+    manifest = {"job": d.name, "revision": data["material_revision"], "selection": data["selection_hash"],
+                "when": data["exported_at"], "files": {}, **zip_map(zip_path, data)}
+    folder.mkdir(mode=0o700)
+    total = 0
+    copied = 0
+    for name, path in files(d):
+        old = listings[name]
+        sha = store.digest(path)
+        require(old == stamp(path) and sha == blobs.get(name[4:], sha), "changed")
+        manifest["files"][name] = [sha, old[2], old[3]]
+        dest = folder/sha
+        if dest.exists() or sha in manifest.get("sources", {}):
+            continue
+        total += old[2]
+        require(total <= LIMIT, "case_limit")
+        if sha in links:
+            os.link(links[sha], dest)
+        else:
+            # Large originals can be streamed from the live file if the disk is
+            # tight. A changed source suspends verification, never cleanup.
+            if (old[2] > 512_000 and not name.endswith(".json") and
+                    (copied + old[2] > 32_000_000 or
+                     shutil.disk_usage(folder).free < old[2] + 500_000_000)):
+                manifest.setdefault("sources", {})[sha] = name
+                continue
+            require(shutil.disk_usage(folder).free > old[2] + LOCAL_BUFFER, "staging_space")
+            shutil.copyfile(path, dest)
+            copied += old[2]
+        require(regular(dest).st_size == old[2] and store.digest(dest) == sha, "changed")
+    require({name: stamp(p) for name, p in files(d)} == listings, "changed")
+    require(all(x.get("sha") is None or (folder/x["sha"]).is_file() for x in manifest["zip"]))
+    return manifest
+
+
+def validate_tree(d, doc, *, edited=False):
+    require(d.name == doc["job"])
+    refs = blob_table(d)
+    for name, sha in refs.items():
+        require(regular(d/name).st_size and store.digest(d/name) == sha, "candidate")
+    material_comments.load(d)
+    hand = store.handoff(d)
+    require(hand["context"]["job_id"] == d.name and hand["selection_hash"] == doc["selection"])
+    require(edited or hand["material_revision"] == doc["revision"], "revision")
+    return hand
+
+
+def rebuild(doc, root, gate):
+    # Restore to a separate empty directory; never extract untrusted ZIP paths.
+    job = doc["job"]
+    require(JOB.fullmatch(job) and not any(root.iterdir()))
+    d = root/"output"/job
+    sizes = {f[0]: f[1] for f in doc["files"].values()}
+    zip_size = sum(sizes[t["sha"]] if "sha" in t else len(t["raw"]) for t in doc["zip"])
+    require(shutil.disk_usage(root).free > sum(f[1] for f in doc["files"].values()) +
+            zip_size + LOCAL_BUFFER, "restore_space")
+    cache = {}
+    for name, (sha, size, ns) in doc["files"].items():
+        require(HEX.fullmatch(sha))
+        prefix, rel = relative(name).split("/", 1)
+        require(prefix in ("job", "project") and (prefix == "job" or "/" not in rel))
+        path = (d if prefix == "job" else root/"material_projects")/rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as out:
+            if sha not in cache:
+                for oid in doc["objects"][sha]:
+                    out.write(gate.get(oid))
+            else:
+                with cache[sha].open("rb") as src:
+                    shutil.copyfileobj(src, out)
+        require(regular(path).st_size == size and store.digest(path) == sha, "file")
+        os.utime(path, ns=(ns, ns))
+        cache[sha] = path
+    hand = validate_tree(d, doc)
+    project = store.project_file(root, hand["context"]["project_id"])
+    if project.exists():
+        require(job in store.get_project(root, project.stem)["jobs"])
+    zip_file = root / ("materials_" + job + ".zip")
+    with zip_file.open("xb") as stream:
+        for item in doc["zip"]:
+            if "raw" in item:
+                stream.write(base64.b64decode(item["raw"], validate=True))
+            else:
+                with cache[item["sha"]].open("rb") as src:
+                    shutil.copyfileobj(src, stream)
+    require(store.digest(zip_file) == doc["zip_sha"], "zip")
+    with zipfile.ZipFile(zip_file) as z:
+        require(z.testzip() is None and len(set(z.namelist())) == len(z.namelist()))
+        meta = json.loads(z.read("material-handoff.json"))
+        require(meta["context"]["job_id"] == job and meta["selection_hash"] == doc["selection"]
+                and meta["material_revision"] == doc["revision"] and "採用素材.csv" in z.namelist())
+    return d, hand
+
+
+def edit_probe(d):
+    # Only called in a disposable, freshly reconstructed tree.
+    lib = store.load_library(d)
+    old = lib["revision"]
+    lib.setdefault("edit_notes", {})["_restore_check"] = "復元確認"
+    store.commit_library(d, lib, "restore-check")
+    loaded = store.load_library(d)
+    require(loaded["revision"] > old and loaded["edit_notes"]["_restore_check"] == "復元確認", "editing")
+
+
+def read(path):
+    require(regular(path).st_size <= 32_000_000)
+    return json.loads(path.read_bytes())
+
+
+def log_error(action, exc, job=""):
+    reason = str(exc) if isinstance(exc, Hold) else type(exc).__name__
+    print(f"[material-vault] held={action} job={tag(job)} reason={reason}", flush=True)
+
+
+def publication(packet, now):
+    require(isinstance(packet, str) and len(packet) <= 1400)
+    raw = base64.b64decode(packet, validate=True)
+    archive.PUBLIC.verify(raw[:64], raw[64:])
+    p = json.loads(raw[64:])
+    if p["purpose"] == "material-dedup-v1":
+        return archive.verify(packet, now)
+    require(p["purpose"] == "material-public-v2" and
+            (not p["job"] or JOB.fullmatch(p["job"])) and
+            (not p["script"] or HEX.fullmatch(p["script"])) and
+            re.fullmatch(r"[a-zA-Z0-9]{8}", p["card"]) and
+            re.fullmatch(r"[a-zA-Z0-9_-]{11}", p["video"]) and
+            p["channel"] in ("otona", "economy", "russia") and
+            type(p["checked"]) is int and type(p["published"]) is int and
+            0 < p["published"] <= p["checked"] - 30 * archive.DAY and
+            0 <= now - p["checked"] < archive.MAX_AGE, "publication")
+    return p
+
+
+def matches(hand, proof):
+    ctx = hand["context"]
+    return ((not proof["job"] or ctx["job_id"] == proof["job"])
+            and ctx["channel_id"] == proof["channel"] and archive.same_project(hand, proof)
+            and ("revision" not in proof or (proof["revision"] == hand["material_revision"]
+                 and proof["selection"] == hand["selection_hash"])))
+
+
+def fetch(gate, oid):
+    doc = json.loads(gzip.decompress(gate.get(oid)))
+    require(doc["version"] == 1 and JOB.fullmatch(doc["job"]))
+    return doc
+
+
+def check_restore(gate, oid, job):
+    doc = fetch(gate, oid)
+    require(doc["job"] == job)
+    # Gunicorn's ephemeral scratch space is separate from /data.
+    with tempfile.TemporaryDirectory(prefix="restore-material-") as tmp:
+        d, hand = rebuild(doc, Path(tmp), gate)
+        edit_probe(d)
+    return doc, hand
+
+
+class LocalSnapshot:
+    """Validate a waiting export even when no peer space is available.
+    This check alone can NEVER authorise removing even one server file.
+    """
+    def __init__(self, folder):
+        self.folder = folder
+
+    def get(self, part):
+        sha, offset = part
+        require(HEX.fullmatch(sha))
+        file = self.folder/sha
+        regular(file)
+        with file.open("rb") as source:
+            source.seek(offset)
+            return source.read(CHUNK)
+
+    def verify(self):
+        folder = self.folder
+        doc = json.loads(gzip.decompress((folder/"receipt.gz").read_bytes()))
+        require(not doc.get("sources"), "live_references")
+        doc["objects"] = {sha: [(sha, i) for i in range(0, n, CHUNK)]
+                          for sha, n, _ in doc["files"].values()}
+        with tempfile.TemporaryDirectory(prefix="restore-queued-") as tmp:
+            d, _ = rebuild(doc, Path(tmp), self)
+            edit_probe(d)
+        save(folder/"local_ok", encode(dict(when=int(time.time()), zip_sha=doc["zip_sha"])))
+        print(f"[material-vault] locally_verified={tag(doc['job'])} source={doc['origin']} "
+              f"files={len(doc['files'])}", flush=True)
+
+
+class Vault:
+    def __init__(self, module, read_only):
+        self.module = module
+        self.read_only = read_only
+        self.root = Path(module.OUTPUT_ROOT)
+        self.state = self.root / "material_vault"
+        self.pending = self.state / "pending"
+        self.ready = self.state / "ready"
+        self.cold = self.state / "cold"
+        for path in (self.state, self.pending, self.ready, self.cold):
+            path.mkdir(mode=0o700, exist_ok=True)
+            require(not path.is_symlink())
+        self.requests = set()
+        self.backfilled = False
+
+    def enqueue(self, d, data, path, origin):
+        require(not self.read_only() and d.parent == self.root/"output")
+        require(shutil.disk_usage(self.state).free >= LOCAL_BUFFER, "space")
+        folder = self.pending / (d.name + "-" + uuid.uuid4().hex)
+        try:
+            doc = freeze(d, folder, data, path)
+            doc.update(version=1, origin=origin)
+            save(folder/"receipt.gz", gzip.compress(encode(doc), mtime=0))
+        except Exception:
+            if folder.is_dir() and not folder.is_symlink():
+                shutil.rmtree(folder)
+            raise
+        print(f"[material-vault] queued={tag(d.name)} origin={origin}", flush=True)
+        WAKE.set()
+
+    def connect(self):
+        gate = Client(self.root)
+        space = gate.space()
+        note = self.state / "recovery.json"
+        if not note.exists():
+            require(space["available"] > 65536, "reserve")
+            escrow = gate.escrow()
+            probe = os.urandom(128)
+            oid = gate.put(probe)
+            require(gate.get(oid) == probe, "probe")
+            save(note, encode(dict(escrow=escrow, probe=oid, check=digest(probe))))
+        record = read(note)
+        require(digest(gate.get(record["probe"])) == record["check"], "readback")
+        key = gate.request("GET", record["escrow"])
+        require(digest(key) == record["escrow"] and key.startswith(b"SMV1KEY1"), "escrow")
+        return gate, space
+
+    def send(self, gate, folder):
+        require(not self.read_only() and not folder.is_symlink())
+        receipt = folder/"receipt.gz"
+        require(regular(receipt).st_size < CHUNK)
+        doc = json.loads(gzip.decompress(receipt.read_bytes()))
+        job = doc["job"]
+        require(JOB.fullmatch(job) and folder.name.startswith(job+"-"))
+        ref = self.ready / job / (folder.name + ".json")
+        cache = self.state/"objects.json"
+        objects = read(cache) if cache.exists() else {}
+        sizes = {sha: size for sha, size, _ in doc["files"].values()}
+        needed = sum(n + 9000 * (1 + n // CHUNK) for h, n in sizes.items() if h not in objects)
+        if not (folder/"oid").exists():
+            require(gate.space()["available"] >= needed + receipt.stat().st_size + 2_000_000, "reserve")
+            sources = doc.pop("sources", {})
+            for sha, size in sizes.items():
+                require(HEX.fullmatch(sha))
+                if sha in objects:
+                    continue
+                source = folder / sha
+                if sha in sources:
+                    name = relative(sources[sha])
+                    require(name.startswith("job/"))
+                    source = store.safe_path(self.root/"output"/job, name[4:])
+                require(regular(source).st_size == size and store.digest(source) == sha, "staged_file")
+                parts = []
+                h = hashlib.sha256()
+                with source.open("rb") as f:
+                    while part := f.read(CHUNK):
+                        require(not self.read_only())
+                        h.update(part)
+                        parts.append(gate.put(part))
+                require(h.hexdigest() == sha)
+                objects[sha] = parts
+                if len(objects) % 40 == 0:
+                    save(cache, encode(objects))
+            save(cache, encode(objects))
+            doc["objects"] = {sha: objects[sha] for sha in sizes}
+            doc["escrow"] = read(self.state/"recovery.json")["escrow"]
+            oid = gate.put(gzip.compress(encode(doc), mtime=0))
+            save(folder/"oid", encode(oid))
+        oid = read(folder/"oid")
+        restored, hand = check_restore(gate, oid, job)
+        require(restored["files"] == doc["files"] and restored["zip_sha"] == doc["zip_sha"])
+        require(not self.read_only())
+        save(ref, encode(dict(oid=oid, when=doc["when"], selection=doc["selection"], revision=doc["revision"],
+                              origin=doc["origin"], zip_sha=doc["zip_sha"], verified=int(time.time()))))
+        # The source tree has not been touched. Drop only this queue's scratch snapshot.
+        shutil.rmtree(folder)
+        print(f"[material-vault] verified={tag(job)} source={doc['origin']} files={len(doc['files'])} "
+              f"unique={sum(sizes.values())} ready={int(hand['ready_for_editing'])}", flush=True)
+
+
+
+    def backfill(self, gate):
+        """Rebuild a previous export only if revision and selection still agree.
+        These are clearly tagged reconstructions, never claimed as original downloads.
+        """
+        import material_routes
+        records = []
+        for path in (self.root/"output").glob("*/material_last_export.json"):
+            d = path.parent
+            if (not JOB.fullmatch(d.name) or d.is_symlink() or (self.ready/d.name).exists()
+                    or any(self.pending.glob(d.name+"-*")) or (self.cold/(d.name+".json")).exists()):
+                continue
+            try:
+                amount = sum(regular(p).st_size for _, p in files(d))
+                records.append((amount, d))
+            except Exception as exc:
+                log_error("inventory", exc, d.name)
+        for amount, d in sorted(records):
+            try:
+                require(not self.read_only() and not self.module._deploy_guard._busy(), "busy")
+                last = read(d/"material_last_export.json")
+                with store.LOCK:
+                    hand = store.handoff(d)
+                    require(last["revision"] == hand["material_revision"] and
+                            last["selection_hash"] == hand["selection_hash"], "later_edit")
+                    hand["exported_at"] = last["exported_at"]
+                require(shutil.disk_usage(self.state).free > LOCAL_BUFFER + 64_000_000, "space")
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp)/"backfill.zip"
+                    material_routes.write_export(d, hand, path, True)
+                    with store.LOCK:
+                        require(read(d/"material_last_export.json") == last and
+                                store.load_library(d)["revision"] == last["revision"], "changed")
+                        self.enqueue(d, hand, path, "reconstructed")
+                for folder in self.pending.glob(d.name+"-*"):
+                    if (folder/"receipt.gz").is_file():
+                        self.transfer(gate, folder)
+            except Exception as exc:
+                log_error("prior_export", exc, d.name)
+
+    def transfer(self, gate, folder):
+        try:
+            require(gate is not None, "offline")
+            self.send(gate, folder)
+        except Exception:
+            if not (folder/"local_ok").exists() and (folder/"receipt.gz").is_file():
+                LocalSnapshot(folder).verify()
+            raise
+
+    def accept(self, packet):
+        publication(packet, time.time())
+        with LOCK:
+            self.requests.add(packet)
+        WAKE.set()
+
+    def eligible(self, job, doc, proof):
+        import material_routes
+        d = self.root/"output"/job
+        require(not self.read_only() and not any(self.pending.glob(job+"-*")) and
+                not any(k[0] == job for k in material_routes.ACTIVE), "busy")
+        require(not (self.cold/(job+".json")).exists(), "already_cold")
+        hand = validate_tree(d, doc)
+        require(matches(hand, proof) and hand["ready_for_editing"] and not hand["missing"]
+                and hand["review_comments"]["open"] == 0
+                and all(x["status"] in ("completed", "failed") for x in hand["operations"]), "in_use")
+        live = {}
+        for name, path in files(d):
+            s = stamp(path)
+            require(s[3] <= proof["published"] * 1_000_000_000, "later_edit")
+            live[name] = [store.digest(path), s[2], s[3]]
+            require(stamp(path) == s)
+        require(live == doc["files"], "changed")
+        return hand
+
+    def retire(self, gate, packet, ref):
+        import studio_operations as ops
+        job = ref.parent.name
+        proof = publication(packet, time.time())
+        require(JOB.fullmatch(job) and (not proof["job"] or proof["job"] == job))
+        receipt = read(ref)
+        doc = fetch(gate, receipt["oid"])
+        require(doc["job"] == job and receipt["zip_sha"] == doc["zip_sha"])
+        self.eligible(job, doc, proof)
+        # Re-read every encrypted object AFTER the full public interval.
+        checked, hand = check_restore(gate, receipt["oid"], job)
+        require(doc == checked and matches(hand, proof))
+        selected = {v["asset"]["filename"] for row in hand["rows"]
+                    for v in store.row_images(row) if v.get("asset")}
+        # Retain originals, selected assets, notes, history and all project metadata.
+        d = self.root/"output"/job
+        targets = sorted(set(blob_table(d)) - selected)
+        if not targets:
+            return 0
+        guard = self.module._deploy_guard
+        with guard.lock, LOCK:
+            require(guard.intake_open() and not guard._busy() and
+                    not (self.state/"stop").exists(), "busy")
+            with ops._LOCK:
+                require(not ops._RUNNING and not ops._UNSAVED and
+                        store.LOCK.acquire(blocking=False), "busy")
+                try:
+                    self.eligible(job, doc, publication(packet, time.time()))
+                    require(shutil.disk_usage(self.state).free > 8_000_000, "journal")
+                    for name in targets:
+                        require(re.fullmatch(r"material_assets/[a-f0-9]{64}\.(?:png|jpg|jpeg|webp)", name)
+                                and doc["files"]["job/"+name][0] == Path(name).stem
+                                and doc["files"]["job/"+name][1] <= 50_000_000)
+                    marker = self.cold/(job+".json")
+                    save(marker, encode(dict(job=job, oid=receipt["oid"], names=targets)))
+                    for name in targets:
+                        path = d / name
+                        require(not self.read_only() and not path.parent.is_symlink() and
+                                regular(path).st_mtime_ns == doc["files"]["job/"+name][2]
+                                and store.digest(path) == Path(name).stem)
+                        path.unlink()
+                    print(f"[material-vault] retired={tag(job)} files={len(targets)} "
+                          f"free={shutil.disk_usage(self.state).free}", flush=True)
+                    return len(targets)
+                finally:
+                    store.LOCK.release()
+
+    def restore(self, job, gate=None):
+        if not JOB.fullmatch(job):
+            return
+        marker = self.cold/(job+".json")
+        if not marker.exists():
+            return
+        with LOCK:
+            if not marker.exists():
+                return
+            require(not self.read_only())
+            record = read(marker)
+            gate = gate or Client(self.root)
+            doc = fetch(gate, record["oid"])
+            require(job == record["job"] == doc["job"])
+            d = self.root/"output"/job
+            require(not d.is_symlink() and not (d/"material_assets").is_symlink())
+            files_to_load = {}
+            allowed = blob_table(d)
+            for name in record["names"]:
+                sha, size, ns = doc["files"]["job/"+relative(name)]
+                require(allowed[name] == sha and size <= 50_000_000 and not (d/name).is_symlink())
+                if (d/name).exists():
+                    require(store.digest(d/name) == sha, "conflict")
+                else:
+                    files_to_load[name] = (sha, size, ns)
+            require(shutil.disk_usage(d).free > sum(s for _, s, _ in files_to_load.values())
+                    + 67_108_864, "restore_space")
+            # Never overwrite a concurrently restored or edited file. The journal
+            # remains until the whole job is available, even on interruption.
+            for name, (sha, size, ns) in files_to_load.items():
+                raw = b"".join(gate.get(x) for x in doc["objects"][sha])
+                require(len(raw) == size and digest(raw) == sha)
+                with tempfile.TemporaryDirectory(dir=self.state) as temp:
+                    path = Path(temp)/sha
+                    save(path, raw)
+                    os.utime(path, ns=(ns, ns))
+                    with store.LOCK:
+                        require(not self.read_only() and store.digest(path) == sha)
+                        os.link(path, d/name)
+            validate_tree(d, doc)
+            save(self.state/"reopened"/(job+".json"), encode(record["oid"]))
+            marker.unlink()
+            print(f"[material-vault] reopened={tag(job)}", flush=True)
+
+    def process(self, gate, packet):
+        p = publication(packet, time.time())
+        # Require one unambiguous job across the live studio, even for exact text.
+        matched = []
+        for ctx_path in (self.root/"output").glob("*/material_context.json"):
+            job = ctx_path.parent.name
+            if not JOB.fullmatch(job) or (p["job"] and job != p["job"]):
+                continue
+            ctx = read(ctx_path)
+            if ctx["channel_id"] != p["channel"] or ctx["job_id"] != job:
+                continue
+            if archive.same_project({"context": ctx, "rows": store.source_rows(ctx_path.parent)}, p):
+                matched.append(job)
+        if len(matched) != 1:
+            return
+        job = matched[0]
+        if (self.cold/(job+".json")).exists():
+            return
+        refs = list((self.ready/job).glob("*.json"))
+        require(refs, "no_backup")
+        ref = max(refs, key=lambda x: read(x)["when"])
+        recent = self.state/"reopened"/(job+".json")
+        if recent.exists() and read(recent) == read(ref)["oid"]:
+            return
+        self.retire(gate, packet, ref)
+
+    def run(self):
+        last_check = 0
+        while True:
+            WAKE.clear()
+            try:
+                if not self.read_only() and not (self.state/"stop").exists():
+                    gate = None
+                    try:
+                        gate, space = self.connect()
+                    except Exception as exc:
+                        log_error("peer", exc)
+                    if gate and time.time() - last_check > 3600:
+                        print("[material-vault] readback=ok " + " ".join(
+                            f"{k}={space[k]}" for k in ("free", "reserve", "used", "available")), flush=True)
+                        last_check = time.time()
+                    for folder in sorted(self.pending.iterdir()):
+                        if not (folder/"receipt.gz").is_file():
+                            continue
+                        try:
+                            self.transfer(gate, folder)
+                        except Exception as exc:
+                            log_error("send", exc, folder.name[:22])
+                    if (not self.backfilled and getattr(self.module, "_space_checked", True)
+                            and not self.module._deploy_guard._busy()):
+                        print("[material-vault] prior_exports=checking", flush=True)
+                        self.backfill(gate)
+                        self.backfilled = True
+                        print(f"[material-vault] prior_exports=done free={shutil.disk_usage(self.state).free} "
+                              f"pending={len(list(self.pending.glob('*/receipt.gz')))} "
+                              f"verified={len(list(self.ready.glob('*/*.json')))}", flush=True)
+                    if gate is None:
+                        WAKE.wait(900)
+                        continue
+                    with LOCK:
+                        requests = self.requests.copy()
+                    for packet in requests:
+                        try:
+                            self.process(gate, packet)
+                        except Exception as exc:
+                            log_error("publication", exc)
+                            if time.time() - publication_time(packet) < archive.MAX_AGE:
+                                continue
+                        with LOCK:
+                            self.requests.discard(packet)
+            except Exception as exc:
+                log_error("worker", exc)
+            WAKE.wait(900)
+
+
+def publication_time(packet):
+    return json.loads(base64.b64decode(packet)[64:])["checked"]
+
+
+def start(module, read_only):
+    global current
+    if os.environ.get("RENDER_SERVICE_ID") and not read_only() and current is None:
+        import material_identity
+        try:
+            material_identity.load(module.OUTPUT_ROOT, create=True)
+            current = Vault(module, read_only)
+            threading.Thread(target=current.run, name="material-vault", daemon=True).start()
+        except Exception as exc:
+            log_error("startup", exc)
+            if (Path(module.OUTPUT_ROOT)/"material_vault"/"cold").exists():
+                raise
+
+
+def capture_export(d, data, path, record):
+    if current is not None:
+        try:
+            current.enqueue(d, data, path, "staff" if record else "legacy")
+        except Exception as exc:
+            log_error("snapshot", exc, d.name)
+
+
+def before_job(job):
+    if current is not None and isinstance(job, str):
+        try:
+            current.restore(job)
+        except Exception as exc:
+            log_error("restore", exc, job)
+            return False
+    return True

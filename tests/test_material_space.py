@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 import hashlib
 import os
+import threading
 import time
 
 import pytest
@@ -64,3 +65,28 @@ def test_identity_is_stable_and_does_not_rotate_on_error(tmp_path):
     (tmp_path/"material_vault").mkdir()
     with pytest.raises(FileNotFoundError):
         material_identity.public(tmp_path)
+
+
+def test_write_protection_required_and_replacement_never_changes_frozen_image(tmp_path, monkeypatch):
+    from image_files import new_version
+    blob = directory(tmp_path, "local")
+    original = blob.parents[1]/"images"/"one.png"
+    m = SimpleNamespace(_deploy_guard=SimpleNamespace(lock=threading.RLock()))
+    monkeypatch.setattr(os, "geteuid", lambda: original.stat().st_uid, raising=False)
+    if os.name == "nt":
+        monkeypatch.setattr(os, "fchmod", lambda *args: None, raising=False)
+    monkeypatch.setattr(space, "write_protected", lambda p: False)
+    assert not space.seal_pair(m, original, blob, blob.stem, time.time(), lambda: True)
+    assert not original.samefile(blob)
+    monkeypatch.setattr(space, "write_protected", lambda p: True)
+    assert space.seal_pair(m, original, blob, blob.stem, time.time(), lambda: True)
+    assert original.samefile(blob)
+    with pytest.raises(OSError):
+        with new_version(original) as f:
+            f.write_bytes(b"partial")
+            raise OSError("interruption")
+    assert original.read_bytes() == blob.read_bytes() == b"source"
+    with new_version(original) as f:
+        f.write_bytes(b"edited")
+    assert original.read_bytes() == b"edited" and blob.read_bytes() == b"source"
+    assert not original.samefile(blob)

@@ -28,6 +28,7 @@
 import io
 import re
 import shutil
+from image_files import new_version
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -259,7 +260,8 @@ def use_chart_variant(job_dir, no: int, variant: str) -> bool:
     src = variant_path(job_dir, no, variant)
     if variant not in VARIANT_LABELS or not src.exists():
         return False
-    shutil.copyfile(src, Path(job_dir) / "images" / f"{no}.png")
+    with new_version(Path(job_dir) / "images" / f"{no}.png") as tmp:
+        shutil.copyfile(src, tmp)
     return True
 
 
@@ -301,7 +303,8 @@ def restyle_chart_file(images_dir: Path, no: int, *, openai_client, verify_clien
         log("chart_restyle", f"№{no} 実データのグラフは「データのみ」を使用（「先生が紹介」の版も作成・数字と文字の一致を確認）")
         return {"restyled": True, "reason": "", "variants": [VARIANT_PLAIN, VARIANT_SCREEN],
                 "variant": VARIANT_PLAIN}
-    shutil.copyfile(screen, final)
+    with new_version(final) as tmp:
+        shutil.copyfile(screen, tmp)
     shown = ("スクリーン", "黒板", "手に持つカード", "看板")[int(no) % len(CHART_LAYOUTS)]
     log("chart_restyle", f"№{no} 先生が紹介する絵（{shown}）に描き直し（数字と文字の一致を確認）")
     return {"restyled": True, "reason": "", "variants": [VARIANT_PLAIN, VARIANT_SCREEN],

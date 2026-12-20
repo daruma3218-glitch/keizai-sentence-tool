@@ -394,8 +394,13 @@ def compact_on_start(module, read_only):
             material_space.scan(module, read_only)
         except Exception as exc:
             logging.warning("Material storage check stopped: %s", type(exc).__name__)
+        finally:
+            import material_vault
+            module._space_checked = True
+            material_vault.WAKE.set()
 
     if not read_only():
+        module._space_checked = False
         threading.Thread(target=compact, daemon=True, name="operation-storage").start()
 
 

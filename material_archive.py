@@ -195,6 +195,13 @@ def _run(packet):
     try:
         import app
         import studio_operations
+        import material_vault
+        if material_vault.current is not None:
+            material_vault.current.accept(packet)
+            _seen[packet] = time.time()
+            return
+        if os.environ.get("RENDER_SERVICE_ID"):
+            return
         proof = verify(packet, time.time())
         # One worker owns the existing write locks. Never wait for an editing operation.
         with studio_operations._LOCK:

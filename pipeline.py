@@ -2517,7 +2517,9 @@ class SentencePipeline:
             backup = backup_dir / f"{no}.png"
             # 点数が読めない時は作り直した方を残す（元は外れと分かっている）。未確認として⚠に回す
             if new_score is not None and new_score <= old_score and backup.exists():
-                shutil.copy2(backup, self.images_dir / f"{no}.png")
+                from image_files import new_version
+                with new_version(self.images_dir / f"{no}.png") as tmp:
+                    shutil.copyfile(backup, tmp)
                 restored += 1
                 self._update_row(no, style_fixed=False, verify_issue=True, verify_status="needs_fix",
                                  verify_reason=("作り直しても画風が良くならず元の画像のまま: "

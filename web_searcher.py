@@ -438,7 +438,9 @@ def download_thumbnail(thumb_url: str, output_path) -> bool:
         except Exception:
             return False  # 画像として開けない＝壊れURL
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(data)
+        from image_files import new_version
+        with new_version(output_path) as tmp:
+            tmp.write_bytes(data)
         return True
     except Exception as e:
         print(f"  [thumb download ERROR] {str(e)[:100]}", flush=True)

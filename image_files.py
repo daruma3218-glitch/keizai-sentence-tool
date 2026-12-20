@@ -1,5 +1,6 @@
 """Keep interrupted image writes away from completed/reusable image paths."""
 from contextlib import closing
+from contextlib import contextmanager
 import errno
 import hashlib
 from pathlib import Path
@@ -52,11 +53,18 @@ def archive_incomplete_image(path, job_dir):
     return saved
 
 
-def save_png_atomic(image, output_path):
+@contextmanager
+def new_version(output_path):
+    """All original-image edits replace a directory entry, never shared pixels."""
     output_path = Path(output_path)
     temporary = output_path.with_name(f".{output_path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        image.save(temporary, format="PNG")
+        yield temporary
         temporary.replace(output_path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def save_png_atomic(image, output_path):
+    with new_version(output_path) as temporary:
+        image.save(temporary, format="PNG")

@@ -1,5 +1,5 @@
 """Measure allocated bytes, not filenames. Only identical, immutable blobs can be linked.
-Originals use the kernel's independent-file deduplication or stay independent.
+Editable versions are always replaced atomically. Never link a writable inode.
 """
 from collections import Counter
 import hashlib
@@ -8,7 +8,10 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
+import tempfile
 import time
+import uuid
 
 import material_archive as archive
 import material_store as store
@@ -39,7 +42,83 @@ def _stats(folder, seen, groups):
     return size
 
 
-def _inspect(d, stats, known, cutoff, writable):
+def write_protected(path):
+    # Never test by truncating. Root or a storage layer ignoring permissions
+    # can still open a 0444 inode for writing, in which case sharing is disabled.
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    except PermissionError:
+        return True
+    os.close(fd)
+    return False
+
+
+def sealing_available(root):
+    if not sys.platform.startswith("linux") or not os.environ.get("RENDER_SERVICE_ID"):
+        return False
+    try:
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            a, b = Path(tmp)/"a", Path(tmp)/"b"
+            a.write_bytes(b"old")
+            a.chmod(0o400)
+            os.link(a, b)
+            if not write_protected(a) or not write_protected(b):
+                return False
+            from image_files import new_version
+            with new_version(a) as f:
+                f.write_bytes(b"new")
+            return a.read_bytes() == b"new" and b.read_bytes() == b"old" and not a.samefile(b)
+    except OSError:
+        return False
+
+
+def seal_pair(module, source, blob, sha, cutoff, writable):
+    """Share only sealed versions. Writers use new_version, including rollback.
+    Neither path can be written in-place, even if another writer is introduced.
+    """
+    guard = module._deploy_guard
+    with guard.lock:
+        if not writable() or not store.LOCK.acquire(blocking=False):
+            return False
+        try:
+            a, b = archive.regular(source), archive.regular(blob)
+            if (source.parent.is_symlink() or blob.parent.is_symlink() or
+                    a.st_nlink != 1 or b.st_nlink != 1 or a.st_size != b.st_size or
+                    a.st_uid != b.st_uid or a.st_uid != os.geteuid() or a.st_gid != b.st_gid or
+                    a.st_dev != b.st_dev or a.st_mode != b.st_mode or max(a.st_mtime,b.st_mtime) > cutoff or
+                    store.digest(source) != sha or store.digest(blob) != sha):
+                return False
+            # Keep the original timestamp. The candidate is already immutable by
+            # contract and is replaced only with the same verified bytes.
+            mode = stat.S_IMODE(a.st_mode) & 0o444
+            with source.open("rb") as src:
+                if not os.path.samestat(os.fstat(src.fileno()), a):
+                    return False
+                os.fchmod(src.fileno(), mode)
+            try:
+                if not write_protected(source) or not archive.unchanged(source, a):
+                    return False
+                tmp = blob.with_name(".sealed-" + uuid.uuid4().hex)
+                try:
+                    os.link(source, tmp)
+                    if (not tmp.samefile(source) or not write_protected(tmp)
+                            or not archive.unchanged(blob, b) or store.digest(tmp) != sha
+                            or store.digest(blob) != sha or not writable()):
+                        return False
+                    os.replace(tmp, blob)
+                    return blob.samefile(source) and store.digest(blob) == sha
+                finally:
+                    tmp.unlink(missing_ok=True)
+            finally:
+                with source.open("rb") as src:
+                    cur = os.fstat(src.fileno())
+                    if os.path.samestat(cur, a) and cur.st_nlink == 1:
+                        os.fchmod(src.fileno(), stat.S_IMODE(a.st_mode))
+        finally:
+            store.LOCK.release()
+
+
+def _inspect(d, stats, known, cutoff, writable, seal=None):
     assets = d / "material_assets"
     if not assets.exists():
         return
@@ -86,6 +165,9 @@ def _inspect(d, stats, known, cutoff, writable):
         stats["original_bytes"] += allocated(info)
         if writable() and archive.share_blocks(f, blob, digest, cutoff):
             stats["independent_shares"] += 1
+        elif seal and seal(f, blob, digest):
+            stats["sealed"] += 1
+            stats["sealed_bytes"] += allocated(info)
 
 
 def scan(module, read_only):
@@ -98,6 +180,8 @@ def scan(module, read_only):
     before = shutil.disk_usage(root).free
     groups, stats, known, seen, jobs = Counter(), Counter(), {}, set(), []
     cutoff = time.time() - 3600
+    safe_replace = sealing_available(root.parent)
+    stats["sealed_supported"] = int(safe_replace)
 
     def writable():
         guard = getattr(module, "_deploy_guard", None)
@@ -114,7 +198,13 @@ def scan(module, read_only):
             tag = hashlib.sha256(d.name.encode()).hexdigest()[:12]
             jobs.append((amount, tag, int((d / "material_last_export.json").is_file())))
             if (d / "material_library.json").is_file() and not (d / "material_library.json").is_symlink():
-                _inspect(d, stats, known, cutoff, writable)
+                seal = None
+                if (safe_replace and writable() and not module._deploy_guard._busy()
+                        and (store.read(d/"job.json", {}) or {}).get("status") == "completed"
+                        and not (root.parent/"material_vault"/"ready"/d.name).exists()):
+                    def seal(src, blob, sha):
+                        return seal_pair(module, src, blob, sha, cutoff, writable)
+                _inspect(d, stats, known, cutoff, writable, seal)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             stats["skipped"] += 1
     for start in range(0, len(jobs), 20):

@@ -212,6 +212,10 @@ def login_required(f):
                 return jsonify({"error": "ログインセッションが切れました。ページを再読み込みしてログインし直してください。"}), 401
             session["login_next"] = request.full_path.rstrip("?") if request.path.startswith(("/materials", "/progress/")) else "/"
             return redirect(url_for("login"))
+        if "job_id" in kwargs:
+            from material_vault import before_job
+            if not before_job(kwargs["job_id"]):
+                return jsonify({"error": "保管済みの候補を復元できません。空き容量と保管先を確認してから、もう一度開いてください。"}), 503
         return f(*args, **kwargs)
     return decorated
 
@@ -1515,7 +1519,9 @@ def start_job():
         if f and f.filename:
             ext = os.path.splitext(f.filename)[1].lower()
             if ext in (".png", ".jpg", ".jpeg", ".webp"):
-                f.save(str(job_dir / "images" / f"{slot}{ext}"))
+                from image_files import new_version
+                with new_version(job_dir / "images" / f"{slot}{ext}") as tmp:
+                    f.save(str(tmp))
 
     _set_job_state(
         job_id,
