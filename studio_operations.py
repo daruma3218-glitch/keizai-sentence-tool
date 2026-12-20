@@ -389,6 +389,11 @@ def compact_on_start(module, read_only):
                 lambda op_id: op_id in _RUNNING or op_id in _UNSAVED)
         except Exception as exc:
             logging.warning("Operation storage check stopped: %s", type(exc).__name__)
+        try:
+            import material_space
+            material_space.scan(module, read_only)
+        except Exception as exc:
+            logging.warning("Material storage check stopped: %s", type(exc).__name__)
 
     if not read_only():
         threading.Thread(target=compact, daemon=True, name="operation-storage").start()
