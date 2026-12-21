@@ -841,7 +841,12 @@ class Vault:
                             log_error("publication", exc)
                             self.audit(key=key, policy=policy, review=proof["checked"],
                                        result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
-                            if time.time() - publication_time(packet) < archive.MAX_AGE:
+                            # A permanent mismatch must wait for a fresh daily
+                            # check. Don't re-scan the same folders on each heartbeat.
+                            permanent = isinstance(exc, Hold) and str(exc) in {
+                                "later_edit", "protected", "ambiguous", "publication_conflict",
+                                "settings", "incomplete", "revision", "editing", "in_use"}
+                            if not permanent and time.time() - publication_time(packet) < archive.MAX_AGE:
                                 continue
                         with LOCK:
                             self.requests.discard(packet)
