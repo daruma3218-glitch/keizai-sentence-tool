@@ -6,6 +6,7 @@ checkout on PYTHONPATH. Existing source files and stored jobs are unchanged.
 import importlib
 import json
 import os
+import threading
 from pathlib import Path
 
 
@@ -47,6 +48,35 @@ class MigrationGate:
         return self.application(environ, start_response)
 
 
+class WorkerRuntime:
+    """Gunicorn can load the factory in its parent before forking.
+
+    A thread started in the parent never sees a worker's in-memory requests,
+    export events or write locks. Start all of them once, at the first WSGI
+    request in the serving process.
+    """
+    def __init__(self, module, root, mode):
+        self.module, self.root, self.mode = module, root, mode
+        self.lock = threading.Lock()
+        self.application = self.pid = None
+
+    def __call__(self, environ, start_response):
+        with self.lock:
+            if self.pid != os.getpid():
+                from deploy_guard import install
+                from job_recovery import WorkerRecovery
+                import material_vault
+                module = self.module
+                gate = MigrationGate(install(module, self.root), self.root, self.mode,
+                                     prepare=WorkerRecovery(module))
+                module.studio_operations.compact_on_start(module, gate.read_only)
+                material_vault.start(module, gate.read_only)
+                self.application, self.pid = gate, os.getpid()
+                print(f"[production-history] worker={self.pid} initialized", flush=True)
+            app = self.application
+        return app(environ, start_response)
+
+
 def create_app():
     for key in ("APP_PASSWORD", "SECRET_KEY", "DATA_DIR"):
         if not os.environ.get(key, "").strip():
@@ -57,14 +87,7 @@ def create_app():
     mode = os.environ.get("MIGRATION_ACCESS", "readonly")
     if mode not in {"readonly", "active"}:
         raise RuntimeError("Invalid MIGRATION_ACCESS")
-    module = importlib.import_module("app")
-    from deploy_guard import install
-    from job_recovery import WorkerRecovery
-    gate = MigrationGate(install(module, root), root, mode, prepare=WorkerRecovery(module))
-    module.studio_operations.compact_on_start(module, gate.read_only)
-    import material_vault
-    material_vault.start(module, gate.read_only)
-    return gate
+    return WorkerRuntime(importlib.import_module("app"), root, mode)
 
 
 # Gunicorn's factory syntax migration_entry:create_app() avoids import-time

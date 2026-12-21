@@ -584,15 +584,19 @@ def test_active_factory_compacts_only_operations_and_skips_readonly(studio, monk
         workers.append(kwargs["name"])
         return SimpleNamespace(start=kwargs["target"])
     monkeypatch.setattr(ops.threading, "Thread", run_now)
+    from werkzeug.test import Client
     monkeypatch.setenv("MIGRATION_ACCESS", "readonly")
-    create_app()
+    Client(create_app()).get("/test-worker")
     monkeypatch.setenv("MIGRATION_ACCESS", "active")
     marker = root / ".migration-readonly"
     marker.touch()
-    create_app()
+    Client(create_app()).get("/test-worker")
     assert not workers and path.read_bytes() == original
     marker.unlink()
-    create_app()
+    serving = Client(create_app())
+    assert not workers  # Gunicorn parent has only constructed the WSGI application.
+    serving.get("/test-worker")
+    serving.get("/test-worker")
     assert workers == ["operation-storage"]
     assert path.stat().st_size < len(original) and other.read_bytes() == original
     assert client.get("/api/operations/" + record["id"]).get_json()["result"] == record["result"]

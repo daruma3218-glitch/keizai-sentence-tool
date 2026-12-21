@@ -56,6 +56,31 @@ class GateTests(unittest.TestCase):
         with patch.object(Path, "stat", side_effect=PermissionError):
             self.assertTrue(MigrationGate(self.app, self.root, "active").read_only())
 
+    def test_preloaded_parent_starts_no_watchers_and_worker_shares_them(self):
+        import os
+        from types import SimpleNamespace
+        from migration_entry import WorkerRuntime
+        starts = []
+        fake = SimpleNamespace(studio_operations=SimpleNamespace(
+            compact_on_start=lambda module, readonly: starts.append(("compaction", os.getpid()))))
+        def install(module, root):
+            starts.append(("guard", os.getpid()))
+            return self.app
+        def start(module, readonly):
+            self.assertFalse(readonly())
+            starts.append(("vault", os.getpid()))
+        with patch("deploy_guard.install", install), patch("material_vault.start", start), \
+                patch("job_recovery.WorkerRecovery", lambda module: lambda: None):
+            serving = WorkerRuntime(fake, self.root, "active")
+            self.assertEqual(starts, [])
+            with patch("os.getpid", return_value=1234):
+                self.request(serving, "GET", "/version")
+                self.request(serving, "POST", "/api/material-jobs/one/export")
+                self.assertEqual(starts, [("guard", 1234), ("compaction", 1234), ("vault", 1234)])
+            with patch("os.getpid", return_value=4321):
+                self.request(serving, "GET", "/version")
+                self.assertEqual(starts[-3:], [("guard", 4321), ("compaction", 4321), ("vault", 4321)])
+
     def test_empty_credentials_cannot_turn_off_auth(self):
         with patch.dict("os.environ", {"APP_PASSWORD": "", "SECRET_KEY": "", "DATA_DIR": str(self.root)}, clear=True):
             with self.assertRaises(RuntimeError):
