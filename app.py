@@ -575,6 +575,7 @@ def _set_job_card(job_id: str) -> None:
     try:
         import subscription_runtime
         context = material_store.read(OUTPUT_DIR / job_id / "material_context.json") or {}
+        subscription_runtime.JOB_ID.set(job_id)
         subscription_runtime.set_card(context.get("trello_url") if isinstance(context, dict) else "")
     except Exception as exc:
         print(f"[card] 案件のカードを付けられませんでした（処理は続けます）: {type(exc).__name__}", flush=True)

@@ -180,6 +180,7 @@ def scan(module, read_only):
         print("[space-identity] public=" + material_identity.public(module.OUTPUT_ROOT), flush=True)
     before = shutil.disk_usage(root).free
     groups, stats, known, seen, jobs = Counter(), Counter(), {}, set(), []
+    coverage = {}
     cutoff = time.time() - 3600
     safe_replace = sealing_available(root.parent)
     stats["sealed_supported"] = int(safe_replace)
@@ -198,6 +199,18 @@ def scan(module, read_only):
             amount = _stats(d, seen, groups)
             tag = hashlib.sha256(d.name.encode()).hexdigest()[:12]
             jobs.append((amount, tag, int((d / "material_last_export.json").is_file())))
+            if production_history.JOB.fullmatch(d.name):
+                ctx = production_history.read(d / "material_context.json", {})
+                channel = ctx.get("channel_id", "legacy")
+                if channel not in ("russia", "otona", "economy", "success", "china"):
+                    channel = "legacy"
+                group = coverage.setdefault(channel, Counter())
+                group["jobs"] += 1
+                group["bytes"] += amount
+                group["card"] += int(bool(ctx.get("trello_url")))
+                group["linked"] += int(production_history.link_file(d).is_file())
+                group["first"] = min(group.get("first", 99999999), int(d.name[:8]))
+                group["largest"] = max(group["largest"], amount)
             if (d / "material_library.json").is_file() and not (d / "material_library.json").is_symlink():
                 state = root.parent/"material_vault"
                 if (production_history.retired(d) or (state/"ready"/d.name).exists() or (state/"cold"/(d.name+".json")).exists()
@@ -212,6 +225,8 @@ def scan(module, read_only):
                 _inspect(d, stats, known, cutoff, writable, seal)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             stats["skipped"] += 1
+    for channel, group in sorted(coverage.items()):
+        print(f"[release-coverage] channel={channel} " + " ".join(f"{k}={v}" for k, v in group.items()), flush=True)
     for start in range(0, len(jobs), 20):
         rows = sorted(jobs, reverse=True)[start:start+20]
         print("[space-jobs] " + " ".join(f"{tag}={n}/{flag}" for n, tag, flag in rows), flush=True)

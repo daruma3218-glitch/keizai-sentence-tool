@@ -286,8 +286,8 @@ def publication(packet, now):
     raw = base64.b64decode(packet, validate=True)
     archive.PUBLIC.verify(raw[:64], raw[64:])
     p = json.loads(raw[64:])
-    if p["purpose"] == history.PURPOSE:
-        return history.verify(packet, now)
+    if p["purpose"] in (history.PURPOSE, history.LINK_ONLY):
+        return history.verify(packet, now, allow_links=True)
     if p["purpose"] == "material-dedup-v1":
         return archive.verify(packet, now)
     require(p["purpose"] == "material-public-v2" and
@@ -391,6 +391,14 @@ class Vault:
         # checker used "unmatched"; only the new policy can return "no_match".
         decisions = [r for k, r in previous.get("decisions", {}).items() if k.startswith("public-")
                      and (r.get("policy") == history.PURPOSE or r.get("result") == "no_match")]
+        if event.get("policy") in (history.PURPOSE, history.LINK_ONLY):
+            batch = [r for r in previous["decisions"].values()
+                     if r.get("policy") in (history.PURPOSE, history.LINK_ONLY) and
+                     r.get("review") == event.get("review")]
+            outcomes = [r["result"] for r in batch]
+            print(f"[release-batch] checked={len(batch)} no_match={outcomes.count('no_match')} "
+                  f"linked_only={outcomes.count('linked_only')} retired={outcomes.count('retired')} "
+                  f"already={outcomes.count('already_done')} free={shutil.disk_usage(self.state).free}", flush=True)
         results = [r["result"] for r in decisions]
         summary = (now.date(), len(results), results.count("no_match"), results.count("retired"),
                    results.count("already_done"), results.count("no_media"))
@@ -749,7 +757,7 @@ class Vault:
 
     def process(self, gate, packet):
         p = publication(packet, time.time())
-        if p["purpose"] == history.PURPOSE:
+        if p["purpose"] in (history.PURPOSE, history.LINK_ONLY):
             return self.process_history(gate, packet, p)
         # Older proofs never authorize the publication-based image policy.
         if os.environ.get("RENDER_SERVICE_ID"):
@@ -821,14 +829,17 @@ class Vault:
                     with LOCK:
                         requests = self.requests.copy()
                     for packet in requests:
+                        proof = json.loads(base64.b64decode(packet)[64:])  # verified on accept
+                        policy = proof["purpose"]
                         key = "public-" + tag(packet)
-                        policy = json.loads(base64.b64decode(packet)[64:])["purpose"]  # verified on accept
+                        if policy in (history.PURPOSE, history.LINK_ONLY):
+                            key = ("link-" if policy == history.LINK_ONLY else "public-") + tag(proof["video"])
                         try:
                             result = self.process(gate, packet)
-                            self.audit(key=key, result=result, policy=policy)
+                            self.audit(key=key, result=result, policy=policy, review=proof["checked"])
                         except Exception as exc:
                             log_error("publication", exc)
-                            self.audit(key=key, policy=policy,
+                            self.audit(key=key, policy=policy, review=proof["checked"],
                                        result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
                             if time.time() - publication_time(packet) < archive.MAX_AGE:
                                 continue
