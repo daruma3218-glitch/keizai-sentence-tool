@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 import material_store as store
+import production_history
 
 JST = timezone(timedelta(hours=9))
 STATUS = {
@@ -79,6 +80,8 @@ def index(module, channel_id):
     folders = module.OUTPUT_DIR.iterdir() if module.OUTPUT_DIR.exists() else []
     for folder in folders:
         if not folder.is_dir() or not store.ID.fullmatch(folder.name) or folder.is_symlink():
+            continue
+        if production_history.retired(folder):
             continue
         paths = [folder / name for name in ("job.json", "manifest.json", "material_context.json")]
         state, manifest, context = [_read(path, issues) for path in paths]

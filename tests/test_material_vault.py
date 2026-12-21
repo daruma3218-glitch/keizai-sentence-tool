@@ -207,3 +207,30 @@ def test_daily_scan_once_when_idle_and_preserve_previous_measurements(setup, mon
     day = vault.read(next((v.state/"daily").glob("*.json")))
     assert day["decisions"]["test"]["result"] == "later_edit"
     assert day["peer"] == gate.space() and len(day["scans"]) == 2
+
+
+def test_history_after_publish_with_pending_staff_export(setup, monkeypatch):
+    import production_history as history
+    client, headers, v, gate, d, old, objects, sign = setup
+    monkeypatch.setattr(history, "PUBLIC", material_archive.PUBLIC)
+    (d/"manuscript.txt").write_text("台本原稿", encoding="utf-8")
+    folder, exported = submit(setup, False)
+    old_copy = folder/old.stem
+    assert old_copy.exists()
+    for path in d.rglob("*"):
+        if path.is_file():
+            os.utime(path, (1_650_000_000, 1_650_000_000))
+    receipt = (folder/"receipt.gz").read_bytes()
+    packet = sign(purpose=history.PURPOSE, diagram="")
+    saved = gate.space
+    gate.space = lambda: {"available": 0}
+    with pytest.raises(peer.Hold, match="history_reserve"):
+        v.process(gate, packet)
+    assert old_copy.exists() and old.exists() and not history.retired(d)
+    gate.space = saved
+    assert v.process(gate, packet) == "retired"
+    assert not old.exists() and not old_copy.exists() and not list((d/"material_assets").glob("*.png"))
+    assert exported.startswith(b"PK") and receipt == (folder/"receipt.gz").read_bytes()
+    record = history.read(history.marker(d))
+    history.verify_snapshot(gate.get(record["mirror"]), record["text"])
+    assert "保存した編集メモ" in client.get("/production-history/" + d.name).text

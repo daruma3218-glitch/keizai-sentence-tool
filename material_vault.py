@@ -21,6 +21,7 @@ import uuid
 import zipfile
 
 import material_comments
+import production_history as history
 import material_store as store
 import material_archive as archive
 from material_peer import CHUNK, HEX, Client, Hold, digest, require
@@ -285,6 +286,8 @@ def publication(packet, now):
     raw = base64.b64decode(packet, validate=True)
     archive.PUBLIC.verify(raw[:64], raw[64:])
     p = json.loads(raw[64:])
+    if p["purpose"] == history.PURPOSE:
+        return history.verify(packet, now)
     if p["purpose"] == "material-dedup-v1":
         return archive.verify(packet, now)
     require(p["purpose"] == "material-public-v2" and
@@ -451,7 +454,8 @@ class Vault:
         sizes = {sha: size for sha, size, _ in doc["files"].values()}
         needed = sum(n + 9000 * (1 + n // CHUNK) for h, n in sizes.items() if h not in objects)
         if not (folder/"oid").exists():
-            require(gate.space()["available"] >= needed + receipt.stat().st_size + 2_000_000, "reserve")
+            # Leave room for compressed text histories when full image sets no longer fit.
+            require(gate.space()["available"] >= needed + receipt.stat().st_size + 24_000_000, "reserve")
             sources = doc.pop("sources", {})
             for sha, size in sizes.items():
                 require(HEX.fullmatch(sha))
@@ -500,7 +504,7 @@ class Vault:
         records = []
         for path in (self.root/"output").glob("*/material_last_export.json"):
             d = path.parent
-            if (not JOB.fullmatch(d.name) or d.is_symlink() or (self.ready/d.name).exists()
+            if (not JOB.fullmatch(d.name) or d.is_symlink() or history.retired(d) or (self.ready/d.name).exists()
                     or any(self.pending.glob(d.name+"-*")) or (self.cold/(d.name+".json")).exists()):
                 continue
             try:
@@ -665,8 +669,77 @@ class Vault:
             marker.unlink()
             print(f"[material-vault] reopened={tag(job)}", flush=True)
 
+    def pending_media(self, d, targets, plan=None):
+        """Release only duplicate temporary images of a verified project.
+
+        Keep the export receipt, previous settings and any unmatched files.
+        A pending directory is never trusted as a source of relative paths.
+        """
+        found = {}
+        for folder in self.pending.glob(d.name + "-*"):
+            require(not folder.is_symlink() and re.fullmatch(re.escape(d.name) + "-[a-f0-9]{32}", folder.name))
+            receipt = folder/"receipt.gz"
+            require(regular(receipt).st_size < CHUNK and not (folder/"oid").exists(), "pending")
+            doc = json.loads(gzip.decompress(receipt.read_bytes()))
+            require(doc["job"] == d.name and doc["version"] == 1, "pending")
+            for rel, (sha, size, _) in doc["files"].items():
+                if not rel.startswith("job/") or rel[4:] not in targets:
+                    continue
+                require(HEX.fullmatch(sha))
+                file = folder/sha
+                if not file.exists():
+                    continue
+                attrs = history.stamp(file)
+                key = folder.name + "/" + sha
+                if plan is None:
+                    original = d / relative(rel[4:])
+                    if attrs[2] == size and store.digest(original) == sha and store.digest(file) == sha:
+                        found[key] = attrs
+                elif key in plan:
+                    require(not self.read_only() and not (self.state/"stop").exists() and
+                            not history.pinned(d) and not (history.archive_dir(d)/"stop").exists() and
+                            attrs == plan[key] and store.digest(file) == sha, "pending_changed")
+                    file.unlink()
+        return found
+
+    def process_history(self, gate, packet, proof):
+        import studio_operations as ops
+        import material_routes
+        if proof["channel"] == "russia":
+            raw = packet.encode("ascii")
+            gate.request("POST", digest(raw), raw)
+
+        def mirror(data):
+            require(len(data) <= CHUNK and gate.space()["available"] > len(data) + 65536, "history_reserve")
+            oid = gate.put(data)
+            require(gate.get(oid) == data, "history_readback")
+            return oid
+
+        def safe(d):
+            return (not self.read_only() and not (self.state/"stop").exists()
+                    and not (self.cold/(d.name+".json")).exists()
+                    and not any(k[0] == d.name for k in material_routes.ACTIVE))
+
+        guard = self.module._deploy_guard
+        with guard.lock, LOCK, history.LOCK:
+            require(guard.intake_open() and not guard._busy(), "busy")
+            with ops._LOCK:
+                require(not ops._RUNNING and not ops._UNSAVED and
+                        store.LOCK.acquire(blocking=False), "busy")
+                try:
+                    return history.cleanup(self.root/"output", packet, False, safe, mirror, self.pending_media)
+                except history.Hold as exc:
+                    raise Hold(str(exc)) from exc
+                finally:
+                    store.LOCK.release()
+
     def process(self, gate, packet):
         p = publication(packet, time.time())
+        if p["purpose"] == history.PURPOSE:
+            return self.process_history(gate, packet, p)
+        # Older proofs never authorize the publication-based image policy.
+        if os.environ.get("RENDER_SERVICE_ID"):
+            return "legacy_proof"
         # Require one unambiguous job across the live studio, even for exact text.
         matched = []
         for ctx_path in (self.root/"output").glob("*/material_context.json"):
@@ -711,7 +784,8 @@ class Vault:
                             f"{k}={space[k]}" for k in ("free", "reserve", "used", "available")), flush=True)
                         last_check = time.time()
                     for folder in sorted(self.pending.iterdir()):
-                        if not (folder/"receipt.gz").is_file():
+                        if (not (folder/"receipt.gz").is_file() or
+                                history.retired(self.root/"output"/folder.name.split("-", 1)[0])):
                             continue
                         try:
                             self.transfer(gate, folder)
@@ -760,6 +834,7 @@ def start(module, read_only):
         try:
             material_identity.load(module.OUTPUT_ROOT, create=True)
             current = Vault(module, read_only)
+            print("[production-history] policy=studio-history-v1 ready=materials", flush=True)
             threading.Thread(target=current.run, name="material-vault", daemon=True).start()
         except Exception as exc:
             log_error("startup", exc)

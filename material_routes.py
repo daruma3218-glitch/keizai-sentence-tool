@@ -18,6 +18,7 @@ import material_store as store
 import cloudflare_access
 import material_comments
 import material_history
+import production_history
 import material_diagram
 import channel_diagrams
 import material_photo
@@ -230,7 +231,7 @@ def register(module):
         progress = []
         for job_id in p["jobs"]:
             d = module._safe_job_dir(job_id)
-            if d and d.is_dir():
+            if d and d.is_dir() and not production_history.retired(d):
                 h = store.handoff(d)
                 progress.append({k: h[k] for k in ("context", "status", "ready_for_editing",
                                                   "material_revision", "source_job_status", "missing", "cost")})
@@ -260,6 +261,8 @@ def register(module):
         receipt = store.read(d / "material_last_export.json")
         rows = [dict(scene.row, review_status=scene.status)
                 for scene in material_review.review_scenes(store.source_rows(d), lib)]
+        # Do not duplicate prompts in every response and temporary operation receipt.
+        lib.pop("production_instructions", None)
         return {"library": lib, "rows": rows, "storage": store.storage_status(d),
                 "context": store.read(d / "material_context.json"),
                 "export": {"last": receipt, "changed": bool(receipt and receipt.get("selection_hash") != store.selection_hash(d, lib))},
@@ -390,7 +393,10 @@ def register(module):
         context = store.read(d / "material_context.json")
         if not row or not context:
             raise ValueError("素材を読み込んでから操作してください")
-        extra = body.get("instruction", "").strip()[:2000]
+        entered = body.get("instruction", "").strip()
+        if kind in {"edit", "generate"} and len(entered) > 2000:
+            raise ValueError("指示は2,000文字以内で入力してください。")
+        extra = entered[:2000]
         count = 2 if body.get("count") == "2" else 1
         # 別の場面の画像をこの場面の候補に入れる（2026-12-09 さゆみさん「16で作った画像を35で使いたい」
         # 「26と28の画像を並べたい」）。画像代はかからない。入れた後は採用・2枚目・手直し・編集への指示が使える。
@@ -489,6 +495,13 @@ def register(module):
                 provider = type_providers.get(route) or defaults.get("provider") or "gpt-image"
                 if provider not in {"gpt-image", "nanobanana"} or not keys["openai" if provider == "gpt-image" else "gemini"]:
                     raise ValueError("このチャンネルの画像生成設定が未完了です")
+            if kind in {"edit", "generate"}:
+                # Save before dispatch, including errors and retries, outside the ZIP handoff.
+                lib.setdefault("production_instructions", {})[request_id] = dict(
+                    input=entered, effective=extra, preset=preset, route=route,
+                    source=source["id"] if source else "", person=person, scope=scope, pose=pose_override,
+                    provider=provider if uses_image_ai else "", combine=combine_id,
+                    regions=polygons if polygons else [])
             lib["requests"][request_id] = {"status": "running", "kind": action, "no": no,
                                           "operation_id": request.environ.get("studio.operation", ""),
                                           "requested_images": count if uses_image_ai else 0,
@@ -559,6 +572,7 @@ def register(module):
                         if source["id"] in latest["hidden_candidates"]:
                             raise material_photo.PhotoError("同じ元画像が非表示です。候補に戻してから加工してください。")
                         latest["requests"][request_id]["source_id"] = source["id"]
+                        latest["production_instructions"][request_id]["source"] = source["id"]
                         store.commit_library(d, latest, "photo_imported", {"request_id": request_id})
                 locked = defaults.get("worldview_desc", "") if defaults.get("style_lock") else ""
                 if photo_edit:
@@ -583,6 +597,12 @@ def register(module):
                     **({"edit_subject": subject} if subject else {}),
                     "allowed_terms": module._scene_fix_allowed_terms(row.get("sentence", ""), route)}
                     for i in range(1, count + 1)]
+                with store.LOCK:
+                    latest = store.load_library(d)
+                    note = latest["production_instructions"][request_id]
+                    note["prompts"] = [x["edit_instruction"] if x.get("edit_mode") == "instruction_only"
+                                       else x["prompt"] for x in prompts]
+                    store.save(d / "material_library.json", latest)
                 reference = defaults.get("character_ref", "")
                 if subject == "professor" and not reference:
                     reference = config.get("defaults", {}).get("character_ref", "")

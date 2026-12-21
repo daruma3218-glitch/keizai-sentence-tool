@@ -15,6 +15,7 @@ import uuid
 
 import material_archive as archive
 import material_store as store
+import production_history
 
 
 def allocated(st):
@@ -199,7 +200,7 @@ def scan(module, read_only):
             jobs.append((amount, tag, int((d / "material_last_export.json").is_file())))
             if (d / "material_library.json").is_file() and not (d / "material_library.json").is_symlink():
                 state = root.parent/"material_vault"
-                if ((state/"ready"/d.name).exists() or (state/"cold"/(d.name+".json")).exists()
+                if (production_history.retired(d) or (state/"ready"/d.name).exists() or (state/"cold"/(d.name+".json")).exists()
                         or any((state/"pending").glob(d.name+"-*"))):
                     stats["preserved_snapshots"] += 1
                     continue

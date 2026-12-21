@@ -221,6 +221,10 @@ def login_required(f):
     return decorated
 
 
+import production_history
+production_history.install(app, login_required, lambda: OUTPUT_DIR, diagram=False)
+
+
 @app.route("/settings/api-usage")
 @app.route("/api/key-attribution")
 @login_required
@@ -286,6 +290,8 @@ def version():
     default_model = resolve_openai_image_model()
     guard = globals().get("_deploy_guard")
     return jsonify({
+        "production_history": {"policy": production_history.PURPOSE, "published_days": 30,
+                               "include_adopted": True, "keep_instructions": True},
         "service": "keizai-sentence-tool",
         "openai_image_models": [m for m, _ in OPENAI_IMAGE_MODEL_CHOICES],
         "default_openai_image_model": default_model,
@@ -754,7 +760,7 @@ def index():
         for d in sorted(OUTPUT_DIR.iterdir(), reverse=True):
             if len(past_jobs) >= 30:
                 break
-            if not d.is_dir():
+            if not d.is_dir() or production_history.retired(d):
                 continue
             manifest = load_json(d / "manifest.json", {})
             job_state = load_json(d / "job.json", {})
@@ -1995,7 +2001,7 @@ def compare_jobs():
     ids = []
     for raw in (request.args.get("jobs") or "").split(","):
         jid = raw.strip()
-        if jid and jid not in ids and _safe_job_dir(jid):
+        if jid and jid not in ids and _safe_job_dir(jid) and not production_history.retired(OUTPUT_DIR / jid):
             ids.append(jid)
     jobs = []
     for jid in ids[:_COMPARE_MAX_JOBS]:
@@ -2017,7 +2023,7 @@ def compare_jobs():
         for d in sorted(OUTPUT_DIR.iterdir(), reverse=True):
             if len(recent) >= 30:
                 break
-            if not d.is_dir() or d.name.startswith("scene_fix_"):
+            if not d.is_dir() or d.name.startswith("scene_fix_") or production_history.retired(d):
                 continue
             m = load_json(d / "manifest.json", {})
             s = load_json(d / "job.json", {})
@@ -2560,6 +2566,9 @@ def api_regenerate(job_id, no):
     if idle_status and not force_route and not diagram_edit:
         return jsonify({"ok": True, "no": no, "skipped": True, "status": idle_status})
 
+    diagram_fields = {k: request.form[k] for k in ("diagram_labels", "diagram_structure",
+                      "diagram_visual_goal", "diagram_relationships") if diagram_edit and request.form.get(k)}
+    production_history.remember_regeneration(job_dir, no, extra, force_route, diagram_edit, target, diagram_fields)
     # チャンネル設定・キーを解決（再生成も該当チャンネルの設定で）
     channel_id = params.get("channel_id", "default")
     channel = get_channel(channel_id)

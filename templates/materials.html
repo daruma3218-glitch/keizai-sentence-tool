@@ -4,7 +4,8 @@
 {% if not selected %}
 <section class="intro home-intro"><div><p class="eyebrow">SOZAI STUDIO</p><h1><span>伝えたいことを、</span><span>使える素材に。</span></h1><p class="subtle">前回の続きも、新しい制作も。<br>まずはチャンネルを選びましょう。</p></div><ol class="home-workflow" aria-label="素材制作の流れ"><li><span>01</span><div><strong>原稿を入れる</strong><small>チャンネルに合う素材を作成</small></div></li><li><span>02</span><div><strong>見比べて採用</strong><small>気になる場面はそのまま手直し</small></div></li><li><span>03</span><div><strong>編集へ渡す</strong><small>採用画像と原稿をまとめて保存</small></div></li></ol></section>
 {% endif %}
-{% if not selected %}{% include "material_queue.html" %}{% endif %}
+{% if not selected %}{% include "material_queue.html" %}
+<p class="hint"><a class="quiet-link" href="/production-history">設定・指示の履歴を見る →</a>　公開後も当時の指示を確認できます。</p>{% endif %}
 <nav class="channel-grid {% if selected %}channel-grid-compact{% endif %}" aria-label="チャンネル">
 {% for ch in channels %}
 <a class="channel-card {% if selected == ch.id %}current{% endif %}" href="/materials?channel={{ ch.id }}" style="--channel:{{ ch.color }}" {% if selected == ch.id %}aria-current="page"{% endif %}>
@@ -48,6 +49,7 @@
 {% if history.warning %}<p class="info" role="status">一部の制作記録を読み込めませんでした。表示できた履歴は下に残しています。少し待って画面を更新してください。</p>{% endif %}
 <section class="workspace-layout history-only">
 <div class="workspace-history" id="production-history" data-history-channel="{{ selected }}">
+<p class="hint"><a class="quiet-link" href="/production-history">設定・指示の履歴を見る →</a>　動画公開から30日後以降は、採用画像も整理対象です。画像を残す案件は履歴から保存指定できます。</p>
 <div class="history-heading"><h2>制作履歴 <span class="count">{{ history.jobs | length }} 件</span></h2><a class="quiet-link" href="/materials?channel={{ selected }}">最新の状態に更新</a></div>
 {% if history.jobs %}
 <div class="history-tools"><div class="filters history-filters" role="group" aria-label="制作履歴の状態">

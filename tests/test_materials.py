@@ -513,6 +513,12 @@ def test_generate_uses_frozen_style_and_keeps_selection(studio, monkeypatch):
     assert response.status_code == 200, response.text
     client.post("/api/material-jobs/sample/variant", data=body, headers=headers)
     assert len(calls) == 1
+    assert "production_instructions" not in response.get_json()["library"]
+    instructions = store.load_library(d)["production_instructions"]
+    assert list(instructions) == ["generate-test"]
+    assert instructions["generate-test"]["input"] == "図を大きく"
+    assert instructions["generate-test"]["prompts"] == ["図を大きく"]
+    assert "production_instructions" not in str(store.handoff(d))
     assert calls[0]["style_lock_text"] == "same flat drawing"
     assert calls[0]["edit_image_path"] == str((d / original["filename"]).resolve())
     assert not calls[0]["output_dir"].exists()

@@ -219,6 +219,11 @@ def snapshot(job_dir, library, no, path, label, metadata=None):
     entry = {"id": str(no) + "-" + checksum, "sha256": checksum,
              "filename": blob.relative_to(job_dir).as_posix(), "label": label,
              "created_at": now(), **metadata}
+    if metadata.get("origin") == "upload":
+        # Even when an upload matches an existing AI candidate, protect its original.
+        kept = library.setdefault("protected_uploads", [])
+        if entry["filename"] not in kept:
+            kept.append(entry["filename"])
     variants = library["candidates"].setdefault(str(no), [])
     previous = next((v for v in variants if v["id"] == entry["id"]), None)
     if not previous:
