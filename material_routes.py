@@ -19,6 +19,7 @@ import cloudflare_access
 import material_comments
 import material_history
 import material_diagram
+import channel_diagrams
 import material_photo
 import material_web_photo
 import material_review
@@ -158,6 +159,16 @@ def register(module):
     @bp.get("/materials/diagram/jobs/<diagram_id>")
     @module.login_required
     def diagram(diagram_id=None):
+        if "channel" in request.args:
+            if diagram_id is not None or "retry" in request.args:
+                raise ValueError("図解の履歴から案件を選んでください。")
+            if request.args.get("channel") != "russia" or request.args.get("style_id") == "sozai_classic":
+                page = channel_diagrams.setup(module, request.args)
+                history = material_history.index(module, page["ch"]["id"])
+                return render_template("channel_diagram.html", **page, csrf=token(), board=board_snapshot(),
+                                       history_only=request.path.endswith("/history"),
+                                       jobs=[j for j in history["jobs"] if j["diagram"]]), 200, {
+                                           "Cache-Control": "private, no-store"}
         return material_diagram.workspace(diagram_id)
 
     @bp.route("/api/material-projects/<project_id>/trello-source")
@@ -186,7 +197,8 @@ def register(module):
     @bp.route("/materials/guide")
     @module.login_required
     def guide():
-        return render_template("material_guide.html", csrf=token())
+        channel = store.channel(request.args["channel"]) if request.args.get("channel") else None
+        return render_template("material_guide.html", csrf=token(), channel=channel)
 
     @bp.route("/api/material-jobs/<job_id>/resume", methods=["POST"])
     @module.login_required

@@ -1,0 +1,70 @@
+{% extends "material_base.html" %}
+{% block title %}図解モード｜{{ ch.name }}｜素材スタジオ{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='channel_diagram.css', v='20261221') }}">{% endblock %}
+{% block content %}
+{% set query = 'channel=' ~ ch.id ~ ('&style_id=sozai_classic' if ch.id == 'russia' else '') %}
+<div class="channel-diagrams" style="--channel:{{ ch.color }}">
+  <a class="back-link" href="/materials?channel={{ ch.id }}">← {{ ch.name }}に戻る</a>
+  <header class="diagram-title">
+    <div><p class="eyebrow">{{ ch.name }}</p><h1>{{ '過去の図解を編集' if history_only else '図解モード' }}</h1></div>
+    {% if history_only %}<a class="button dark" href="/materials/diagram?{{ query }}">図解を作る</a>
+    {% else %}<a class="button" href="/materials/diagram/history?{{ query }}">過去の図解を編集</a>{% endif %}
+  </header>
+  {% if not history_only %}
+  <form id="diagram-form" class="panel" enctype="multipart/form-data" data-limit="{{ maximum }}">
+    <input type="hidden" name="studio_mode" value="diagram">
+    <input type="hidden" name="channel_id" value="{{ ch.source_id }}">
+    {% if card %}<input type="hidden" name="card" value="{{ card }}">{% endif %}
+    {% if project %}<input type="hidden" name="project_id" value="{{ project.project_id }}">{% endif %}
+    <fieldset><legend>画風と設定</legend>
+    {% if choices %}
+      <div class="diagram-looks">{% for style in choices %}
+        <label class="style-choice"><input type="radio" name="style_id" value="{{ style.id }}" {% if style.id == style_id %}checked{% endif %} required><span><strong>{{ style.name }}</strong><small>{{ style.description }}</small></span></label>
+      {% endfor %}</div>
+    {% else %}
+      {% if style_id %}<input type="hidden" name="style_id" value="{{ style_id }}">{% endif %}
+      <p class="diagram-look">{{ '案件に保存した画風' if project else 'チャンネルの画風' }}　<strong>{{ style_name if ch.id != 'china' else '準備中' }}</strong></p>
+    {% endif %}
+    <p class="hint">{% if ch.id == 'economy' %}先生が登場する場面では、設定済みの参照画像を使います。{% elif ch.id == 'otona' %}テイストは候補の追加や手直しにも引き継ぎます。{% elif ch.id == 'china' %}正式な画風とキャラクターは未設定です。{% else %}このチャンネルの画像の指示を引き継ぎます。{% endif %} 位置関係が重要な場面には実際の地図データを使います。</p>
+    {% if unavailable %}<p class="info" role="status">{{ unavailable }}</p>{% endif %}
+    </fieldset>
+    {% if project %}<p class="hint">案件　<strong>{{ project.title }}</strong></p>
+      {% if project.trello_url %}<div><button type="button" class="button compact" id="read-card">案件カードから原稿を読む</button>
+        <select id="card-choice" aria-label="原稿を選ぶ" hidden></select>
+        <p class="hint" role="status" id="card-status"></p></div>{% endif %}
+    {% else %}<label for="diagram-name">動画のタイトル <span class="subtle">任意</span></label>
+      <input id="diagram-name" name="title" value="{{ title }}" maxlength="160" placeholder="空欄なら原稿から決めます">{% endif %}
+    <label for="diagram-text">図解を作る原稿</label>
+    <textarea id="diagram-text" name="manuscript_text" rows="7" placeholder="100文字以上の原稿を貼り付けるか、下からファイルを選択してください。"></textarea>
+    <div class="file-line"><label for="diagram-file">原稿ファイル</label><input id="diagram-file" type="file" name="manuscript_file" accept=".txt,.md,.docx,.json"></div>
+    <label for="diagram-hint">今回の画像の指示 <span class="subtle">任意</span></label>
+    <textarea id="diagram-hint" name="extra_instructions" rows="2" placeholder="例　変更の前後が一目で分かるように"></textarea>
+    <fieldset><legend>候補の出し方</legend><div class="diagram-choices">
+      {% for value, label, hint in [('single','1案','要所ごとに1枚'),('pair','構図違いの2案','同じ内容を別の配置で'),('mixed','型違いの2案','図解とイラストを比較')] %}
+      <label class="style-choice"><input type="radio" name="candidate_mode" value="{{ value }}" {% if loop.first %}checked{% endif %}><span><strong>{{ label }}</strong><small>{{ hint }}</small></span></label>
+      {% endfor %}
+    </div></fieldset>
+    <div class="diagram-count"><label for="diagram-count">図にする箇所</label><input type="number" id="diagram-count" name="target_count" min="1" max="{{ maximum }}" value="{{ initial }}" required> か所以内</div>
+    <div class="diagram-check"><strong id="estimate" aria-live="polite"></strong>
+      <p class="hint">画像AIの生成には利用料がかかります。実データの地図は1案で、画像生成料はかかりません。候補を含めてこの回は最大{{ maximum }}枚です。</p>
+      <p id="diagram-error" class="info" role="alert" hidden></p>
+      <button class="button dark wide" type="submit" {% if unavailable or not board.accepting %}disabled{% endif %}>図解の生成を開始</button>
+      {% if not board.accepting %}<p class="hint">サーバー更新後に再読み込みしてください。</p>{% endif %}
+    </div>
+  </form>
+  {% endif %}
+  <section class="panel">
+    <h2>{{ ch.name }}の図解履歴</h2>
+    {% if jobs %}
+    <input id="diagram-search" type="search" placeholder="タイトル・制作IDで検索" aria-label="図解の履歴を検索">
+    {% for j in jobs %}<article class="job-row" data-entry="{{ j.title }} {{ j.id }}">
+      <div><p class="hint">{{ j.date }}　{{ j.status_label }}</p><h3><a href="{{ j.href }}">{{ j.title }}</a></h3></div>
+      <div class="job-row-actions"><a class="button compact" href="{{ j.href }}">{{ j.action }}</a>
+      {% if j.project_id %}<a class="quiet-link" href="/materials/diagram?{{ query }}&amp;project_id={{ j.project_id }}">同じ画風で新しく作る</a>{% endif %}</div></article>{% endfor %}
+    <p class="hint" id="diagram-empty" hidden>一致する図解はありません。</p>
+    {% else %}<p class="hint">このチャンネルで新しく作った図解がここに並びます。</p>{% endif %}
+    {% if ch.id == 'russia' %}<a class="quiet-link" href="/materials/diagram/history">従来の図解履歴</a>{% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='channel_diagram.js', v='20261221') }}"></script>{% endblock %}

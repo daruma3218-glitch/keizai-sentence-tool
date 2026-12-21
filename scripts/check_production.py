@@ -29,7 +29,8 @@ TESTS = ["material_vault", "material_space", "migration_entry", "deploy_guard", 
          # 2026-11-20 画像1枚ごとの「編集への指示」（指示と出典URL）をスプシ・CSV・ZIPへ（さゆみさんの③）
          "edit_notes", "material_regions", "material_photo", "russia_materials", "russia_image_sequence", "russia_full_photo",
          # 2026-12-09 三者MTG：別の場面の画像を使う・数と単位を1行で同じ色に
-         "material_reuse", "renderer_bignum", "zukai_style", "extra_instructions", "material_diagram", "material_web_photo"]
+         "material_reuse", "renderer_bignum", "zukai_style", "extra_instructions", "material_diagram", "material_web_photo",
+         "channel_diagrams"]
 
 if __name__ == "__main__":
     # Build containers cannot mount /data. Tests must never inherit production

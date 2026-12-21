@@ -229,6 +229,18 @@ def snapshot(job_dir, library, no, path, label, metadata=None):
 def sync_originals(job_dir, library):
     added = 0
     for row in source_rows(job_dir):
+        if row.get("diagram_variants"):
+            no = str(row["no"])
+            before = len(library["candidates"].get(no, []))
+            for i, variant in enumerate(row["diagram_variants"], 1):
+                path = safe_path(Path(job_dir) / "images", variant["filename"])
+                if path.is_file():
+                    snapshot(job_dir, library, no, path, f"{variant['label']}・第{i}案",
+                             {"route": variant["route"]})
+            added += len(library["candidates"].get(no, [])) - before
+            if filename := row.get("filename"):
+                if any(v["filename"] == filename for v in row["diagram_variants"]):
+                    continue
         filename = row.get("filename") or row.get("web_local_file")
         if not filename:
             continue

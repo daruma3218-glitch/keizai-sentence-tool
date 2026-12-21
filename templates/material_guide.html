@@ -33,6 +33,12 @@
 <tr><td>採用素材ZIP・原稿対応CSV・AI編集への引継ぎ</td><td>素材選び → 採用素材をダウンロード。未採用・要修正があれば途中版として確認します。絞り込みにかかわらず全体が対象です。</td></tr>
 <tr><td>API利用状況・従来ジョブの管理</td><td><a href="/settings/api-usage">利用状況 →</a> ／ <a href="/">従来の制作・管理画面 →</a></td></tr>
 </tbody></table></section>
+{% if channel and channel.id != 'russia' %}
+<section class="panel feature-guide"><h2>{{ channel.name }}の図解モード</h2>
+<p>「図解を作る」から原稿を入力し、図にしたい箇所数を指定します。標準は1案です。複数案は候補を含めて表示された枚数まで生成します。画像AIの生成には利用料がかかります。</p>
+<p>チャンネルや案件の画風を使い、位置関係が重要な場面は実際の地図データで描きます。生成後は素材選びで比較、採用、手直し、書き出しができます。</p>
+<p><a class="button dark" href="/materials/diagram?channel={{ channel.id }}">図解を作る</a> <a class="button" href="/materials/diagram/history?channel={{ channel.id }}">過去の図解を編集</a></p></section>
+{% else %}
 <section class="panel feature-guide"><h2>ロシア解体新書の図解とWeb写真</h2><p class="hint">「新しく作る」で通常モードと図解モードを選べます。通常モードでは「一括生成でWeb写真を探す」は最初はオフです。必要な場面だけ「大きく比較・採用」→「同じ原稿から別の候補を作る」→「Web写真」を選ぶと、元の採用を残して出典付きの写真を探します。使う前に内容と利用条件を確認してください。</p>
 <table><thead><tr><th>機能</th><th>利用場所</th></tr></thead><tbody>
 <tr><td>原稿の要所に複数の案をまとめて作る</td><td>「図解モード」で構図違いの2案か種類違いの2〜3案を選択。通常は1案です。画像AIで作る枚数が増えると生成料金も増えます。</td></tr>
@@ -43,5 +49,6 @@
 <tr><td>長時間待機の案内・再起動からの復旧・手直しの順番待ち</td><td>図解スタジオの進捗画面</td></tr>
 <tr><td>保存期限の案内・採用画像の保全・番号付き採用ZIP</td><td>図解スタジオの進捗画面と採用分ZIP</td></tr>
 </tbody></table><p><a class="button dark" href="/materials/diagram">図解を作る</a> <a class="button" href="/materials/diagram/history">過去の図解を編集</a> <a href="https://zukai.apprendre.jp/" target="_blank" rel="noopener">従来の図解スタジオ ↗</a></p></section>
+{% endif %}
 <p class="info">管理画面への素材引継ぎは、書き出した時点の採用情報です。常時同期ではありません。素材の準備完了と、動画の最終承認は別に管理します。</p>
 {% endblock %}

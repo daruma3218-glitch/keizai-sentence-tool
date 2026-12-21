@@ -39,6 +39,7 @@ from safe_images import open_image
 from PIL import __version__ as PILLOW_VERSION
 import cloudflare_access
 import material_store
+import channel_diagrams
 from russia_materials import BLACK_BACKGROUND_MESSAGE
 from channel_styles import is_suasi_style
 import zukai_style
@@ -680,12 +681,21 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             log_callback=on_log,
             item_callback=on_item,
         )
-        manifest = pipeline.run()
+        diagram_settings = _saved_state.get("diagram_options")
+        if diagram_settings != saved_context.get("generation_settings", {}).get("diagram_options"):
+            raise ValueError("保存した図解設定を確認できません。別の設定での生成を止めました。")
+        if diagram_settings:
+            from diagram_production import run_diagram
+            manifest = run_diagram(pipeline, diagram_settings)
+            message = f"図解完了　保存 {manifest['images_saved']} / 予定 {manifest['images_planned']} 枚"
+        else:
+            manifest = pipeline.run()
+            message = f"完了: 生成 {manifest['generated']} / 全 {manifest['total_sentences']} 文"
         _set_job_state(
             job_id,
             status="completed",
             phase=4,
-            message=f"完了: 生成 {manifest['generated']} / 全 {manifest['total_sentences']} 文",
+            message=message,
             percent=100,
             title=manifest.get("title", ""),
             generated=manifest.get("generated", 0),
@@ -793,6 +803,7 @@ def index():
         past_jobs=past_jobs[:30],
         channels=form_channels,
         selected_channel=selected_channel,
+        studio_channel=material_store.ALIASES.get(selected_channel),
         material_project=selected_project,
         board=generation_board(),
         has_anthropic=bool(os.environ.get("ANTHROPIC_API_KEY")),
@@ -1348,7 +1359,19 @@ def start_job():
         return jsonify(error="チャンネルを選び直してください"), 400
     channel = get_channel(channel_id)
     material_project = None
-    if request.form.get("project_id"):
+    diagram = request.form.get("studio_mode") == "diagram"
+    options = None
+    if diagram:
+        import hmac
+        expected = session.get("material_csrf", "")
+        if not expected or not hmac.compare_digest(expected, request.headers.get("X-Material-CSRF", "")):
+            return jsonify(error="画面を再読み込みしてください。"), 403
+        try:
+            material_project, profile, options = channel_diagrams.validate(sys.modules[__name__], request.form)
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 409
+        channel = dict(channel, defaults=profile)
+    elif request.form.get("project_id"):
         try:
             material_project = material_store.get_project(OUTPUT_ROOT, request.form["project_id"])
             if material_project["source_channel_id"] != channel_id:
@@ -1417,6 +1440,22 @@ def start_job():
         max_diagrams = 150
     max_diagrams = max(1, min(max_diagrams, 300))
 
+    if diagram:
+        # Use the saved channel configuration even if the browser still has older controls.
+        provider = defaults["provider"]
+        openai_model = resolve_openai_image_model(defaults.get("openai_image_model"))
+        openai_quality = _initial_openai_quality(openai_model, defaults)
+        gemini_opts = gemini_options()
+        worldview_on = bool(defaults.get("worldview_mode"))
+        worldview_desc = defaults.get("worldview_desc", "") if worldview_on else ""
+        reference = defaults.get("character_ref")
+        character_ref_path = str(PROJECT_ROOT / reference) if worldview_on and reference else ""
+        route_mode, max_diagrams = "auto", options["target_count"]
+        web_image_count, auto_web_photos = 0, False
+        skip_decorative = bool(defaults.get("skip_decorative"))
+        # No automatic paid redraws in diagram mode.
+        verify_diagrams = False
+
     # API キー確認（チャンネルのキー＝個別 or 共通フォールバック）
     # ※タイプ別プロバイダ（例: 図解だけ gpt-image）はここでは必須にしない。
     #   キーが無い場合は _effective_type_providers が主プロバイダに自動代替し、ジョブを止めない。
@@ -1483,7 +1522,20 @@ def start_job():
     concurrency = max(1, min(concurrency, 8))
 
     user_instructions = request.form.get("user_instructions", "").strip()
-    if not user_instructions:
+    if diagram:
+        concurrency = max(1, min(int(defaults.get("concurrency", 2)), 4))
+        user_instructions = defaults.get("user_instructions", "").strip()
+        if not material_project:
+            card = request.form.get("card", "")
+            title = request.form.get("title", "").strip() or title_override or manuscript_text.strip().splitlines()[0][:52]
+            try:
+                material_project = material_store.create_project(
+                    OUTPUT_ROOT, options["channel"], title, defaults, "https://trello.com/c/" + card if card else "")
+                if material_project["profile"] != dict(defaults, coverage_mode="scene"):
+                    return jsonify(error="案件の設定が更新されました。画面を再読み込みしてください。"), 409
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 409
+    elif not user_instructions:
         user_instructions = (channel.get("defaults", {}) or {}).get("user_instructions", "").strip()
     # この回の画像の指示（原稿入力の「画像の指示」・2026-12-09 図解スタジオと同じ）。チャンネル・案件の品質指示を
     # 消さずに先頭へ置き、優先させる。1枚の作り直しの指示は先頭1,000字を使うので、先頭なら必ず残る。
@@ -1503,6 +1555,8 @@ def start_job():
             route_mode=route_mode, max_diagrams=max_diagrams, user_instructions=user_instructions,
             auto_web_photos=auto_web_photos, web_image_count=web_image_count,
             extra_instructions=extra_instructions)
+        if diagram:
+            context["generation_settings"]["diagram_options"] = options
         material_store.save(job_dir / "material_context.json", context)
         title_override = material_project["title"]
     (job_dir / "manuscript.txt").write_text(manuscript_text, encoding="utf-8")
@@ -1549,6 +1603,7 @@ def start_job():
         title_override=title_override,
         fact_context=fact_context,
         creator=(request.form.get("creator") or "").strip()[:20],
+        **({"diagram_options": options} if diagram else {}),
     )
 
     try:
@@ -1645,6 +1700,10 @@ def _build_resume_args(job_id: str):
             character_ref_path = str(_crp)
     if is_suasi_style(worldview_desc) and not character_ref_path:
         return None, "すあし社長の承認済み参照画像が見つかりません"
+    if job_state.get("diagram_options"):
+        message = channel_diagrams.unavailable(sys.modules[__name__], channel, defaults)
+        if message:
+            return None, message
 
     args = (job_id, manuscript_text, user_instructions, concurrency, provider, openai_quality,
             skip_decorative, style_preset, web_image_count, max_diagrams, route_mode,
@@ -3039,6 +3098,8 @@ def download_zip(job_id):
 
 import material_routes
 material_routes.register(sys.modules[__name__])
+if os.environ.get("RENDER_SERVICE_ID"):
+    print("[channel-diagrams] " + channel_diagrams.readiness(sys.modules[__name__]), flush=True)
 # 時間のかかる4つの操作（場面の直し・その修正・作り直し・素材の別案）を「受け付け → 問い合わせ」でも返す（2026-10-14）。
 # 新しい入口（Cloudflare）は応答を約100秒しか待たないため。印の無い要求は今までどおり。material_routes の後に登録する。
 import studio_operations

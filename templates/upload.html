@@ -92,11 +92,17 @@
         </div>
 
         <p class="mb-4"><a href="/materials" class="text-cyan-700 font-bold">← 素材スタジオ・チャンネルと案件</a></p>
-        {% if selected_channel == 'roshia' %}
+        {% if studio_channel %}
         <nav class="mb-4 flex flex-wrap gap-3 text-sm" aria-label="作り方">
           <strong aria-current="page">通常モード</strong>
+          {% if studio_channel == 'russia' and not (material_project and material_project.profile.style_id == 'sozai_classic') %}
           <a class="text-cyan-700 underline" href="/materials/diagram{% if material_project and material_project.trello_url %}?card={{ material_project.trello_url.split('/')[-1] }}{% endif %}" target="_blank" rel="noopener">図解モードで新しく作る ↗</a>
           <a class="text-cyan-700 underline" href="/materials/diagram/history" target="_blank" rel="noopener">過去の図解を編集 ↗</a>
+          {% else %}
+          {% set diagram_channel = 'channel=' ~ studio_channel ~ ('&style_id=sozai_classic' if studio_channel == 'russia' else '') %}
+          <a class="text-cyan-700 underline" href="/materials/diagram?{{ diagram_channel }}{% if material_project %}&amp;project_id={{ material_project.project_id }}{% endif %}" target="_blank" rel="noopener">図解モードで新しく作る ↗</a>
+          <a class="text-cyan-700 underline" href="/materials/diagram/history?{{ diagram_channel }}" target="_blank" rel="noopener">過去の図解を編集 ↗</a>
+          {% endif %}
         </nav>
         {% endif %}
         {% if material_project %}

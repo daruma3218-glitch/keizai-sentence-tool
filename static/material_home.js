@@ -1,6 +1,6 @@
 const projectForm = document.getElementById('new-project');
 function diagramMode() {
-  return projectForm?.dataset.channel === 'russia' && projectForm.elements.namedItem('studio_mode')?.value === 'diagram';
+  return projectForm?.elements.namedItem('studio_mode')?.value === 'diagram';
 }
 function updateProjectMode() {
   if (!projectForm?.elements.namedItem('studio_mode')) return;
@@ -21,7 +21,16 @@ projectForm?.addEventListener('submit', async event => {
     const input = form.elements.namedItem('trello_url');
     const match = /^https:\/\/trello\.com\/c\/([A-Za-z0-9]{8})(?:\/[^/?#]*)?\/?(?:[?#].*)?$/.exec(input.value.trim());
     input.setCustomValidity(input.value.trim() && !match ? 'Trelloの案件カードのURLを入力してください。' : '');
-    if (input.reportValidity()) location.assign('/materials/diagram' + (match ? '?card=' + match[1] : ''));
+    if (!input.reportValidity()) return;
+    const channel = form.dataset.channel;
+    const style = form.elements.namedItem('style_id')?.value;
+    const params = new URLSearchParams();
+    if (channel !== 'russia' || style === 'sozai_classic') {
+      params.set('channel', channel);
+      if (style) params.set('style_id', style);
+    }
+    if (match) params.set('card', match[1]);
+    location.assign('/materials/diagram' + (params.size ? '?' + params : ''));
     return;
   }
   button.disabled = true;

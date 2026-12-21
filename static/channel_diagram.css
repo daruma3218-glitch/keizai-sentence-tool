@@ -1,0 +1,29 @@
+.channel-diagrams{max-width:880px;margin:0 auto;overflow-wrap:anywhere}
+.channel-diagrams [hidden]{display:none!important}
+body:has(.channel-diagrams) .skip-link:not(:focus){clip-path:inset(50%);width:1px;height:1px;padding:0;overflow:hidden}
+.channel-diagrams .panel{margin:18px 0}
+.diagram-title,.diagram-count,.file-line{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.diagram-title{justify-content:space-between;margin:20px 0}
+.diagram-title .eyebrow{color:var(--channel);margin:0 0 5px;font-size:14px}
+.diagram-title h1{margin:0}
+.channel-diagrams fieldset{min-width:0;padding:0;border:0;margin:0}
+.channel-diagrams legend,.channel-diagrams label{font-weight:700}
+.channel-diagrams #diagram-form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+#diagram-form input:not([type=radio]),#diagram-form textarea,#diagram-search{width:100%;min-width:0;max-width:100%;box-sizing:border-box;padding:12px;border:1px solid #bdcdca;border-radius:9px;background:white;font:inherit}
+#diagram-form textarea{resize:vertical}
+#diagram-form #diagram-count{width:6em}
+#diagram-form input[type=file]{flex:1;min-width:210px;padding:7px;font-size:14px}
+#diagram-form label{margin:0}
+#diagram-form fieldset+label,#diagram-form .file-line+label,#diagram-form textarea+fieldset{margin-top:10px}
+.diagram-looks,.diagram-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:10px 0}
+.diagram-choices{grid-template-columns:repeat(3,minmax(0,1fr))}
+#diagram-form .style-choice{display:flex;align-items:flex-start;gap:9px;border:1px solid #bdcdca;border-radius:12px;padding:13px;cursor:pointer}
+#diagram-form .style-choice:has(:checked){background:#eaf7f2;border-color:#09705f}
+#diagram-form .style-choice small{display:block;margin-top:4px;font-weight:400;color:#4b615c}
+#diagram-form .style-choice input{flex:none;width:17px;height:17px;margin:3px 0;accent-color:#076f61}
+.channel-diagrams h2{font-size:clamp(17px,4.6vw,22px);line-height:1.55}
+#diagram-form .style-choice span{min-width:0;flex:1}
+#diagram-form .hint{margin:6px 0;font-weight:400}
+#diagram-form .diagram-look,.diagram-check{margin:8px 0 0;background:#eef6f3;border-radius:10px;padding:13px 16px}
+.diagram-check .button{margin-top:7px;width:100%}
+@media(max-width:670px){.diagram-looks,.diagram-choices{grid-template-columns:1fr}.diagram-count{font-size:14px;gap:6px}#diagram-form .style-choice{padding:10px}.channel-diagrams .panel{padding:14px}.diagram-title h1{font-size:24px}.channel-diagrams .job-row{display:block}.channel-diagrams .job-row-actions{margin-top:10px}}

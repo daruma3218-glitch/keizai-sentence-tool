@@ -14,7 +14,7 @@ def test_diagram_entry_is_scoped_and_creates_no_sentence_project(studio):
     assert 'name="studio_mode" value="normal" checked' in page.text
     assert 'name="studio_mode" value="diagram"' in page.text
     assert 'href="/materials/diagram/history"' in page.text
-    assert '図解モード' not in client.get('/materials?channel=economy').text
+    assert 'href="/materials/diagram?channel=economy"' in client.get('/materials?channel=economy').text
     assert '図解モード' in client.get('/?channel_id=roshia').text
     before = list(root.rglob('*'))
     for path in ('', '/history', '/jobs/20260924_120000', '/jobs/20261214_143545_daa55e?photo=full',

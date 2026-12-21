@@ -117,7 +117,9 @@ def index(module, channel_id):
             "generated": _number(manifest.get("generated", state.get("generated", 0))),
             "total": _number(manifest.get("total_sentences", state.get("total_sentences", 0))),
             "selected": selected, "resumable": resumable,
-            "source_label": "素材スタジオ" if context or project else "従来のセンテンス",
+            "diagram": bool(state.get("diagram_options") or manifest.get("diagram_options")),
+            "source_label": ("図解モード" if state.get("diagram_options") or manifest.get("diagram_options")
+                             else "素材スタジオ" if context or project else "従来のセンテンス"),
             "href": ("/materials/jobs/" if completed else "/progress/") + folder.name,
             "action": "素材選びを続ける →" if completed else "進捗・素材を見る →",
             "updated": updated,
