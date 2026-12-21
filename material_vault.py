@@ -371,6 +371,7 @@ class Vault:
         self.requests = set()
         self.backfilled = False
         self.last_count = None
+        self.last_history_summary = None
 
     def audit(self, **event):
         """Small daily records, local only. Do not log users or publication proofs."""
@@ -386,6 +387,19 @@ class Vault:
         else:
             previous.update(item)
         save(day, encode(previous))
+        # Count unique daily decisions, never retries. The original public-v2
+        # checker used "unmatched"; only the new policy can return "no_match".
+        decisions = [r for k, r in previous.get("decisions", {}).items() if k.startswith("public-")
+                     and (r.get("policy") == history.PURPOSE or r.get("result") == "no_match")]
+        results = [r["result"] for r in decisions]
+        summary = (now.date(), len(results), results.count("no_match"), results.count("retired"),
+                   results.count("already_done"), results.count("no_media"))
+        if summary != self.last_history_summary:
+            date, checked, unmatched, done, previous_jobs, empty = summary
+            held = checked - unmatched - done - previous_jobs - empty
+            print(f"[production-history] day={date} checked={checked} unmatched={unmatched} "
+                  f"retired={done} already={previous_jobs} no_media={empty} held={held}", flush=True)
+            self.last_history_summary = summary
 
     def daily(self, space, now):
         if not getattr(self.module, "_space_checked", True):
@@ -808,12 +822,14 @@ class Vault:
                         requests = self.requests.copy()
                     for packet in requests:
                         key = "public-" + tag(packet)
+                        policy = json.loads(base64.b64decode(packet)[64:])["purpose"]  # verified on accept
                         try:
                             result = self.process(gate, packet)
-                            self.audit(key=key, result=result)
+                            self.audit(key=key, result=result, policy=policy)
                         except Exception as exc:
                             log_error("publication", exc)
-                            self.audit(key=key, result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
+                            self.audit(key=key, policy=policy,
+                                       result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
                             if time.time() - publication_time(packet) < archive.MAX_AGE:
                                 continue
                         with LOCK:

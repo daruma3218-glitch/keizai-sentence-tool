@@ -234,3 +234,17 @@ def test_history_after_publish_with_pending_staff_export(setup, monkeypatch):
     record = history.read(history.marker(d))
     history.verify_snapshot(gate.get(record["mirror"]), record["text"])
     assert "保存した編集メモ" in client.get("/production-history/" + d.name).text
+
+
+def test_daily_history_counts_exclude_legacy_and_retries(setup, capsys):
+    v = setup[2]
+    capsys.readouterr()
+    v.audit(key="public-test1", result="unmatched")
+    v.audit(key="public-test2", result="no_match")
+    v.audit(key="public-test3", result="busy", policy="studio-history-v1")
+    v.audit(key="public-test3", result="retired", policy="studio-history-v1")
+    v.audit(key="public-test3", result="retired", policy="studio-history-v1")
+    output = capsys.readouterr().out
+    assert "checked=2 unmatched=1 retired=0 already=0 no_media=0 held=1" in output
+    assert output.count("checked=2 unmatched=1 retired=1 already=0 no_media=0 held=0") == 1
+    assert "public-test" not in output
