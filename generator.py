@@ -212,6 +212,10 @@ def full_bleed(lock_text: str) -> bool:
 # 欠けた＝№13「飲食店」）。gpt-image-2 系は幅・高さが16の倍数なら好きな大きさを指定できる。
 NATIVE_16_9_SIZE = "1536x864"
 
+# 背景は必ず不透明で描かせる（2026-12-22）。指定しないと auto＝画像AIが選び、図解が透明の画像で返ることがある。
+# 保存で透明を外すと、裏に残った黒とぼけた光がそのまま出て「黒い背景の図解」になっていた。
+OPENAI_BACKGROUND = "opaque"
+
 
 def openai_size_for(model: str, lock_text: str, default: str = "1536x1024") -> str:
     """画面いっぱいのチャンネルで gpt-image-2 系なら 16:9 のまま描かせる。ほかは従来の大きさ。"""
@@ -1046,7 +1050,8 @@ def _sync_generate_image_openai(
                         mask_args["mask"] = mask
                     success, last_error = consume_openai_image(client.images, "edit", save_response,
                         model=model_name, image=files[0] if len(files) == 1 else files,
-                        prompt=full_prompt, n=1, size=size, quality=quality, **mask_args,
+                        prompt=full_prompt, n=1, size=size, quality=quality,
+                        background=OPENAI_BACKGROUND, **mask_args,
                     )
             else:
                 success, last_error = consume_openai_image(client.images, "generate", save_response,
@@ -1055,6 +1060,7 @@ def _sync_generate_image_openai(
                     n=1,
                     size=size,
                     quality=quality,
+                    background=OPENAI_BACKGROUND,
                 )
 
             if success:

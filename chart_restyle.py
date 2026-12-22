@@ -170,7 +170,7 @@ def redraw_chart(openai_client, rendered_path: Path, out_path: Path, *, model: s
                  style_lock_text: str = "", reference_path: str = "", sentence: str = "",
                  backdrop: int = 0, layout: int = 0) -> tuple:
     """描いたグラフを番組の絵柄に描き直して out_path に保存。(成功, エラー)。"""
-    from generator import (_ACCENT_MARKS_RULE, _save_as_16_9, apply_backdrop, apply_board, full_bleed,
+    from generator import (_ACCENT_MARKS_RULE, OPENAI_BACKGROUND, _save_as_16_9, apply_backdrop, apply_board, full_bleed,
                            limits_accent_marks, openai_size_for)
     from image_transport import consume_openai_image
     import base64
@@ -215,7 +215,8 @@ def redraw_chart(openai_client, rendered_path: Path, out_path: Path, *, model: s
     try:
         return consume_openai_image(openai_client.images, "edit", save_response,
                                     model=model, image=images, prompt=prompt, n=1,
-                                    size=openai_size_for(model, style_lock_text), quality=quality)
+                                    size=openai_size_for(model, style_lock_text), quality=quality,
+                                    background=OPENAI_BACKGROUND)
     except Exception as e:
         return False, str(e)[:160]
     finally:
