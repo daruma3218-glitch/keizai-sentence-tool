@@ -1592,8 +1592,7 @@ class SentencePipeline:
             _sum = analysis.get("summary", "")
             if _sum:
                 theme = f"{title}（{_sum}）"
-            # 再開で使い回した絵も含める（2026-12-22: 途中で止まって再開した「消費税２」で、先にできていた
-            # 図解18枚が見直されていなかった）
+            # 再開で使い回した絵も含める（作り直さないので、以前は見直しの対象から外れていた）
             review_results = results + [{"success": True, "index": t["index"], "filename": fn} for t, fn in resumed_targets]
             review_targets = generation_targets + [t for t, _ in resumed_targets]
             try:
@@ -2302,6 +2301,7 @@ class SentencePipeline:
                     on_event({"index": no, "status": "failed"})
         if not redrawn:
             return
+        from verifier import DEFAULT_VERIFY_TYPES
         passed = []
 
         def on_verdict(t, v):
@@ -2319,7 +2319,7 @@ class SentencePipeline:
                                  verify_issue_tags=self._verdict_tags(v))
 
         def call(t):
-            kwargs = ({"diagram_blueprint": t.get("diagram_blueprint", {})} if t.get("type") == "diagram"
+            kwargs = ({"diagram_blueprint": t.get("diagram_blueprint", {})} if t.get("type") in DEFAULT_VERIFY_TYPES
                       else self._style_check_kwargs() if t.get("type") == "illustration" else {})
             return self._verify_target(client, t, theme, **kwargs)
 
@@ -2328,17 +2328,20 @@ class SentencePipeline:
                             + ("（残りは⚠で確認してください）" if len(passed) < len(entries) else ""))
 
     def _flag_check_ai_images(self, results, generation_targets, theme="", keys=None):
-        """イラスト/実写風を全部見直す（文とのズレ・文字化け・数字の誤り）。結果は verify_issue に立てる。
+        """図解以外の AI の絵（イラスト・実写風・地図から回した絵）を全部見直す。結果は verify_issue に立てる。
+
+        対象は「図解として見る種類（DEFAULT_VERIFY_TYPES）ではない物すべて」。種類を並べて選ぶと、並びに無い絵が
+        どちらの見直しからも漏れる（2026-12-22）。
 
         既存UIの「失敗・要確認だけ」フィルタ／章バッジがそのまま拾う。失敗してもジョブを止めない。
         keys=(gemini_key, openai_key) がある時は、次の2つだけ1回描き直して、もう一度見直す（2026-12-22）。
         - 文字・数字の誤り（REDRAW_TAGS）。意味のズレや見せ方の指摘は⚠だけ（描き直すと絵柄ごと変わるため）
         - 画風チェック（style_check）が有効なチャンネルで、世界観から外れたイラスト
         """
-        flag_types = ("illustration", "realphoto")
+        from verifier import DEFAULT_VERIFY_TYPES
         targets_by_no = {t["index"]: t for t in generation_targets}
         files = {r["index"]: r["filename"] for r in results if r.get("success") and r.get("filename")
-                 and targets_by_no.get(r.get("index"), {}).get("type") in flag_types}
+                 and r["index"] in targets_by_no and targets_by_no[r["index"]].get("type") not in DEFAULT_VERIFY_TYPES}
         checks = [targets_by_no[no] for no in files]
         if not checks:
             return

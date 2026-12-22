@@ -28,8 +28,10 @@ from safe_images import open_image
 # 原稿と完成図の意味・ラベルをASTRAのサブスクCLIで検品する。
 CLAUDE_MODEL = os.environ.get("VERIFY_MODEL", "").strip() or "gpt-6-astra"
 
-# 検証対象にするデフォルトの type（chart は決定論レンダリングのため検品不要）
-DEFAULT_VERIFY_TYPES = ("diagram",)
+# 図解として検証する type。数値から正確に描いたグラフは AI の生成対象に入らないので、ここへは来ない。
+# 来る chart は、数字を抜き出せず図解に回して AI が描いた絵（type は chart のまま残る）。2026-12-22 まで
+# diagram だけを見ていたため、この絵が見直しから漏れていた（「消費税２」で18枚）。
+DEFAULT_VERIFY_TYPES = ("diagram", "chart")
 
 # 世界観ロック中の画風チェックの観点（2026-09-25 カラクリ経済学）。
 # 「画風を合わせて」という抽象的な言い方では判定役が見逃すため、見る場所を具体的に書く

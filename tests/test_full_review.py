@@ -1,6 +1,6 @@
 """最初の一括生成を全部見直し、描き直した絵ももう一度見直す（2026-12-22 社長「作って本番に入れて」）。
 
-「消費税２」では図解84枚のうち、描き直した29枚が未確認のまま、12枚が時間切れ、再開で使い回した18枚は
+「消費税２」では図解84枚のうち、描き直した29枚が未確認のまま、12枚が時間切れ、グラフにできず図解に回した18枚は
 見直しの対象に入っていなかった。判定役も画像生成も偽物で動かす。
 """
 import sys
@@ -68,6 +68,21 @@ def test_illustrations_are_redrawn_only_for_wrong_text_or_facts(tmp_path, monkey
     assert pipe._rows_state[1]["verify_status"] == "pass" and pipe._rows_state[2]["verify_status"] == "needs_fix"
     # 描き直した後も画風を見る
     assert [ref for no, ref, _ in seen if no == 1] == [seen[0][1]] * 2 and seen[0][1]
+
+
+def test_every_ai_image_goes_through_exactly_one_review(tmp_path, monkeypatch):
+    """グラフ・地図にできず AI に回した絵は、種類の名前が chart / map のまま残る。どちらの見直しからも漏らさない。"""
+    import router
+    kinds = [*router.AI_ROUTES, "decorative"]
+    extra = tuple({"index": 20 + i, "type": kind, "prompt": "p", "excerpt": kind, "allowed_terms": []}
+                  for i, kind in enumerate(kinds))
+    pipe, results, targets, _, seen = _setup_flag_check(tmp_path, monkeypatch, {}, extra_targets=extra)
+    pipe._verify_and_fix(results, targets, "g", "o")
+    diagrams_seen = [no for no, *_ in seen]
+    pipe._flag_check_ai_images(results, targets, keys=("g", "o"))
+    assert sorted(no for no, *_ in seen) == sorted(t["index"] for t in targets)
+    assert sorted(diagrams_seen) == sorted(t["index"] for t in targets if t["type"] in ("diagram", "chart"))
+    assert {row["verify_status"] for row in pipe._rows_state.values()} == {"pass"}
 
 
 def test_text_redraws_are_capped(tmp_path, monkeypatch):
