@@ -42,6 +42,7 @@ import material_store
 import channel_diagrams
 from russia_materials import BLACK_BACKGROUND_MESSAGE
 from channel_styles import is_suasi_style
+from character_refs import edit_subject
 import zukai_style
 from pipeline import SentencePipeline, VALID_STYLES
 from generator import (PROVIDER_NANOBANANA, PROVIDER_GPT_IMAGE, VALID_PROVIDERS,
@@ -968,6 +969,17 @@ def _save_scene_fix_reference(job_dir: Path):
     return path
 
 
+def _scene_fix_character_ref(defaults: dict, route: str) -> Optional[str]:
+    """「1場面を手直し」で渡す先生の見本（チャンネル設定 character_ref）。無いチャンネルと実写は None。
+
+    この画面だけ見本を渡しておらず、先生が別人になっていた（2026-12-22 社長）。
+    """
+    reference = (defaults.get("character_ref") or "").strip()
+    if route == "realphoto" or not reference or not (PROJECT_ROOT / reference).exists():
+        return None
+    return str(PROJECT_ROOT / reference)
+
+
 @app.route("/scene-fix")
 @login_required
 def scene_fix_page():
@@ -1037,6 +1049,14 @@ def api_scene_fix():
     images_dir.mkdir(parents=True, exist_ok=True)
     reference_image_path = _save_scene_fix_reference(job_dir)
 
+    character_ref = _scene_fix_character_ref(defaults, route)
+    # 元画像を添えた時は、先生を描く依頼の時だけ見本も渡す（素材画面の手直しと同じ。いつも渡すと
+    # 一般の人まで先生の顔になる・2026-11-19）。追加指示に人の話が無ければ、センテンスで見分ける。
+    subject = edit_subject(extra)
+    if subject == "source" and "先生" not in extra and "教授" not in extra:  # 「先生を消して」はそのまま
+        subject = edit_subject(sentence)
+    source_character_ref = character_ref if subject == "professor" else None
+
     allowed_terms = _scene_fix_allowed_terms(sentence, route)
     prompts = []
     for i in range(1, variant_count + 1):
@@ -1073,6 +1093,7 @@ def api_scene_fix():
             progress_callback=on_progress,
             **scene_gemini_opts,
             realphoto_watermark=bool(defaults.get("realphoto_watermark", False)) and route == "realphoto",
+            reference_image_path=source_character_ref if reference_image_path else character_ref,
             edit_image_path=str(reference_image_path) if reference_image_path else None,
             style_lock_text=style_lock_text,
         )
@@ -1098,6 +1119,7 @@ def api_scene_fix():
                 style_preset=style_preset,
                 progress_callback=on_progress,
                 **scene_gemini_opts,
+                reference_image_path=character_ref,
                 realphoto_watermark=bool(defaults.get("realphoto_watermark", False)) and route == "realphoto",
                 style_lock_text=style_lock_text,
             )
@@ -1246,6 +1268,8 @@ def api_scene_fix_revise(job_id):
             openai_model=openai_model,
             concurrency=1,
             style_preset=style_preset,
+            # 先生本人を直す依頼の時だけ、generator が元画像の後ろに見本を付ける
+            reference_image_path=_scene_fix_character_ref(defaults, route),
             edit_image_path=str(source_image),
             realphoto_watermark=bool(defaults.get("realphoto_watermark", False)) and route == "realphoto",
             style_lock_text=style_lock_text,
