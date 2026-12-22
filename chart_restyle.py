@@ -170,7 +170,8 @@ def redraw_chart(openai_client, rendered_path: Path, out_path: Path, *, model: s
                  style_lock_text: str = "", reference_path: str = "", sentence: str = "",
                  backdrop: int = 0, layout: int = 0) -> tuple:
     """描いたグラフを番組の絵柄に描き直して out_path に保存。(成功, エラー)。"""
-    from generator import _save_as_16_9, apply_backdrop, apply_board, full_bleed, openai_size_for
+    from generator import (_ACCENT_MARKS_RULE, _save_as_16_9, apply_backdrop, apply_board, full_bleed,
+                           limits_accent_marks, openai_size_for)
     from image_transport import consume_openai_image
     import base64
 
@@ -198,6 +199,9 @@ def redraw_chart(openai_client, rendered_path: Path, out_path: Path, *, model: s
         # 背景の色は段落ごと（スクリーンのある場面なので、場面の背景色として渡す）
         prompt += "\n\n" + apply_board(apply_backdrop(style_lock_text.strip(), "illustration", backdrop),
                                         "illustration")
+    if limits_accent_marks(style_lock_text):
+        prompt += "\n\n" + _ACCENT_MARKS_RULE  # 強調の線は1枚に1か所まで（2026-12-22）
+
     def save_response(response):
         datum = response.data[0] if response and response.data else None
         b64 = getattr(datum, "b64_json", None) if datum is not None else None
