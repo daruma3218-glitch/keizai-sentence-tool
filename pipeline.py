@@ -2142,6 +2142,11 @@ class SentencePipeline:
     # イラストを描き直す文字・数字の誤り（言い回しや構図の好みでは描き直さない）
     REDRAW_TAGS = frozenset({"unreadable_text", "factual_risk"})
 
+    def _stopped(self) -> bool:
+        """利用者がこの回を止めたか。見直しと描き直しは、止めた後には続けない（全数の見直しは数分かかる）。"""
+        import job_control
+        return job_control.requested(self.output_dir)
+
     def _review_all(self, items, call, on_verdict, label="見直し"):
         """items を並列で全部見直し、1枚ずつ on_verdict(t, v) に渡す。戻り値は確認できた枚数。
 
@@ -2164,10 +2169,16 @@ class SentencePipeline:
                 return call(t)
 
         checked = failed = 0
+        if self._stopped():
+            self._log("verify", f"止めた回なので、{label}は行いません（未確認のまま残します）")
+            return checked
         ex = ThreadPoolExecutor(max_workers=self.REVIEW_PARALLEL)
         try:
             futs = {ex.submit(one, t): t for t in items}
             for f in as_completed(futs, timeout=budget):
+                if self._stopped():
+                    self._log("verify", f"止めたので、{label}を途中で終えます（{checked}/{len(items)} 枚を確認。残りは未確認です）")
+                    break
                 try:
                     v = f.result()
                 except Exception as e:
@@ -2254,6 +2265,8 @@ class SentencePipeline:
         以前は描き直した絵を見直さず「再生成後の内容は未確認」のまま渡していた（「消費税２」で29枚）。
         それでも残った点は理由を付けて⚠にする。2回目の描き直しはしない（費用が膨らむのを防ぐ）。
         """
+        if self._stopped():
+            return  # 要修正の理由は付いている。描き直しは始めない
         gemini_key, openai_key = keys
         self._log("verify", f"{len(failures)} 枚を改善指示付きで描き直します")
         reasons = {t["index"]: v.get("reason", "") for t, v in failures}
@@ -2532,7 +2545,7 @@ class SentencePipeline:
         判定と合否の決め方は limb_qa.py（素材レポートの 9/24 の仕組みと同じ）。2回作り直しても崩れて
         いれば ⚠「腕・手の崩れ」で人の確認に回す。判定できなかった画像は作り直さない（費用だけかかる）。
         """
-        if not self.limb_check or not keys:
+        if not self.limb_check or not keys or self._stopped():
             return
         from concurrent.futures import ThreadPoolExecutor
         from generator import depicts_recurring_character

@@ -115,6 +115,29 @@ def test_one_image_never_stops_the_rest_but_a_dead_judge_does(tmp_path, monkeypa
     assert len(asked) < 15  # 全部を待たずに先へ進む
 
 
+def test_stopping_the_job_ends_the_review_without_new_images(tmp_path, monkeypatch):
+    import job_control
+    extra = diagrams(*range(11, 31))
+    pipe, results, targets, generated, seen = _setup_flag_check(
+        tmp_path, monkeypatch, {(n, 1): bad("数字が違う") for n in range(1, 31)}, extra_targets=extra)
+    real = verifier.verify_image
+
+    def stop_after_the_third(*a, **kw):
+        if len(seen) == 3:
+            job_control.request(pipe.output_dir)
+        time.sleep(0.01)
+        return real(*a, **kw)
+    monkeypatch.setattr(verifier, "verify_image", stop_after_the_third)
+    try:
+        pipe._verify_and_fix(results, targets, "g", "o")
+        pipe._flag_check_ai_images(results, targets, keys=("g", "o"))
+    finally:
+        job_control.clear(pipe.output_dir)
+    assert len(seen) < 12 and generated == []
+    assert {row["status"] for row in pipe._rows_state.values()} == {"ok"}
+    assert pipe._rows_state[1]["verify_status"] == "unverified"  # 見ていない絵を合格と言わない
+
+
 def test_the_time_limit_covers_every_image(tmp_path):
     pipe = _pipe(tmp_path)
     measured, spare = 25, 2  # 1枚25秒でも、3並列で2倍以上の余裕
@@ -123,10 +146,44 @@ def test_the_time_limit_covers_every_image(tmp_path):
         assert budget >= count * measured / pipe.REVIEW_PARALLEL * spare
 
 
-def test_resumed_images_are_reviewed_like_new_ones():
-    """再開で使い回した絵は作らないが、見直しの対象には入れる（run 本体の配線）。"""
-    source = Path(plmod.__file__).read_text(encoding="utf-8")
-    review = source[source.index("Phase 3b"):source.index("# Web 検索の完了を待つ。")]
-    assert "for t, fn in resumed_targets]" in review and "[t for t, _ in resumed_targets]" in review
-    for step in ("_verify_and_fix(", "_flag_check_ai_images(", "_check_limbs("):
-        assert f"self.{step}review_results, review_targets" in review
+def test_a_resumed_run_reviews_reused_images_and_demoted_charts(tmp_path, monkeypatch):
+    """run() を本当に通す。再開で使い回した絵（2・4）と、グラフにできず図解に回した絵（3）も見直す。"""
+    import json
+    import router
+    job = tmp_path / "job"
+    (job / "images").mkdir(parents=True)
+    routes = {1: "illustration", 2: "diagram", 3: "chart", 4: "illustration"}
+    rows = [{"no": n, "sentence": f"{n}つ目のテスト文章です。", "chapter_title": "第1章", "block_text": ""} for n in routes]
+    save = lambda name, value: (job / name).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")  # noqa: E731
+    (job / "manuscript.txt").write_text("て" * 200, encoding="utf-8")
+    save("split_result.json", {"analysis": {"title": "再開"}, "chapters": [{"title": "第1章", "blocks": []}],
+                               "rows": rows, "total_sentences": len(rows)})
+    save("routes.json", {str(n): {"route": route, "reason": "r"} for n, route in routes.items()})
+    save("prompts.json", {"rows": [{**r, "prompt": "p", "type": "diagram" if r["no"] == 3 else routes[r["no"]],
+                                    "allowed_terms": []} for r in rows]})
+    for n in (2, 4):
+        _png(job / "images" / f"{n}.png")
+    monkeypatch.setattr(plmod, "get_anthropic_client", lambda key="": type("C", (), {"with_options": lambda s, **k: s})())
+    monkeypatch.setattr(router, "extract_chart_specs", lambda *a, **k: {})  # 数字を抜き出せない → 図解に回る
+    drawn, seen = [], []
+
+    def generate(**kw):
+        drawn.append([p["index"] for p in kw["prompts"]])
+        for p in kw["prompts"]:
+            _png(Path(kw["output_dir"]) / f"{p['index']}.png")
+        return [{"index": p["index"], "filename": f"{p['index']}.png", "success": True, "type": p["type"],
+                 "prompt": "p", "error": ""} for p in kw["prompts"]]
+
+    def verify(client, path, *a, **kw):
+        seen.append(int(Path(path).stem))
+        return {"ok": True, "verified": True, "reason": "", "style_ok": True, "style_score": 5}
+    monkeypatch.setattr(plmod, "run_parallel_generation", generate)
+    monkeypatch.setattr(verifier, "verify_image", verify)
+    pipe = plmod.SentencePipeline(manuscript_text="て" * 200, output_dir=job, provider="nanobanana", gemini_key="dummy",
+                                  verify_diagrams=True, web_image_count=0, route_mode="auto", resume=True,
+                                  beat_mode=False, coverage_mode="scene", chart_engine="render")
+    pipe.run()
+    assert sorted(sum(drawn, [])) == [1, 3]  # 使い回した絵は作り直さない
+    assert sorted(seen) == [1, 2, 3, 4]
+    saved = {r["no"]: r["verify_status"] for r in json.loads((job / "rows_progress.json").read_text(encoding="utf-8"))["rows"]}
+    assert saved == dict.fromkeys(routes, "pass")
