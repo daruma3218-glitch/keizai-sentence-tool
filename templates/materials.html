@@ -79,8 +79,8 @@
 <p class="hint history-note">従来のセンテンスで作った制作履歴も表示しています。生成済みは、素材選びの前の段階です。</p>
 {% else %}<div class="empty history-empty"><span aria-hidden="true">▧</span><strong>最初の素材を作りましょう</strong><p class="hint">原稿を入れると、ここに制作の続きが保存されます。{% if selected == 'russia' %}<br>従来の図解は「過去の図解を編集」から開けます。{% endif %}</p><button class="button dark" type="button" data-open-project>＋ 新しく作る</button></div>{% endif %}
 {% if history.drafts %}
-<section class="draft-list"><h3>原稿を入れる案件 <span class="count">{{ history.drafts | length }} 件</span></h3>
-{% for p in history.drafts %}<article class="draft-row"><div><h3>{{ p.title }}</h3><p class="hint">{% if p.missing_jobs %}過去の制作データが見つかりません。案件の設定は保存されています。{% else %}案件を作成済み · 原稿の入力待ち{% endif %}</p></div><a class="button compact" href="/?channel_id={{ p.source_channel_id }}&amp;project_id={{ p.project_id }}">原稿を入れる →</a></article>{% endfor %}
+<section class="draft-list"><h3>原稿を入れる案件 <span id="draft-count" class="count">{{ history.drafts | length }} 件</span></h3>
+{% for p in history.drafts %}<article class="draft-row"><div><h3>{{ p.title }}</h3><p class="hint">{% if p.missing_jobs %}過去の制作データが見つかりません。案件の設定は保存されています。{% else %}案件を作成済み · 原稿の入力待ち{% endif %}</p></div><div class="draft-actions">{% if p.removable %}<button type="button" class="text-button remove-project" data-project-id="{{ p.project_id }}" data-project-title="{{ p.title }}" aria-label="「{{ p.title }}」を削除">削除</button>{% endif %}<a class="button compact" href="/?channel_id={{ p.source_channel_id }}&amp;project_id={{ p.project_id }}">原稿を入れる →</a></div></article>{% endfor %}
 </section>{% endif %}
 </div>
 <dialog id="new-project-dialog" aria-labelledby="new-project-title"><form id="new-project" class="panel new-project" data-channel="{{ selected }}">
@@ -107,9 +107,10 @@
 </form></dialog>
 </section>
 <dialog id="resume-dialog" aria-labelledby="resume-heading"><div class="dialog-heading"><h2 id="resume-heading">残りの生成を再開</h2><button class="icon-button" type="button" data-close-resume aria-label="閉じる">×</button></div><p id="resume-title"></p><p class="hint">保存済みで再利用できる素材は残し、保存された設定で残りの処理を再開します。途中で画像を保存できなかった処理は、もう一度生成します。追加の画像生成には利用料金が発生します。</p><div class="actions"><button class="button" type="button" data-close-resume>戻る</button><button id="confirm-resume" class="button dark" type="button">残りの生成を開始</button></div></dialog>
+<dialog id="remove-dialog" aria-labelledby="remove-heading"><div class="dialog-heading"><h2 id="remove-heading">この案件を削除しますか？</h2><button class="icon-button" type="button" data-close-remove aria-label="閉じる">×</button></div><p id="remove-title"></p><p class="hint">消えるのは、案件の題名と設定です。この案件には、作った素材は残っていません。ほかの案件には影響しません。</p><div class="actions"><button class="button" type="button" data-close-remove>戻る</button><button id="confirm-remove" class="button dark" type="button">削除する</button></div></dialog>
 {% else %}
 <div class="welcome-note"><span>01</span><div><strong>まずはチャンネルを選んでください。</strong><p class="subtle">過去の制作履歴と「続きから」を開けます。新しい案件も同じ場所から。</p></div></div>
 {% endif %}
 <footer>素材の採用情報は、原稿とセットでAI編集へ渡せます。動画の確認・最終承認は編集後に行います。</footer>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='material_home.js', v='20261221') }}"></script><script src="{{ url_for('static', filename='material_queue.js', v='20261214') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='material_home.js', v='20261222') }}"></script><script src="{{ url_for('static', filename='material_queue.js', v='20261214') }}"></script>{% endblock %}

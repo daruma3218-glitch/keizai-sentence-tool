@@ -135,7 +135,8 @@ def index(module, channel_id):
     drafts = []
     for project in projects:
         if not present.intersection(project["jobs"]):
-            drafts.append({**project, "missing_jobs": bool(project["jobs"])})
+            drafts.append({**project, "missing_jobs": bool(project["jobs"]),
+                           "removable": not store.jobs_left(module.OUTPUT_ROOT, project["jobs"])})
     drafts.sort(key=lambda item: item["created_at"], reverse=True)
     return {"jobs": jobs, "drafts": drafts, "warning": bool(issues),
             "unfinished": sum(item["bucket"] == "unfinished" for item in jobs),

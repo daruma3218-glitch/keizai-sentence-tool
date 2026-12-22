@@ -124,6 +124,30 @@ document.getElementById('confirm-resume')?.addEventListener('click', async event
   } catch (error) { Studio.notice(error.message, true); button.disabled = false; }
 });
 
+const removeDialog = document.getElementById('remove-dialog');
+let removeButton = null;
+document.querySelectorAll('.remove-project').forEach(button => button.addEventListener('click', () => {
+  removeButton = button;
+  document.getElementById('remove-title').textContent = button.dataset.projectTitle;
+  removeDialog.showModal();
+}));
+document.querySelectorAll('[data-close-remove]').forEach(button => button.addEventListener('click', () => removeDialog.close()));
+document.getElementById('confirm-remove')?.addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await Studio.api('/api/material-projects/' + encodeURIComponent(removeButton.dataset.projectId), {method:'DELETE'});
+    const list = document.querySelector('.draft-list');
+    removeButton.closest('.draft-row').remove();
+    const left = list.querySelectorAll('.draft-row').length;
+    document.getElementById('draft-count').textContent = left + ' 件';
+    list.hidden = !left;
+    Studio.notice('「' + removeButton.dataset.projectTitle + '」を削除しました。');
+  } catch (error) { Studio.notice(error.message, true); }
+  removeDialog.close();
+  button.disabled = false;
+});
+
 const projectDialog = document.getElementById('new-project-dialog');
 document.querySelectorAll('[data-open-project]').forEach(button => button.addEventListener('click', () => projectDialog.showModal()));
 document.querySelector('[data-close-project]')?.addEventListener('click', () => projectDialog.close());

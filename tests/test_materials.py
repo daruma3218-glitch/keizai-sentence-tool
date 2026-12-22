@@ -865,6 +865,66 @@ def test_unreadable_history_keeps_other_jobs_and_missing_jobs_keep_project(studi
     assert "/materials/jobs/removed-job" not in response.text
 
 
+def test_only_a_project_without_any_job_can_be_removed(studio):
+    """「原稿を入れる案件」の削除（2026-12-22 社長「枠も消せるようにして」）。素材のある案件は消せない。"""
+    import material_history
+    client, headers, root = studio
+    d, used, _ = make_job(root)
+    empty = store.create_project(root, "economy", "試験の枠", {"style_lock": True}, "https://trello.com/c/AbCd1234")
+    other = store.create_project(root, "economy", "残す枠", {})
+    url = "/api/material-projects/"
+    before = {str(p): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    assert client.delete(url + empty["project_id"]).status_code == 403  # 画面からの操作だけ
+    refused = client.delete(url + used["project_id"], headers=headers)
+    assert refused.status_code == 409 and "制作した回が残っている" in refused.get_json()["error"]
+    for bad in ("nothing", "..%2Foutput", "ms-"):
+        assert client.delete(url + bad, headers=headers).status_code in (404, 409)
+    assert before == {str(p): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    html = client.get("/materials?channel=economy").text
+    assert html.count("remove-project") == 2 and f'data-project-id="{used["project_id"]}"' not in html
+    assert client.delete(url + empty["project_id"], headers=headers).get_json()["ok"] is True
+    assert [p["project_id"] for p in material_history.index(appmod, "economy")["drafts"]] == [other["project_id"]]
+    kept = root / "material_projects" / "removed" / (empty["project_id"] + ".json")
+    assert store.read(kept) == empty  # 控えから戻せる
+    assert client.delete(url + empty["project_id"], headers=headers).status_code == 409
+    again = store.create_project(root, "economy", "作り直し", {}, "https://trello.com/c/AbCd1234")
+    assert again["title"] == "作り直し" and again["jobs"] == []  # 同じカードから、また始められる
+
+
+def test_a_project_can_be_removed_after_its_jobs_are_deleted_but_not_while_archived(studio):
+    import material_history
+    import shutil
+    client, headers, root = studio
+    d, project, _ = make_job(root, name="20260801_121314_abcdef")
+    url = "/api/material-projects/" + project["project_id"]
+    marker = material_history.production_history.marker(d)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}", encoding="utf-8")  # 一覧から隠した回。素材はまだある
+    draft = material_history.index(appmod, "economy")["drafts"][0]
+    assert draft["missing_jobs"] and not draft["removable"]
+    assert "remove-project" not in client.get("/materials?channel=economy").text
+    assert client.delete(url, headers=headers).status_code == 409
+    marker.unlink()
+    shutil.rmtree(d)
+    assert material_history.index(appmod, "economy")["drafts"][0]["removable"]
+    assert client.delete(url, headers=headers).status_code == 200
+    assert not material_history.index(appmod, "economy")["drafts"]
+
+
+def test_starting_a_job_while_its_project_is_removed_leaves_no_broken_job(studio, monkeypatch):
+    client, headers, root = studio
+    project = store.create_project(root, "economy", "同時に消えた枠", appmod.get_channel("keizai")["defaults"])
+    bind = store.bind_job
+    monkeypatch.setattr(store, "bind_job", lambda *a: (store.remove_project(root, project["project_id"]), bind(*a))[1])
+    monkeypatch.setattr(appmod, "resolve_channel_keys", lambda ch: {"gemini": "dummy", "openai": "dummy"})
+    monkeypatch.setattr(appmod.threading, "Thread", lambda *a, **k: pytest.fail("生成を始めない"))
+    response = client.post("/start", headers=headers, data={
+        "channel_id": "keizai", "project_id": project["project_id"], "manuscript_text": "価格の話です。" * 20})
+    assert response.status_code == 409 and "削除されました" in response.get_json()["error"]
+    assert not list(appmod.OUTPUT_DIR.iterdir())
+
+
 def test_history_keeps_jobs_beyond_old_thirty_item_limit(studio):
     import material_history
     client, _, root = studio

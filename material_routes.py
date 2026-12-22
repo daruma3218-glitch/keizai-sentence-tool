@@ -239,6 +239,12 @@ def register(module):
                                                   "material_revision", "source_job_status", "missing", "cost")})
         return jsonify(project={k: v for k, v in p.items() if k != "profile"}, jobs=progress)
 
+    @bp.route("/api/material-projects/<project_id>", methods=["DELETE"])
+    @module.login_required
+    def remove_project(project_id):
+        removed = store.remove_project(module.OUTPUT_ROOT, project_id)
+        return jsonify(ok=True, project_id=removed["project_id"])
+
     @bp.route("/materials/jobs/<job_id>")
     @module.login_required
     def library(job_id):

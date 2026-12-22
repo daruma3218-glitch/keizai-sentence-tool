@@ -143,6 +143,24 @@ def create_project(output_root, channel_id, title, defaults, trello_url=""):
         return result
 
 
+def jobs_left(output_root, jobs):
+    """案件の回のうち、制作データが残っているもの（倉庫へ移して一覧から隠した回も含む）。"""
+    return [j for j in jobs if isinstance(j, str) and ID.fullmatch(j) and (Path(output_root) / "output" / j).exists()]
+
+
+def remove_project(output_root, project_id):
+    """制作した回が残っていない案件だけを消す。題名と設定は removed/ に控える（元の場所へ戻せば復活する）。"""
+    with LOCK:
+        project = get_project(output_root, project_id)
+        if jobs_left(output_root, project["jobs"]):
+            raise ValueError("この案件には制作した回が残っているため、削除できません。画面を再読み込みしてください")
+        path = project_file(output_root, project_id)
+        kept = path.parent / "removed" / path.name
+        kept.parent.mkdir(exist_ok=True)
+        path.replace(kept)
+        return project
+
+
 def bind_job(output_root, job_dir, project):
     with LOCK:
         latest = get_project(output_root, project["project_id"])

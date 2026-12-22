@@ -182,6 +182,7 @@ estimated_start は既存の文字数からの推定。ナレーションに同�
 ## 保存・検証
 
 - DATA_DIR/material_projects/*.json：案件とジョブの対応、設定の写し
+- **案件の削除（2026-12-22）**：制作履歴の下「原稿を入れる案件」の「削除」から。制作した回が1つも残っていない案件だけ消せる（倉庫へ移して一覧から隠した回がある案件は、ボタンを出さず、直接の要求も断る）。題名と設定は `material_projects/removed/` に控え、元の場所へ戻せば復活する。
 - DATA_DIR/output/<job>/material_context.json：案件と生成設定
 - 同 material_library.json, material_previous.json：候補と採用履歴、1操作を戻す状態
 - 同 `material_assets/` に固定した候補を保存。手直し・取り込みなどの作業ファイルは処理専用の一時フォルダーで扱い、成功・失敗とも処理を抜ける際に片付ける。従来の `material_operations/` には書き込まない。

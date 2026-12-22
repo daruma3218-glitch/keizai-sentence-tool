@@ -5,7 +5,7 @@ import sys
 import threading
 from pathlib import Path
 
-from flask import Flask, render_template, request
+from flask import Flask, jsonify, render_template, request
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
@@ -26,9 +26,16 @@ def home():
                  action="候補を確認", resumable=False, trello_url="") for i in range(1, 26)]
     if request.args.get("empty"):
         rows = []
+    drafts = [dict(project_id=f"ms-{i}", title=title, source_channel_id="keizai", missing_jobs=i == 1, removable=i != 3)
+              for i, title in enumerate(["試しに作った、とても長い題名の案件がスマホの幅でも読めるかを確かめるための枠", "断られる枠", "素材が残る枠"], 1)] if request.args.get("drafts") else []
     return render_template("materials.html", csrf="fixture", channels=CHANNELS, selected=request.args.get("channel"),
-                           history=dict(jobs=rows, unfinished=13, completed=12, warning=False, drafts=[]), board=BOARD,
+                           history=dict(jobs=rows, unfinished=13, completed=12, warning=False, drafts=drafts), board=BOARD,
                            prefill_title="", prefill_trello="")
+
+
+@app.delete("/api/material-projects/<project_id>")
+def remove(project_id):
+    return jsonify(ok=True) if project_id == "ms-1" else (jsonify(error="この案件には制作した回が残っています"), 409)
 
 
 @app.get("/api/material-generation-board")
@@ -91,7 +98,29 @@ def main(output):
                     page.goto(origin + "/materials?channel=economy&empty=1")
                     expect(page.get_by_text("最初の素材を作りましょう")).to_be_visible()
                     assert not errors and not writes, (errors, writes)
-                    results.append(dict(width=width, history=25, writes=0, errors=0, checks="multiword/fullwidth/filter/reset/restore/keyboard/dialog/empty/overflow"))
+                    page.goto(origin + "/materials?channel=economy&drafts=1")
+                    buttons = page.locator(".remove-project")
+                    expect(buttons).to_have_count(2)
+                    buttons.first.scroll_into_view_if_needed()
+                    page.screenshot(path=str(output / f"material-drafts-{width}.png"))
+                    buttons.first.click()
+                    expect(page.locator("#remove-title")).to_contain_text("試しに作った")
+                    page.screenshot(path=str(output / f"material-remove-{width}.png"))
+                    page.locator("#remove-dialog .actions [data-close-remove]").click()
+                    expect(page.locator(".draft-row")).to_have_count(3)
+                    assert not writes
+                    buttons.first.click()
+                    page.locator("#confirm-remove").click()
+                    expect(page.locator(".draft-row")).to_have_count(2)
+                    expect(page.locator("#draft-count")).to_have_text("2 件")
+                    expect(page.locator("#notice")).to_contain_text("削除しました")
+                    buttons.first.click()
+                    page.locator("#confirm-remove").click()
+                    expect(page.locator("#notice")).to_contain_text("制作した回が残っています")
+                    expect(page.locator(".draft-row")).to_have_count(2)
+                    assert [u.rsplit("/", 1)[1] for u in writes] == ["ms-1", "ms-2"] and not errors, (errors, writes)
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+                    results.append(dict(width=width, history=25, writes=2, errors=0, checks="multiword/fullwidth/filter/reset/restore/keyboard/dialog/empty/overflow/remove-project"))
                     context.close()
             finally:
                 browser.close()

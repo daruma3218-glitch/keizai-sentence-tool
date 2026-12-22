@@ -1577,7 +1577,11 @@ def start_job():
     job_dir = OUTPUT_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     if material_project:
-        context = material_store.bind_job(OUTPUT_ROOT, job_dir, material_project)
+        try:
+            context = material_store.bind_job(OUTPUT_ROOT, job_dir, material_project)
+        except ValueError:  # 開始を押した瞬間に、ほかの人がこの案件を削除した
+            shutil.rmtree(job_dir, ignore_errors=True)
+            return jsonify(error="この案件は削除されました。原稿を控えてから、制作履歴の「新しく作る」で作り直してください。"), 409
         context["generation_settings"] = dict(
             provider=provider, openai_image_model=openai_model, openai_quality=openai_quality,
             style_preset=style_preset, worldview_desc=worldview_desc, worldview_mode=worldview_on,
