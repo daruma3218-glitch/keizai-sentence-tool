@@ -445,34 +445,6 @@ def instruction_edit_prompt(instruction: str) -> str:
             f"{_INSTRUCTION_EDIT_SUFFIX}")
 
 
-# 強調の線（黄色の「ちょんちょん」）は1枚に1か所まで（2026-12-22 カラクリの Sayumi さん「黄色のちょんちょんが
-# めっちゃ出ます。画像内で最も強調すべき1か所のみか、入れないように」）。
-# 指示文で頼んでいないのに画像AIが見出し・先生の頭・看板・建物の横へ自分で足し、手直しでは元画像の線を
-# まねて新しい要素にも増やしていた（「消費税２」№137: 初回は「平均」の1か所 → 手直しで見出しと先生にも）。
-# 案件は作成時の worldview_desc を保存しているため、channels.json でなくここで足す（作成済みの回にも効く）。
-_ACCENT_MARKS = (
-    "short radiating tick lines (often yellow), sparkles, shine or burst strokes drawn beside or around "
-    "something to make it pop"
-)
-_ACCENT_MARKS_RULE = (
-    f"ACCENT MARKS ({_ACCENT_MARKS}): at most ONE element in the whole image may have them, and only the "
-    "single most important one (the key number or the conclusion), as one small group. If no element is "
-    "clearly the key point, draw none. Everything else stays clean: no accent marks beside the title, the "
-    "professor, other people's heads, signs, buildings, products, icons or arrows. Show any other emphasis "
-    "with size, color and placement. This overrides sparkle, glow or burst wording in the content above, "
-    "unless an \"Editor request\" asks for these marks. \"?\" and \"!\" symbols are not accent marks."
-)
-_ACCENT_MARKS_EDIT_RULE = (
-    f"ACCENT MARKS ({_ACCENT_MARKS}): do not add any, not even to match ones already in the image, unless the "
-    "REQUESTED CHANGE asks for them. Leave the existing ones as they are unless the request is about them."
-)
-
-
-def limits_accent_marks(style_lock_text: str) -> bool:
-    """強調の線を絞るチャンネルか（先生の出るカラクリの世界観ロック）。ほかのチャンネルの指示は変えない。"""
-    return "THE PROFESSOR" in (style_lock_text or "")
-
-
 _PHOTO_EDIT = (
     "Use the FIRST image as the base. Preserve photographic detail and perspective wherever present. "
     "Keep existing charts, axes, values and labels intact. Keep any added illustration distinct from "
@@ -891,7 +863,6 @@ def _build_full_prompt(
         "CHANNEL ART STYLE (mandatory for every image of this channel; it overrides any style, "
         "medium, lighting or color words in the content below):\n"
         f"{lock}\n\n{body}\n\n"
-        + (f"{_ACCENT_MARKS_RULE}\n\n" if limits_accent_marks(lock) else "") +
         "STYLE CHECK: The finished image must follow the CHANNEL ART STYLE above, with the same "
         "look, outlines, palette and character design as every other image of this channel. "
         "If the content above asks for a different look (photo, 3D, painterly, anime, watercolor "
@@ -1335,8 +1306,6 @@ class ParallelImageGenerator:
             full_photo = (photo_edit or (self.is_russia and prompt_type == "realphoto")) and not self.region_edit
             if instruction_edit:
                 full_prompt = instruction_edit_prompt(prompt_entry["edit_instruction"])
-                if limits_accent_marks(self.style_lock_text):
-                    full_prompt += "\n\n" + _ACCENT_MARKS_EDIT_RULE
                 if photo_edit:
                     full_prompt = _PHOTO_EDIT + "\n\n" + full_prompt
             else:
