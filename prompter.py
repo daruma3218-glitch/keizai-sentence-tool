@@ -18,7 +18,7 @@ from channel_styles import is_otona_style, is_suasi_style
 from suasi_pose import POSE_PLANNING_INSTRUCTION, select_pose
 
 
-# 画像プロンプト・図解設計（blueprint）は Claude Opus 5.5 のサブスクCLI（high）を使う。
+# 画像プロンプト・図解設計（blueprint）は Claude Opus 5.6 のサブスクCLI（high）を使う（2026-12-22 社長「5.6 に替える」で 5.5 から）。
 # 「図解の内容が文とズレる」対策の本丸はこの工程のため、上位モデルの効果が最も大きい。
 # 2026-12-08: 「ステルス値上げ」10場面を同じ指示・同じ画像設定（2.6 Flare High）で比べ、モデル名を伏せた判定
 # （Claude・GPT の2者）でそのまま使える図が ASTRA 4〜5枚・Opus 7枚・Gemini 4 Neon 3〜6枚。Opus は1バッチも
@@ -26,7 +26,7 @@ from suasi_pose import POSE_PLANNING_INSTRUCTION, select_pose
 # （社長「OPUSとNEONを使った方がよくなる」・検査→設定変更まで依頼。比較 outputs/sozai-composer-compare-20261208/）。
 # Claude が使えない時は subscription_runtime が Codex（gpt-6-astra）へ自動で切り替える。
 # 環境変数 PROMPTER_MODEL で変更可（例: PROMPTER_MODEL=gpt-6-astra で従来に戻す）。
-CLAUDE_MODEL = os.environ.get("PROMPTER_MODEL", "").strip() or "claude-opus-5-5"
+CLAUDE_MODEL = os.environ.get("PROMPTER_MODEL", "").strip() or "claude-opus-5-6"
 # 考える量。既定 high。環境変数 PROMPTER_EFFORT=xhigh で上げられる（2026-12-08 社長「xhighにできるようにも」）。
 # Opus 5.5 の xhigh は 5場面 66〜102秒・8場面 120秒（同じ場面の high は5場面 48〜50秒）＝high の約1.4〜2倍の時間。
 # 共通の仕組み（subscription_runtime）は Opus 5.x・Fable 5.x の時だけ xhigh を通し、ほかのモデルは high に下げる。

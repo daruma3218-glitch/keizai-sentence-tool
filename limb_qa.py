@@ -6,7 +6,7 @@
 
 大人の学び直しTVの素材レポート（2026-09-24「腕の生成がミスっているイラストが残っているのはダメ」）と
 同じやり方:
-- 判定役は Opus 5.5 と GPT-6.3 Astra。PC のサブスクCLIで同時に（従量APIへは切り替えない）。
+- 判定役は Opus 5.6（2026-12-22 に 5.5 から）と GPT-6.3 Astra。PC のサブスクCLIで同時に（従量APIへは切り替えない）。
   1つだけだと見逃しがあった（素材レポートの実測で Sol が8回中1回見逃し、Opus が止めた）
 - 判定役には「人物ごとの手の位置と、袖をたどった先（右肩・左肩・胸・首）」だけを答えさせ、
   合否はコードで決める: 手が3つ以上／胸や首から生えた腕／同じ肩から2本／明らかな崩れの指摘
@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional
 from safe_images import open_image
 
-JUDGES = (("claude-opus-5-5", "medium"), ("gpt-6.3-astra", "medium"))
+JUDGES = (("claude-opus-5-6", "medium"), ("gpt-6.3-astra", "medium"))
 JUDGE_TIMEOUT = 180
 LABEL = "先生の手足の検品"
 FIX_HINT = ("Every person has exactly two arms and two hands, each coming from a shoulder. "

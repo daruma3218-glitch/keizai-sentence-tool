@@ -18,7 +18,7 @@ TWO_ARMS = {"figures": [{"who": "先生", "hands": [
 
 
 def test_subscription_judges():
-    assert JUDGES == (("claude-opus-5-5", "medium"), ("gpt-6.3-astra", "medium"))
+    assert JUDGES == (("claude-opus-5-6", "medium"), ("gpt-6.3-astra", "medium"))
 
 
 def test_three_hands_fail():
@@ -60,7 +60,7 @@ def test_check_limbs_asks_both_judges_with_images(tmp_path):
 
     def fake_generate(system, prompt, **kw):
         calls.append(kw)
-        data = THREE_ARMS if kw["model"] == "claude-opus-5-5" else TWO_ARMS
+        data = THREE_ARMS if kw["model"] == "claude-opus-5-6" else TWO_ARMS
         return json.dumps(data, ensure_ascii=False), {}
 
     result = check_limbs(img, str(ref), generate=fake_generate)
@@ -95,7 +95,7 @@ def test_one_judge_failing_is_silent_and_other_judge_decides(tmp_path):
 
     def fake_generate(system, prompt, **kw):
         calls.append(kw)
-        if kw["model"] == "claude-opus-5-5":
+        if kw["model"] == "claude-opus-5-6":
             raise _Stopped("primary_cli_unavailable")
         return json.dumps(TWO_ARMS, ensure_ascii=False), {}
 
