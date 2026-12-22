@@ -1,7 +1,7 @@
 'use strict';
 
 // The original is a candidate. A second file is a reference for this edit only.
-window.MaterialPhoto = function ({getData, cardSrc, onMode}) {
+window.MaterialPhoto = function ({getData, cardSrc, loadCards, onMode}) {
   const $ = id => document.getElementById(id);
   const dialog = $('variant-dialog'), modes = $('photo-modes'), from = $('combine-from');
   const mainFile = $('image-file'), secondFile = $('combine-file'), instruction = $('instruction');
@@ -92,7 +92,7 @@ window.MaterialPhoto = function ({getData, cardSrc, onMode}) {
       button.type = 'button';
       button.className = 'reuse-option';
       button.setAttribute('aria-pressed', 'false');
-      img.loading = 'lazy'; img.src = cardSrc(c); img.alt = '';
+      img.dataset.cardSrc = cardSrc(c); img.alt = '';
       label.textContent = (ids.includes(c.id) ? '採用中 · ' : '') + c.label;
       button.append(img, label);
       button.addEventListener('click', () => {
@@ -102,6 +102,7 @@ window.MaterialPhoto = function ({getData, cardSrc, onMode}) {
       });
       grid.append(button);
     }
+    loadCards(grid);
   }
   from.addEventListener('change', changeReference);
   function mode(kind) {

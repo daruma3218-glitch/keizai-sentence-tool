@@ -99,7 +99,55 @@
       offset:Number.isFinite(value.offset) ? Math.max(-5000, Math.min(5000, value.offset)) : 0,
       y:Number.isFinite(value.y) ? Math.max(0, value.y) : 0};
   }
-  const api = {mode, chapter, state, reviewOf, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates};
+  // Browsers can queue many lazy images at once during a jump or a redraw.
+  // Share two requests across the list, grid and pickers. Originals are separate.
+  function previewLoader() {
+    const pending = new Set(), watched = new Set(), active = new Set();
+    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (!watched.has(target)) continue;
+        if (isIntersecting) pending.add(target);
+        else pending.delete(target);
+      }
+      pump();
+    }, {rootMargin:'400px 0px'});
+    function forget(img) {
+      observer?.unobserve(img);
+      watched.delete(img);
+      pending.delete(img);
+    }
+    function watch(img) {
+      if (!img.isConnected) return;
+      watched.add(img);
+      if (observer) observer.observe(img);
+      else pending.add(img);
+    }
+    function pump() {
+      for (const img of pending) {
+        if (active.size >= 2) break;
+        forget(img);
+        if (!img.isConnected) continue;
+        active.add(img);
+        img.onload = img.onerror = event => {
+          img.onload = img.onerror = null;
+          active.delete(img);
+          const retries = Number(img.dataset.retries || 0);
+          if (event.type === 'error' && img.isConnected && retries < 3) {
+            img.dataset.retries = String(retries + 1);
+            setTimeout(() => { watch(img); pump(); }, 1000 * 2 ** retries + Math.random() * 300);
+          }
+          pump();
+        };
+        img.src = img.dataset.cardSrc;
+      }
+    }
+    return container => {
+      for (const img of watched) if (!img.isConnected) forget(img);
+      for (const img of container.querySelectorAll('img[data-card-src]:not([src])')) watch(img);
+      pump();
+    };
+  }
+  const api = {mode, chapter, state, reviewOf, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates, previewLoader};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MaterialView = api;
 })(typeof window === 'object' ? window : {});

@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import Blueprint, jsonify, redirect, render_template, request, send_file, session
+from flask import Blueprint, Response, jsonify, redirect, render_template, request, send_file, session
 from PIL import Image, ImageOps
 
 import material_autoreview
@@ -39,6 +39,33 @@ from image_files import STORAGE_FULL
 
 IMAGE_SLOTS = threading.BoundedSemaphore(REQUEST_CAPACITY)
 ACTIVE = {}
+# Gunicorn has eight threads. Even many open lists must leave room for edits
+# and health probes while the single memory-heavy image slot is occupied.
+_CARD_SLOTS = threading.BoundedSemaphore(4)
+_INDEX_LOCK = threading.Lock()
+
+
+class _CardBusy(Exception):
+    pass
+
+
+@lru_cache(maxsize=4)
+def _asset_index(d, inode, mtime_ns, size):
+    """Only retain asset references. JSON saves replace the file atomically."""
+    lib = store.load_library(d)
+    return {item["id"]: (item["filename"], item["sha256"])
+            for items in lib["candidates"].values() for item in items}
+
+
+def _asset_reference(d, candidate_id):
+    # Serialize cold reads, not image conversion. A changed or removed library
+    # must take effect before a previously cached image can be revalidated.
+    with _INDEX_LOCK:
+        try:
+            st = (d / "material_library.json").stat()
+        except FileNotFoundError:
+            return None
+        return _asset_index(d, st.st_ino, st.st_mtime_ns, st.st_size).get(candidate_id)
 
 
 @lru_cache(maxsize=48)
@@ -46,6 +73,8 @@ def _card_image(path, size, mtime_ns, digest):
     """Bound the cache to 6 MiB of encoded data. Never store previews on the job disk."""
     if size <= 32 * 1024:
         return None
+    if not _CARD_SLOTS.acquire(blocking=False):
+        raise _CardBusy  # lru_cache must not remember temporary overload.
     try:
         with image_slot(), open_image(path) as image:
             if image.width * image.height > 6_000_000 or getattr(image, "is_animated", False):
@@ -58,6 +87,8 @@ def _card_image(path, size, mtime_ns, digest):
                 return out.getvalue()
     except (OSError, ValueError, KeyError, Image.DecompressionBombError):
         pass  # The original asset remains usable even when a decoder cannot build a preview.
+    finally:
+        _CARD_SLOTS.release()
     return None
 
 
@@ -422,21 +453,33 @@ def register(module):
     @module.login_required
     def asset(job_id, candidate_id):
         d = job(job_id)
-        lib = store.load_library(d)
-        found = next((c for values in lib["candidates"].values() for c in values if c["id"] == candidate_id), None)
+        found = _asset_reference(d, candidate_id)
         if not found:
             raise ValueError("画像が見つかりません")
-        path = store.safe_path(d, found["filename"])
+        filename, digest = found
+        path = store.safe_path(d, filename)
         if request.args.get("view") == "card":
             stat = path.stat()
-            data = _card_image(path, stat.st_size, stat.st_mtime_ns, found["sha256"])
-            if data:
-                response = send_file(io.BytesIO(data), mimetype="image/webp", conditional=True,
-                                     etag="card-v1-" + found["sha256"], max_age=3600)
-                response.cache_control.public = False
-                response.cache_control.private = True
-                return response
-        return send_file(path, conditional=True, max_age=3600)
+            etag = "card-v1-" + digest
+            # Snapshot filenames are content-addressed. Check the validator
+            # after authentication and lookup, before decoding or queuing.
+            if request.if_none_match.contains_weak(etag):
+                response = Response(status=304)
+                response.set_etag(etag)
+                response.cache_control.max_age = 3600
+            else:
+                try:
+                    data = _card_image(path, stat.st_size, stat.st_mtime_ns, digest)
+                except _CardBusy:
+                    return Response(status=429, headers={"Retry-After": "1", "Cache-Control": "no-store"})
+                response = (send_file(io.BytesIO(data), mimetype="image/webp", conditional=True,
+                                      etag=etag, max_age=3600) if data else
+                            send_file(path, conditional=True, max_age=3600))
+        else:
+            response = send_file(path, conditional=True, max_age=3600)
+        response.cache_control.public = False
+        response.cache_control.private = True
+        return response
 
     def draw_images(output, prompts, *, channel_id, defaults, keys, provider, route, locked, reference=None,
                     source_path=None, **extra):

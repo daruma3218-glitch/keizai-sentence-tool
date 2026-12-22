@@ -160,7 +160,7 @@ def test_heartbeat_proof_cannot_affect_liveness(monkeypatch):
     assert seen == ["opaque"]
 
 
-def test_only_list_uses_small_private_previews(studio):
+def test_only_list_uses_small_private_previews(studio, monkeypatch):
     client, _, root = studio
     d, _, tiny = make_job(root)
     path = d / "images" / "large.png"
@@ -181,7 +181,16 @@ def test_only_list_uses_small_private_previews(studio):
     with Image.open(io.BytesIO(small.data)) as image:
         assert image.size == (640, 360) and image.mode == "RGBA"
     conditional = {"If-None-Match": small.headers["ETag"]}
-    assert client.get(url + "?view=card", headers=conditional).status_code == 304
+    # A list can contain hundreds of images. Revalidation after eviction or a
+    # worker restart must not need an image slot, even with a weak validator.
+    material_routes._card_image.cache_clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(material_routes, "_card_image", lambda *args: pytest.fail("re-encoded unchanged card"))
+        for prefix in ("", "W/"):
+            cached = client.get(url + "?view=card", headers={"If-None-Match": prefix + small.headers["ETag"]})
+            assert cached.status_code == 304 and not cached.data
+            assert cached.headers["ETag"] == small.headers["ETag"] and cached.cache_control.private
+    assert client.get(url + "?view=card", headers={"If-None-Match": '"old"'}).data == small.data
     assert client.get(url, headers=conditional).data == path.read_bytes()
     assert client.get("/materials/asset/sample/" + tiny["id"] + "?view=card").data == (d / tiny["filename"]).read_bytes()
     assert files == {p: p.stat().st_size for p in d.rglob("*") if p.is_file()}
@@ -189,6 +198,51 @@ def test_only_list_uses_small_private_previews(studio):
     with client.session_transaction() as session:
         session.clear()
     assert client.get(url + "?view=card").status_code != 200
+    assert client.get(url + "?view=card", headers=conditional).status_code not in (200, 304)
+
+
+def test_card_lookup_tracks_atomic_library_replacement(studio, monkeypatch):
+    client, _, root = studio
+    d, _, item = make_job(root)
+    url = "/materials/asset/sample/" + item["id"] + "?view=card"
+    original = store.load_library
+    loads = []
+    def counted(path):
+        loads.append(path)
+        return original(path)
+    monkeypatch.setattr(store, "load_library", counted)
+    for _ in range(3):
+        with client.get(url) as response:
+            assert response.status_code == 200 and response.cache_control.private
+    assert loads == [d]
+    lib = original(d)
+    lib["candidates"].clear()
+    store.commit_library(d, lib, "test")
+    assert client.get(url, headers={"If-None-Match": '"card-v1-' + item["sha256"] + '"'}).status_code == 409
+    assert loads == [d, d]
+
+
+def test_card_pressure_leaves_room_for_original_and_probe(studio, monkeypatch):
+    import threading
+    from PIL.PngImagePlugin import PngInfo
+    client, _, root = studio
+    d, _, _ = make_job(root)
+    path = d / "images" / "full.png"
+    metadata = PngInfo()
+    metadata.add_text("fixture", "x" * 40_000)
+    Image.new("RGB", (720, 480), "red").save(path, pnginfo=metadata)
+    lib = store.load_library(d)
+    item = store.snapshot(d, lib, 1, path, "original")
+    store.commit_library(d, lib, "sync")
+    url = "/materials/asset/sample/" + item["id"]
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(material_routes, "_CARD_SLOTS", slots)
+    with slots:
+        busy = client.get(url + "?view=card")
+        assert busy.status_code == 429 and busy.headers["Retry-After"] == "1" and busy.cache_control.no_store
+        assert client.get(url).data == path.read_bytes()
+        assert client.get("/version", headers={"User-Agent": "Render/1.0"}).get_json()["ready"]
+    assert client.get(url + "?view=card").mimetype == "image/webp"
 
 
 def test_suasi_pose_selector_is_scoped_and_saved_with_new_candidate(studio, monkeypatch):

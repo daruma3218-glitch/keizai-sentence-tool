@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 
@@ -48,6 +49,14 @@ class MigrationGate:
         return self.application(environ, start_response)
 
 
+def _poll_heartbeat():
+    """Keep archive proofs arriving even though health probes no longer poll the relay."""
+    from subsk_gateway import _worker_alive
+    while True:
+        _worker_alive()
+        time.sleep(10)
+
+
 class WorkerRuntime:
     """Gunicorn can load the factory in its parent before forking.
 
@@ -71,6 +80,8 @@ class WorkerRuntime:
                                      prepare=WorkerRecovery(module))
                 module.studio_operations.compact_on_start(module, gate.read_only)
                 material_vault.start(module, gate.read_only)
+                if self.mode == "active" and os.environ.get("RENDER_SERVICE_ID"):
+                    threading.Thread(target=_poll_heartbeat, name="studio-heartbeat", daemon=True).start()
                 self.application, self.pid = gate, os.getpid()
                 print(f"[production-history] worker={self.pid} initialized", flush=True)
             app = self.application

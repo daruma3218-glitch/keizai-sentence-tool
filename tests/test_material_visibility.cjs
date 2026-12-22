@@ -2,6 +2,39 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const view = require('../static/material_view.js');
 
+test('only two nearby cards load at once, across redraws, skips and retries', t => {
+  let notify, retry;
+  const watched = new Set(), starts = [];
+  const previous = global.IntersectionObserver;
+  global.IntersectionObserver = class {
+    constructor(callback) { notify = callback; }
+    observe(img) { watched.add(img); }
+    unobserve(img) { watched.delete(img); }
+  };
+  t.after(() => { global.IntersectionObserver = previous; });
+  t.mock.method(global, 'setTimeout', fn => { retry = fn; });
+  const cards = Array.from({length:100}, (_, id) => ({
+    dataset:{cardSrc:String(id)}, isConnected:true, set src(url) { starts.push(url); }
+  }));
+  const show = (images, isIntersecting = true) => notify(images.map(target => ({target, isIntersecting})));
+  const load = view.previewLoader();
+  load({querySelectorAll:() => cards});
+  assert.deepEqual(starts, []);
+  show(cards.slice(0, 8));
+  assert.deepEqual(starts, ['0','1']);
+  show(cards.slice(2, 7), false);
+  cards[1].onerror({type:'error'});
+  assert.deepEqual(starts, ['0','1','7']);
+  for (const card of cards.slice(2, 90)) card.isConnected = false;
+  load({querySelectorAll:() => []});
+  retry();
+  show([cards[1], cards[99]]);
+  cards[7].onload({type:'load'});
+  cards[0].onload({type:'load'});
+  assert.deepEqual(starts, ['0','1','7','1','99']);
+  assert.equal(watched.size, 9);
+});
+
 test('hidden candidates leave the default review route and can be explicitly shown', () => {
   const lib = {candidates:{'1':[{id:'original'},{id:'alternate'}]}, hidden_candidates:{original:true}};
   assert.deepEqual(view.candidates(lib, 1).map(c => c.id), ['alternate']);

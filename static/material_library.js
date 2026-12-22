@@ -252,6 +252,7 @@
   }
   const src = candidate => '/materials/asset/' + encodeURIComponent(window.materialJobId) + '/' + encodeURIComponent(candidate.id);
   const cardSrc = candidate => src(candidate) + '?view=card';
+  const loadCards = MaterialView.previewLoader();
   // 候補の自動の見直し（2026-12-22）。結果は後から届くので、確認中の間だけ数秒ごとに読み、札の中だけを書き換える。
   let reviews = {}, reviewsTimer = 0, reviewsLoading = false, reviewsAgain = false;
   const announced = new Set();
@@ -301,7 +302,7 @@
     if (reviewsAgain) { reviewsAgain = false; wait = 500; }
     if (wait) reviewsTimer = setTimeout(loadReviews, wait);
   }
-  const photo = window.MaterialPhoto?.({getData:() => data, cardSrc, onMode:no => comments.variant(no)});
+  const photo = window.MaterialPhoto?.({getData:() => data, cardSrc, loadCards, onMode:no => comments.variant(no)});
   const sceneCandidates = no => data ? MaterialView.candidates(data.library, no, $('show-hidden-candidates').checked) : [];
   const display = row => MaterialView.mode(row, data.library);
   // いま書き出しに使う編集指示（サーバーの material_store.current_notes と同じ決まり）
@@ -340,7 +341,7 @@
     return true;
   }
   const comments = MaterialComments.mount({
-    base, sceneCandidates, assetUrl:src,
+    base, sceneCandidates, assetUrl:cardSrc, loadCards,
     switchImage:id => { reviewCandidate = id; renderReview(); $('comment-history-bar').focus(); },
     onChange() {
       $('comment-summary').textContent = comments.summary;
@@ -373,7 +374,7 @@
     const selectionState = MaterialView.state(row, lib), open = comments.openScenes.get(no);
     const placeholder = text => '<span class="grid-placeholder">' + text + '</span>';
     const media = mode === 'hold' ? placeholder('前の素材を継続') : mode === 'none' && !checking ? placeholder('素材なし') :
-      shown ? '<img loading="lazy" src="' + cardSrc(shown) + '" alt="' + esc(shown.label) + '">' : placeholder('候補なし');
+      shown ? '<img data-card-src="' + cardSrc(shown) + '" alt="' + esc(shown.label) + '">' : placeholder('候補なし');
     return '<article tabindex="-1" class="scene grid-scene" data-tone="' + StudioStatus.describe(selectionState).tone + '" data-selection-tone data-no="' + esc(no) + '">' +
       '<button type="button" class="grid-image" data-action="compare" data-candidate="' + esc(shown?.id || '') + '" aria-label="' + esc('No.' + no + 'を大きく比較・採用') + '">' + media +
       (checking && shown ? '<span class="grid-count">未採用の候補</span>' :
@@ -504,7 +505,7 @@
           const chooseLabel = chosen ? (sequenceTools ? '✓ 採用中 ' + esc(MaterialView.imageNumber(no, position)) + '（解除）' : '✓ 採用中（解除する）') :
             sequenceTools && ids.length ? '1枚目と入れ替える' : 'この候補を採用';
           return '<div class="candidate ' + (chosen ? 'selected' : hidden ? 'candidate-hidden' : '') + '" data-candidate="' + esc(c.id) + '">' +
-            '<button class="image-button" data-action="preview" aria-label="候補を拡大"><img loading="lazy" src="' + cardSrc(c) + '" alt="' + esc(c.label) + '"></button>' +
+            '<button class="image-button" data-action="preview" aria-label="候補を拡大"><img data-card-src="' + cardSrc(c) + '" alt="' + esc(c.label) + '"></button>' +
             '<div class="candidate-body"><div class="candidate-caption"><strong>' + esc(c.label) + '</strong><span class="hint">' + esc(c.created_at?.slice(0,10)) + '</span></div>' +
             (hidden ? '<p class="hidden-candidate-label">非表示</p>' : '') +
             '<div class="candidate-review" role="status" hidden></div>' +
@@ -522,6 +523,7 @@
         '<button class="button" data-action="generate">候補を生成</button><button class="text-button" data-action="upload">画像を取り込む</button>' +
         '<button class="text-button" data-action="reuse">別の場面の画像を使う</button></div></div></article>';
     }).join('') || '<div class="empty"><p>' + (rows.length ? '該当する場面がありません。絞り込みを解除して確認できます。' : '原稿を解析中、またはまだ素材がありません。「詳しい進捗・手直し」から確認できます。') + '</p></div>';
+    loadCards(list);
     if (stripPositions.size) {
       for (const strip of list.querySelectorAll('.candidate-strip')) {
         const no = strip.parentElement.dataset.no, position = stripPositions.get(no);
@@ -628,8 +630,9 @@
     $('reuse-options').innerHTML = list.map(c => {
       const position = ids.indexOf(c.id), checked = c.id === operation.candidate_id;
       return '<button type="button" class="reuse-option" role="radio" aria-checked="' + checked + '" data-id="' + esc(c.id) + '">' +
-        '<img loading="lazy" src="' + cardSrc(c) + '" alt=""><span>' + esc(position >= 0 ? '採用中 ' + MaterialView.imageNumber(sourceNo, position) : c.label) + '</span></button>';
+        '<img data-card-src="' + cardSrc(c) + '" alt=""><span>' + esc(position >= 0 ? '採用中 ' + MaterialView.imageNumber(sourceNo, position) : c.label) + '</span></button>';
     }).join('');
+    loadCards($('reuse-options'));
     $('variant-submit').disabled = busy || !operation.candidate_id;
   }
   $('reuse-scene').addEventListener('change', () => { if (operation) operation.candidate_id = ''; drawReuseOptions(); });

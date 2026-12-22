@@ -237,12 +237,12 @@
 {% endblock %}
 {% block scripts %}
 <script>window.materialJobId = {{ job_id | tojson }}; window.materialChannelId = {{ channel.id | tojson }};</script>
-<script src="{{ url_for('static', filename='material_view.js', v='20261222') }}"></script>
-<script src="{{ url_for('static', filename='material_comments.js') }}"></script>
+<script src="{{ url_for('static', filename='material_view.js', v='20261222c') }}"></script>
+<script src="{{ url_for('static', filename='material_comments.js', v='20261222c') }}"></script>
 {% if channel.id == 'economy' %}<script src="{{ url_for('static', filename='material_regions.js', v='20261124') }}"></script>{% endif %}
-<script src="{{ url_for('static', filename='material_photo.js', v='20261217') }}"></script>
+<script src="{{ url_for('static', filename='material_photo.js', v='20261222c') }}"></script>
 <script src="{{ url_for('static', filename='material_text.js', v='20261222') }}"></script>
 <script src="{{ url_for('static', filename='material_citations.js', v='20261222') }}"></script>
-<script src="{{ url_for('static', filename='material_library.js', v='20261222b') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261222c') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

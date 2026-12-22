@@ -69,17 +69,22 @@ class GateTests(unittest.TestCase):
         def start(module, readonly):
             self.assertFalse(readonly())
             starts.append(("vault", os.getpid()))
-        with patch("deploy_guard.install", install), patch("material_vault.start", start), \
+        with patch.dict(os.environ, {"RENDER_SERVICE_ID": "test"}), \
+                patch("migration_entry.threading.Thread") as heartbeat, \
+                patch("deploy_guard.install", install), patch("material_vault.start", start), \
                 patch("job_recovery.WorkerRecovery", lambda module: lambda: None):
             serving = WorkerRuntime(fake, self.root, "active")
             self.assertEqual(starts, [])
+            heartbeat.assert_not_called()
             with patch("os.getpid", return_value=1234):
                 self.request(serving, "GET", "/version")
                 self.request(serving, "POST", "/api/material-jobs/one/export")
                 self.assertEqual(starts, [("guard", 1234), ("compaction", 1234), ("vault", 1234)])
+                heartbeat.return_value.start.assert_called_once()
             with patch("os.getpid", return_value=4321):
                 self.request(serving, "GET", "/version")
                 self.assertEqual(starts[-3:], [("guard", 4321), ("compaction", 4321), ("vault", 4321)])
+                self.assertEqual(heartbeat.return_value.start.call_count, 2)
 
     def test_empty_credentials_cannot_turn_off_auth(self):
         with patch.dict("os.environ", {"APP_PASSWORD": "", "SECRET_KEY": "", "DATA_DIR": str(self.root)}, clear=True):

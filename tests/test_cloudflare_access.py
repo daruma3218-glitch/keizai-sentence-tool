@@ -84,6 +84,24 @@ def test_non_secret_read_only_version_stays_available(client):
     assert client.post("/version", base_url=ORIGIN).status_code == 401
 
 
+def test_render_probe_checks_local_storage_without_waiting_for_worker(client, monkeypatch, tmp_path):
+    import subsk_gateway
+    calls = []
+    monkeypatch.setattr(subsk_gateway, "_conf", lambda: ("unused", "unused"))
+    monkeypatch.setattr(subsk_gateway, "_worker_alive", lambda: calls.append("heartbeat") or True)
+    monkeypatch.setattr(appmod, "OUTPUT_DIR", tmp_path)
+    headers = {"User-Agent": "Render/1.0"}
+    probe = client.get("/version", base_url=ORIGIN, headers=headers)
+    assert probe.status_code == 200 and not calls and probe.cache_control.no_store
+    assert probe.get_json()["ready"] is True
+    assert client.get("/api/key-attribution", base_url=ORIGIN, headers=headers).status_code == 401
+    assert client.post("/version", base_url=ORIGIN, headers=headers).status_code == 401
+    assert client.get("/version", base_url=ORIGIN).get_json()["subsk_worker_alive"] is True
+    assert calls == ["heartbeat"]
+    monkeypatch.setattr(appmod, "OUTPUT_DIR", tmp_path / "unavailable")
+    assert client.get("/version", base_url=ORIGIN, headers=headers).status_code == 503
+
+
 def test_google_privacy_is_static_public_get_only_without_granting_access(client):
     response = client.get("/google-privacy", base_url=ORIGIN)
     assert response.status_code == 200

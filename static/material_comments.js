@@ -62,7 +62,7 @@
       (active ? button(resolved ? 'open' : 'resolved', c.id, resolved ? 'もう一度開く' : '対応済みにする') : '') + '</div></article>';
   }
 
-  function mount({base, sceneCandidates, assetUrl, switchImage, onChange}) {
+  function mount({base, sceneCandidates, assetUrl, loadCards, switchImage, onChange}) {
     const $ = id => document.getElementById(id), esc = Studio.escape;
     const state = {revision:-1, items:new Map()};
     let groups = group(state.items), selected = '', scene = '', mode = 'new', target = '', mainDraft = '';
@@ -156,8 +156,9 @@
       const candidates = sceneCandidates(scene);
       const index = candidates.findIndex(c => c.id === selected);
       $('comment-others').innerHTML = candidates.filter(c => c.id !== selected && groups.byImage.has(c.id)).map(c =>
-        '<button type="button" class="other-comment" data-comment-image="' + esc(c.id) + '"><img src="' + esc(assetUrl(c)) + '" alt="">' +
+        '<button type="button" class="other-comment" data-comment-image="' + esc(c.id) + '"><img data-card-src="' + esc(assetUrl(c)) + '" alt="">' +
         (candidates.indexOf(c) < index ? '前の候補' : '別の候補') + 'へのコメント（候補' + (candidates.indexOf(c) + 1) + '）</button>').join('');
+      loadCards($('comment-others'));
     }
     function selectImage(no, id) {
       if (selected !== id) {

@@ -270,6 +270,13 @@ def google_privacy():
 @app.route("/version")
 def version():
     """Render が実際にどの版を読んでいるか確認するための軽量診断。"""
+    # Render polls this same URL every few seconds. Keep the probe on the
+    # serving worker and check its storage, without waiting on a remote relay.
+    # The user agent selects a smaller public response, never access rights.
+    if request.user_agent.string.startswith("Render/"):
+        ready = OUTPUT_DIR.is_dir()
+        return jsonify(ready=ready, git_commit=os.environ.get("RENDER_GIT_COMMIT", "")), 200 if ready else 503, {
+            "Cache-Control": "no-store", "Vary": "User-Agent"}
     import subscription_runtime
     from image_memory import generation_status
     from router import CLAUDE_MODEL as routing_model, EXTRACT_MODEL
@@ -328,7 +335,7 @@ def version():
         # 従量APIへの明示の切り替え（既定オフ・2026-09-28）。ツール名・環境変数の名前・真偽値だけ
         "llm_api_switch": subscription_runtime.api_switch_status(),
         "checked_at": datetime.now().isoformat(),
-    })
+    }), 200, {"Cache-Control": "no-store", "Vary": "User-Agent"}
 
 
 @app.route("/login", methods=["GET", "POST"])
