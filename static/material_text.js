@@ -181,12 +181,20 @@
       ctx.font = fontOf(size);
       return Math.max(1, ...lines.map(line => ctx.measureText(line).width));
     }
+    // 文字の実際の上端・下端（ベースラインから）。数字だけの字は低く、「g」は下へ出る。読点やカンマは数えない
+    function inkOf(lines, size) {
+      ctx.font = fontOf(size);
+      const each = lines.map(line => line.replace(/[,，、。]/g, '')).filter(line => line.trim()).map(line => ctx.measureText(line));
+      return each.length ? {up:Math.max(...each.map(m => m.actualBoundingBoxAscent)), down:Math.max(...each.map(m => m.actualBoundingBoxDescent)),
+        first:each[0].actualBoundingBoxAscent, last:each[each.length - 1].actualBoundingBoxDescent} : {up:size * .85, down:size * .1, first:size * .85, last:size * .1};
+    }
     const textLines = edit => edit.value.replace(/\s+$/, '').split('\n');
     function baseSize(edit) {
       const {found} = edit;
       // 囲みに文字が無い（書き足す）時は、囲みの高さから決める
       const height = found.box ? found.tall : found.h * .62 / Math.max(1, textLines(edit).length);
-      const size = height / .9, wide = lineWidth(textLines(edit), size);
+      // 新しい字の高さを、元の字の高さにそろえる（「ー」や「・」だけの時に大きくなりすぎないよう、下限を置く）
+      const ink = inkOf(textLines(edit), 100), size = height / Math.max(.74, (ink.up + ink.down) / 100), wide = lineWidth(textLines(edit), size);
       return Math.max(8, Math.min(size, size * (found.box ? found.free : found.w) * .96 / wide));
     }
     function center(edit) {
@@ -239,9 +247,9 @@
       ctx.font = fontOf(place.size);
       ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
       const color = edit.color || (found.color ? hex(found.color) : '#1c1c1c');
+      const ink = inkOf(place.lines, place.size), top = place.cy - ((place.lines.length - 1) * place.step - ink.first + ink.last) / 2;
       place.lines.forEach((line, index) => {
-        // 日本語の字は、下線（ベースライン）から上へ約0.88・下へ約0.12
-        const y = place.cy + (index - (place.lines.length - 1) / 2) * place.step + place.size * .38;
+        const y = top + index * place.step;  // 1行目の上端から最後の行の下端までの真ん中を、元の字の真ん中に合わせる
         if (edit.outline) { ctx.strokeStyle = edit.outline; ctx.lineWidth = place.size * .24; ctx.strokeText(line, place.cx, y); }
         // 生成した絵の字は角が少し丸く太いので、同じ色で細く縁取って近づける
         ctx.strokeStyle = ctx.fillStyle = color;

@@ -49,6 +49,8 @@ def picture():
     draw.text((1160, 160), "税率 5%", font=big, fill="#c0392b", anchor="mm")
     draw.text((768, 780), "出典のない注記", font=small, fill="#2b2b2b", anchor="mm")
     draw.ellipse((560, 330, 980, 700), fill="#e2b04a")
+    draw.rounded_rectangle((1060, 380, 1400, 500), 50, fill="#ffd95e")
+    draw.text((1230, 436), "85g", font=big, fill="#2b2b2b", anchor="mm")
     return image
 
 
@@ -86,6 +88,8 @@ def text_swap(page, d, output, width):
     page.locator("#text-value").fill("年 18万円")
     drag(page, (880, 70, 1440, 250))  # 枠線の外まで囲んでも、枠は残る
     page.locator("#text-value").fill("税率 0%")
+    drag(page, (1130, 384, 1330, 496))  # 下へ出る字（g）も、元と同じ高さ・同じ位置に入る
+    page.locator("#text-value").fill("80g")
     drag(page, (560, 740, 980, 820))
     page.locator('[data-text-mode="erase"]').click()
     page.screenshot(path=output / f"text-{width}.png")
@@ -101,6 +105,8 @@ def text_swap(page, d, output, width):
         original = picture()
         box = ImageChops.difference(original, made).getbbox()
         assert made.size == original.size and box
+        before, after = (image.crop((1070, 382, 1390, 498)).convert("L").point(lambda v: 255 if v < 110 else 0).getbbox() for image in (original, made))
+        assert abs(before[1] - after[1]) <= 3 and abs(before[3] - after[3]) <= 3, (before, after)
         for area in ((560, 330, 981, 701), (900, 90, 1420, 100), (0, 240, 1536, 330), (0, 0, 215, 864)):
             assert ImageChops.difference(original.crop(area), made.crop(area)).getbbox() is None, area
         assert made.crop((640, 745, 900, 815)).getcolors() == [(260 * 70, (251, 246, 234))], "消した文字の跡が残っている"
