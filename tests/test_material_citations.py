@@ -86,6 +86,13 @@ def test_a_run_of_scenes_with_one_source_recommends_one_scene():
         (["1", "2", "3"], "2", ["s1"], True), (["6"], "6", ["s1"], False), (["7"], "7", ["s3"], True)]
 
 
+def test_the_presenters_own_view_is_not_selected_as_the_source_view():
+    table = rows("個人的な見立てですが、内閣府の分析を踏まえると、給付が向いています。", "内閣府の分析では、約1割でした。", "私はこう考えます。")
+    sources = {"s1": {"publisher": "内閣府"}}
+    assert [(g["pick"], g["named"]) for g in citations.plan(table, {"1": ["s1"], "2": ["s1"]}, sources)] == [("2", True)]
+    assert [(g["pick"], g["named"]) for g in citations.plan(table, {"1": ["s1"]}, sources)] == [("1", False)]
+
+
 @pytest.fixture
 def ready(sample):
     d, client, first, second, third = sample

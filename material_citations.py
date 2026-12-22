@@ -548,11 +548,15 @@ def link(rows, sources, related, ask=None):
 
 # 画面に出典を出すのに向いた文（同じ資料を使う文が続く時に、どの文へ入れるかの推奨）
 STRONG = re.compile(r"によると|によれば|研究|調査|論文|試算|統計|分析|白書|発表|公表|推計|報告|会見|声明")
+# 出演者自身の意見。資料をもとにしていても、出典を付けると資料の主張に見えるので、初めからは選ばない
+OWN_VIEW = re.compile(r"個人的(?:な(?:見|考|意|感)|に)|見立てですが|私の(?:見立て|考え|意見|予想)|私見|私は.{0,30}(?:思|考え)")
 
 
 def _named(row, ids, sources):
     """資料の名前や「研究」「調査」などが出てくる文か。画面に出典を出す文の目安（「〜によると」「〜の研究では」）。"""
     text = str(row.get("sentence", ""))
+    if OWN_VIEW.search(text):
+        return -1
     names = [n for cid in ids for n in (*(sources.get(cid, {}).get("names") or []), sources.get(cid, {}).get("publisher") or "") if len(n) > 1]
     return 2 if any(n in text for n in names) else 1 if STRONG.search(text) else 0
 
