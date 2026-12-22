@@ -595,8 +595,9 @@ def _run_parallel_searches(
     log: Callable,
     item_callback: Callable,
     profile: str = "",
+    should_stop: Optional[Callable] = None,
 ) -> list:
-    """Web検索を並列実行する。遅い検索が混ざっても全体を止めない。"""
+    """Web検索を並列実行する。遅い検索が混ざっても全体を止めない。should_stop() が真なら残りは探さない。"""
     results = []
     completed = 0
     # 1件60秒を上限にしているため、波数分 + 余裕で全体待ち時間を決める。
@@ -611,6 +612,8 @@ def _run_parallel_searches(
         try:
             iterator = as_completed(future_to_sel, timeout=overall_timeout)
             for future in iterator:
+                if should_stop and should_stop():
+                    break
                 sel = future_to_sel[future]
                 try:
                     r = future.result()
@@ -644,6 +647,7 @@ def run_web_search_for_selections(
     log: Optional[Callable] = None,
     item_callback: Optional[Callable] = None,
     profile: str = "",
+    should_stop: Optional[Callable] = None,
 ) -> list:
     """v2 用: ルーターが選んだ web_photo 文を検索する（選定ステップなし）。
 
@@ -658,7 +662,7 @@ def run_web_search_for_selections(
         return []
 
     log("websearch", f"{len(selections)} 件の Web 検索を並列実行中（同時 {max_workers}）...")
-    return _run_parallel_searches(client, selections, max_workers, log, item_callback, profile)
+    return _run_parallel_searches(client, selections, max_workers, log, item_callback, profile, should_stop)
 
 
 def run_web_search(
@@ -669,6 +673,7 @@ def run_web_search(
     log: Optional[Callable] = None,
     item_callback: Optional[Callable] = None,
     profile: str = "",
+    should_stop: Optional[Callable] = None,
 ) -> list:
     """エントリポイント: Web 画像 URL を取得して返す（v1 互換: 内部で選定する）
 
@@ -699,4 +704,4 @@ def run_web_search(
 
     # Step 2: 並列に Web 検索を実行
     log("websearch", f"{len(selections)} 件の Web 検索を並列実行中（同時 {max_workers}）...")
-    return _run_parallel_searches(client, selections, max_workers, log, item_callback, profile)
+    return _run_parallel_searches(client, selections, max_workers, log, item_callback, profile, should_stop)

@@ -122,15 +122,20 @@ def find_quote_photo(client, sel: dict, search=None, judge=None, log: Optional[C
 
 def run_quote_search_for_selections(client, selections: list, max_workers: int = 3,
                                     log: Optional[Callable] = None,
-                                    item_callback: Optional[Callable] = None) -> dict:
-    """Commons で見つからなかった文を、引用の写真で探す。戻り値 {no: info}。"""
+                                    item_callback: Optional[Callable] = None,
+                                    should_stop: Optional[Callable] = None) -> dict:
+    """Commons で見つからなかった文を、引用の写真で探す。戻り値 {no: info}。
+
+    should_stop() が真になったら、残りは探さずに終える（利用者が止めた回）。
+    """
     log = log or (lambda *a, **k: None)
+    stop = should_stop or (lambda: False)
     cb = item_callback or (lambda info: None)
     results = {}
     if not selections:
         return results
     with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
-        futs = {ex.submit(find_quote_photo, client, s, log=log): s for s in selections}
+        futs = {ex.submit(lambda s: {} if stop() else find_quote_photo(client, s, log=log), s): s for s in selections}
         for f in as_completed(futs):
             s = futs[f]
             try:

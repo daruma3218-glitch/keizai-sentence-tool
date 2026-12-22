@@ -253,8 +253,11 @@ def _translate_queries(client, queries: list, log=None) -> dict:
 def run_commons_search_for_selections(
     client, selections: list, max_workers: int = 8,
     log: Optional[Callable] = None, item_callback: Optional[Callable] = None,
+    should_stop: Optional[Callable] = None,
 ) -> dict:
     """各 selection(query) で Commons を検索。日本語0件は英訳して再検索。
+
+    should_stop() が真になったら、残りは探さずに終える（利用者が止めた回）。
 
     item_callback(info) に結果を渡す。info = {no, thumb_url, source_url, source_title,
     topic, license, license_url, attribution, commons_page_url}。
@@ -262,6 +265,7 @@ def run_commons_search_for_selections(
     """
     log = log or (lambda *a, **kw: None)
     cb = item_callback or (lambda info: None)
+    stop = should_stop or (lambda: False)
     if not selections:
         return {}
 
@@ -285,6 +289,8 @@ def run_commons_search_for_selections(
 
     def _find(sel, query, min_w=400, min_h=300):
         """検索して、写っているものを確かめた最初の候補を返す（判定役が無いときは先頭）。"""
+        if stop():
+            return None
         seen = judged.setdefault(sel["no"], set())
         errs = []
         cands = search_commons_candidates(query, 12, 20, min_w, min_h, max_n=JUDGE_MAX if client else 1,
@@ -292,6 +298,8 @@ def run_commons_search_for_selections(
         if errs:
             log("websearch", f"Commons №{sel.get('no')} 検索エラー（{query[:30]}）: {errs[0]}")
         for cand in cands:
+            if stop():
+                return None
             if client is None:
                 return cand
             if cand.get("title") in seen or len(seen) >= JUDGE_BUDGET:
@@ -340,7 +348,7 @@ def run_commons_search_for_selections(
                 pending.append(s)
 
     later_hits = 0
-    if pending:
+    if pending and not stop():
         trans = _translate_queries(client, [s.get("query", "") for s in pending], log)
         with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
             futs = {ex.submit(_rest, s, (trans.get(s.get("query", "")) or "").strip()): s for s in pending}

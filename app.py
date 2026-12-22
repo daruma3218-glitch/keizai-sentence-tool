@@ -613,7 +613,7 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
         def on_progress(phase, msg, pct):
             import job_control
             if job_control.requested(job_dir):
-                raise job_control.JobCancelled()  # 段階の区切りで止める（作り終えた分は残す）
+                return  # 「止めています…」の表示を残す。実際に止めるのは工程の区切り（pipeline._stop_point）
             _set_job_state(job_id, status="running", phase=phase, message=msg, percent=pct)
 
         def on_log(category, message, detail=""):
@@ -714,8 +714,8 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
                  f"全フェーズ完了（成功 {manifest['generated']} / 失敗 {manifest['failed']}）")
         import job_control
         if job_control.requested(job_dir):
-            # 最後の段階で止めた時も、止めたことを残す（作り終えた分は完成として使える）
-            _set_job_state(job_id, status="cancelled", message="途中で止めました。作り終えた素材は残っています。")
+            # 止める指示の時には、もう作り残しが無かった。「停止済み」にすると、完成したのに再開を案内してしまう
+            _add_log(job_id, "system", "止める指示の前に、すべて作り終えていました")
     except Exception as e:
         import job_control
         if isinstance(e, job_control.JobCancelled) or job_control.requested(job_dir):
@@ -2108,20 +2108,26 @@ def api_delete_job(job_id):
 
 def _finish_cancelled_job(job_dir, job_id: str) -> None:
     """止めた回の後始末：作りかけの行を「中止」にし、状態を cancelled に（再開できる）。"""
+    done = {}
     try:
         rows_path = job_dir / "rows_progress.json"
         snap = load_json(rows_path, {"rows": []})
         dirty = False
         for r in snap.get("rows", []):
             if r.get("status") in ("generating", "pending") and r.get("display") == "image":
-                r["status"] = "failed"
-                r["error"] = "中止しました"
+                if r.get("filename") and (job_dir / "images" / r["filename"]).is_file():
+                    r["status"] = "ok"  # 描き直しの途中で止めた絵。元の画像は残っている
+                else:
+                    r["status"] = "failed"
+                    r["error"] = "中止しました"
                 dirty = True
         if dirty:
             material_store.save(rows_path, snap, indent=None)
+        done = {"generated": sum(r.get("status") == "ok" and bool(r.get("filename")) for r in snap.get("rows", [])),
+                "total_sentences": len(snap.get("rows", []))}
     except Exception:
         pass
-    _set_job_state(job_id, status="cancelled", message="途中で止めました。作り終えた素材は残っています。続きは「残りの生成を再開」から。")
+    _set_job_state(job_id, status="cancelled", message="途中で止めました。作り終えた素材は残っています。続きは「残りの生成を再開」から。", **done)
     _add_log(job_id, "system", "利用者の操作で生成を止めました")
 
 
