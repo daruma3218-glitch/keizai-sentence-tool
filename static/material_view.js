@@ -31,6 +31,24 @@
       return b.index - a.index;
     }).map(item => item.c);
   }
+  // 候補の自動の見直し（2026-12-22）。手直し・追加の候補は material_reviews.json、最初に一括で作った絵は場面の記録から。
+  // 戻り値 {tone, text, problems}。見直していない候補（取り込み・左右反転など）は null。
+  function reviewOf(candidate, row, reviews) {
+    const saved = reviews?.[candidate.id];
+    if (saved) {
+      const problems = saved.problems || [];
+      if (saved.status === 'checking') return {tone:'working', text:'自動で見直し中…', problems:[]};
+      if (saved.status === 'redrawing') return {tone:'working', text:'気になる点があり、自動で描き直し中…', problems};
+      if (saved.status === 'ok') return {tone:'done', text:saved.redraw_of ? '自動で直して、見直し済み' : '自動の見直し済み', problems:[]};
+      if (saved.status === 'ng') return {tone:'attention', problems, text:saved.redraw_of ? '1回直しても残った点' :
+        saved.redraw_id ? '気になる点（自動で直した案を追加しました）' : '気になる点'};
+      return {tone:'neutral', text:'自動の見直しは未確認', problems:[]};
+    }
+    if (candidate.label !== '生成した素材' || !row?.verify_status || row.regen_finished_at) return null;
+    if (row.verify_status === 'pass') return {tone:'done', text:'自動の見直し済み', problems:[]};
+    if (row.verify_status === 'needs_fix') return {tone:'attention', text:'気になる点', problems:row.verify_reason ? [row.verify_reason] : []};
+    return {tone:'neutral', text:'自動の見直しは未確認', problems:[]};
+  }
   function state(row, lib) {
     const no = String(row.no);
     if (lib.flags[no]) return 'flagged';
@@ -81,7 +99,7 @@
       offset:Number.isFinite(value.offset) ? Math.max(-5000, Math.min(5000, value.offset)) : 0,
       y:Number.isFinite(value.y) ? Math.max(0, value.y) : 0};
   }
-  const api = {mode, chapter, state, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates};
+  const api = {mode, chapter, state, reviewOf, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MaterialView = api;
 })(typeof window === 'object' ? window : {});

@@ -3,6 +3,7 @@ import csv
 import errno
 import io
 import json
+import logging
 import secrets
 import tempfile
 import threading
@@ -14,6 +15,7 @@ from urllib.parse import quote
 from flask import Blueprint, jsonify, redirect, render_template, request, send_file, session
 from PIL import Image, ImageOps
 
+import material_autoreview
 import material_store as store
 import cloudflare_access
 import material_comments
@@ -273,6 +275,14 @@ def register(module):
     def get_library(job_id):
         return jsonify(payload(job(job_id)))
 
+    @bp.route("/api/material-jobs/<job_id>/reviews")
+    @module.login_required
+    def candidate_reviews(job_id):
+        """手直し・追加の候補の自動の見直し。画面が数秒ごとに読むので、素材一覧とは分けて軽く返す。"""
+        response = jsonify(material_autoreview.public(job(job_id)))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     @bp.route("/api/material-jobs/<job_id>/sync", methods=["POST"])
     @module.login_required
     def sync(job_id):
@@ -373,6 +383,96 @@ def register(module):
                 response.cache_control.private = True
                 return response
         return send_file(path, conditional=True, max_age=3600)
+
+    def draw_images(output, prompts, *, channel_id, defaults, keys, provider, route, locked, reference=None,
+                    source_path=None, **extra):
+        from generator import run_parallel_generation
+        return run_parallel_generation(
+            prompts=prompts, output_dir=output, provider=provider, channel_id=channel_id,
+            gemini_api_key=keys["gemini"], openai_api_key=keys["openai"],
+            openai_quality=defaults.get("openai_quality", "medium"),
+            openai_model=defaults.get("openai_image_model"),
+            style_preset=defaults.get("style_preset", "flat_infographic"), concurrency=1,
+            reference_image_path=str(reference) if reference and reference.exists() else None,
+            edit_image_path=str(source_path) if source_path else None,
+            realphoto_watermark=bool(defaults.get("realphoto_watermark", channel_id == "russia")) and route == "realphoto",
+            style_lock_text=locked, **extra)
+
+    def character_reference(defaults, config, subject):
+        """手直しに渡す人物の見本。先生本人を直す時だけ（ほかの人物・図の手直しには元画像だけ）。"""
+        reference = defaults.get("character_ref", "")
+        if subject == "professor" and not reference:
+            reference = config.get("defaults", {}).get("character_ref", "")
+        if subject in ("ordinary", "source"):
+            reference = None
+        return module.PROJECT_ROOT / reference if reference else None
+
+    def auto_redraw(d, no, *, ch, config, defaults, keys, row, provider, person, request_id):
+        """自動の見直しで外れた候補の描き直し（1枚）。元の候補・採用は変えず「自動で直した案」を足す。"""
+        def wanted(candidate):
+            with store.LOCK:
+                lib = store.load_library(d)
+                newest = str(lib["candidates"].get(no, [{}])[-1].get("request_id") or "")
+                # 2案を頼んだ時は、もう一方の「自動で直した案」が後ろに付いていてもよい
+                return ((d.name, no) not in ACTIVE and candidate["id"] not in lib["hidden_candidates"]
+                        and (newest == request_id or newest.startswith("auto-"))
+                        and store.storage_status(d)["level"] != "full")
+
+        def redraw(base, instruction):
+            auto_id, started = "auto-" + secrets.token_hex(12), store.now()
+            route = base.get("route") or row.get("route")
+            subject = edit_subject(instruction, person) if ch["id"] == "economy" else None
+            locked = defaults.get("worldview_desc", "") if defaults.get("style_lock") else ""
+            prompt = {"index": 1, "prompt": instruction, "type": route, "section": row.get("chapter_title", ""),
+                      "excerpt": row.get("sentence", ""), "keypoint": row.get("sentence", "")[:30],
+                      "chapter_index": row.get("chapter_index"), "block_index": row.get("block_index"),
+                      "suasi_pose": row.get("suasi_pose", ""), "suasi_pose_reason": row.get("suasi_pose_reason", ""),
+                      "style": defaults.get("style_preset", "flat_infographic"), "character": False,
+                      "edit_source": True, "edit_mode": "instruction_only", "edit_instruction": instruction,
+                      **({"edit_subject": subject} if subject else {}), "allowed_terms": []}
+            added = None
+            with tempfile.TemporaryDirectory(dir=d, prefix=".variant-", ignore_cleanup_errors=True) as scratch:
+                output = Path(scratch) / auto_id
+                output.mkdir()
+                with IMAGE_SLOTS:
+                    result = (draw_images(output, [prompt], channel_id=ch["id"], defaults=defaults, keys=keys,
+                                          provider=provider, route=route, locked=locked,
+                                          reference=character_reference(defaults, config, subject),
+                                          source_path=store.safe_path(d, base["filename"])) or [{}])[0]
+                done = bool(result.get("success") and result.get("filename"))
+                with store.LOCK:
+                    lib = store.load_library(d)
+                    if done:
+                        credit = {k: base[k] for k in ("web_source_url", "attribution", "license") if k in base}
+                        added = store.snapshot(d, lib, no, store.safe_path(output, result["filename"]), "自動で直した案",
+                                               {**credit, "parent_id": base["id"], "origin": "ai", "route": route,
+                                                "provider": provider, "request_id": auto_id,
+                                                "presenter": result.get("presenter")})
+                    # 終わってから書く（作成中として出すと、その場面の操作を止めてしまう）
+                    lib["requests"][auto_id] = {"status": "completed" if done else "failed", "kind": "auto_fix", "no": no,
+                                                "requested_images": 1, "created_images": int(done), "started_at": started,
+                                                "finished_at": store.now(), "cost_amount": None}
+                    lib.setdefault("production_instructions", {})[auto_id] = dict(
+                        input="", effective=instruction, preset="", route=route, source=base["id"], person=person,
+                        scope="whole", pose="", provider=provider, combine="", regions=[], prompts=[instruction], auto=True)
+                    store.commit_library(d, lib, "auto_fix", {"request_id": auto_id})
+            return added
+        return {"redraw": redraw, "wanted": wanted}
+
+    def review_later(d, no, row, candidates, *, ch, source, instruction, redraw):
+        """できた候補を裏で見直す。ここで失敗しても、できた候補はそのまま使える。"""
+        try:
+            rows = store.source_rows(d)
+            sentences = [str(r.get("sentence") or "") for r in rows]
+            at = next((i for i, r in enumerate(rows) if str(r.get("no")) == no), 0)
+            material_autoreview.start(
+                d, no, candidates, source=source, instruction=instruction,
+                scene={"sentence": str(row.get("sentence") or ""), "before": sentences[at - 1] if at else "",
+                       "after": sentences[at + 1] if at + 1 < len(sentences) else "",
+                       "manuscript": "\n".join(sentences), "channel": ch["source_id"]},
+                prepare=lambda: module._set_job_card(d.name), **redraw)
+        except Exception as exc:
+            logging.error("Could not start a variant review: %s", type(exc).__name__)
 
     @bp.route("/api/material-jobs/<job_id>/variant", methods=["POST"])
     @module.login_required
@@ -548,7 +648,6 @@ def register(module):
                                                  "request_id": request_id, "attribution": "Natural Earth（日本の立場版）",
                                                  "web_source_url": "", "map_notes": notes}))
             else:
-                from generator import run_parallel_generation
                 source_path = None
                 second = None
                 if new_photo:
@@ -603,27 +702,16 @@ def register(module):
                     note["prompts"] = [x["edit_instruction"] if x.get("edit_mode") == "instruction_only"
                                        else x["prompt"] for x in prompts]
                     store.save(d / "material_library.json", latest)
-                reference = defaults.get("character_ref", "")
-                if subject == "professor" and not reference:
-                    reference = config.get("defaults", {}).get("character_ref", "")
-                if subject in ("ordinary", "source") or combine or (photo_edit and subject != "professor"):
-                    reference = None
-                reference = module.PROJECT_ROOT / reference if reference else None
+                reference = (None if combine or (photo_edit and subject != "professor")
+                             else character_reference(defaults, config, subject))
                 with IMAGE_SLOTS:
                     region = material_regions.prepare(source_path, polygons, provider) if polygons else None
                     composition = (second.read_bytes(), "image/jpeg" if second.suffix == ".jpg" else "image/png") if second else None
-                    results = run_parallel_generation(
-                        prompts=prompts, output_dir=output, provider=provider, channel_id=ch["id"],
-                        gemini_api_key=keys["gemini"], openai_api_key=keys["openai"],
-                        openai_quality=defaults.get("openai_quality", "medium"),
-                        openai_model=defaults.get("openai_image_model"),
-                        style_preset=defaults.get("style_preset", "flat_infographic"), concurrency=1,
-                        reference_image_path=str(reference) if reference and reference.exists() else None,
-                        edit_image_path=str(source_path) if source_path else None,
+                    results = draw_images(
+                        output, prompts, channel_id=ch["id"], defaults=defaults, keys=keys, provider=provider, route=route,
+                        locked=locked, reference=reference, source_path=source_path,
                         **({"composition_reference": composition} if composition else {}),
-                        **({"region_edit": region} if region else {}),
-                        realphoto_watermark=bool(defaults.get("realphoto_watermark", ch["id"] == "russia")) and route == "realphoto",
-                        style_lock_text=locked)
+                        **({"region_edit": region} if region else {}))
                 for result in results:
                     if result.get("success") and result.get("filename"):
                         path = store.safe_path(output, result["filename"])
@@ -671,8 +759,7 @@ def register(module):
                 produced = produce(Path(scratch) / request_id)
                 with store.LOCK:
                     lib = store.load_library(d)
-                    for path, label, metadata in produced:
-                        store.snapshot(d, lib, no, path, label, metadata)
+                    added = [store.snapshot(d, lib, no, path, label, metadata) for path, label, metadata in produced]
                     lib["requests"][request_id].update(status="completed", finished_at=store.now(), created_images=len(produced))
                     store.commit_library(d, lib, "operation_completed", {"request_id": request_id})
         except Exception as exc:
@@ -694,6 +781,12 @@ def register(module):
         finally:
             with store.LOCK:
                 ACTIVE.pop(scene_key, None)
+        if uses_image_ai:
+            # 囲んだ部分だけ・写真の加工・組み合わせは、見直しの結果だけ出す（描き直すと指定の外まで変わりうるため）
+            simple = not (polygons or photo_edit)
+            review_later(d, no, row, added, ch=ch, source=source if kind == "edit" else None, instruction=extra,
+                         redraw=auto_redraw(d, no, ch=ch, config=config, defaults=defaults, keys=keys, row=row,
+                                            provider=provider, person=person, request_id=request_id) if simple else {})
         return jsonify(payload(d))
 
     @bp.route("/api/material-jobs/<job_id>/handoff")

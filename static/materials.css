@@ -398,3 +398,12 @@ body:has(dialog[open]){overflow:hidden}
   .selection-toolbar .library-controls select { min-width:0; }
   .library-heading .actions { gap:6px; flex-wrap:wrap; }
 }
+/* 候補の自動の見直し（2026-12-22）。絵の下に、気になる点をそのまま読める文で出す */
+.candidate-review{margin:0 0 10px;padding:7px 10px;border-radius:7px;font-size:12px;line-height:1.6;background:#eef4f0;color:#2b5a43}
+.candidate-review b{font-weight:700}
+.candidate-review ul{margin:3px 0 0;padding-left:1.3em}
+.candidate-review li{overflow-wrap:anywhere}
+.candidate-review[data-tone="working"]{background:#eaf1f7;color:#2a5474}
+.candidate-review[data-tone="attention"]{background:#fdf1df;color:#7a4300}
+.candidate-review[data-tone="neutral"]{background:#f1f3f2;color:#5b6a62}
+.review-pane .candidate-review{margin:8px 0 0;font-size:13px}

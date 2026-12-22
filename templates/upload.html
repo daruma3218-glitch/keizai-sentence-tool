@@ -765,7 +765,7 @@
         : d.style_lock ? '🔒 世界観ロック: チャンネルの絵柄に固定' : '世界観の統一: オン';
       const verify = fd.get('verify_diagrams') === 'on';
       const check = !verify ? 'AIの検品: なし'
-        : (d.style_check && worldOn && d.style_lock) ? 'AIの検品: 意味・文字＋画風（外れたイラストは1回作り直し）'
+        : (d.style_check && worldOn && d.style_lock) ? 'AIの検品: 全部の画像を見直し（意味・文字・画風。外れたら1回だけ描き直して再確認）'
         : 'AIの検品: 図解の意味・文字';
       const items = [
         `画像モデル: ${models}`,

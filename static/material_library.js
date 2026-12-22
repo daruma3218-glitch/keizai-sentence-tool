@@ -185,6 +185,7 @@
         }
         savePending(); applyPayload(latest, true);
         if (op.source_id && $('preview-dialog').open) renderReview();
+        loadReviews();
       }
       catch (_) { Studio.notice('候補の表示を更新できませんでした。「素材を読み込む」で確認してください。', true); }
     }
@@ -196,6 +197,7 @@
     runPending(op, body);
   }
   function resumePending() {
+    loadReviews();
     for (const [request_id, op] of Object.entries(data?.library.requests || {})) {
       if (op.status === 'running' && op.operation_id && !pending.has(request_id)) pending.set(request_id, {...op, request_id, state:'checking'});
     }
@@ -247,6 +249,55 @@
   }
   const src = candidate => '/materials/asset/' + encodeURIComponent(window.materialJobId) + '/' + encodeURIComponent(candidate.id);
   const cardSrc = candidate => src(candidate) + '?view=card';
+  // 候補の自動の見直し（2026-12-22）。結果は後から届くので、確認中の間だけ数秒ごとに読み、札の中だけを書き換える。
+  let reviews = {}, reviewsTimer = 0, reviewsLoading = false, reviewsAgain = false;
+  const announced = new Set();
+  const reviewRow = no => data.rows.find(row => String(row.no) === String(no));
+  function fillReview(box, candidate, no) {
+    const found = candidate && MaterialView.reviewOf(candidate, reviewRow(no), reviews);
+    box.hidden = !found;
+    if (!found) return;
+    const content = '<b>' + esc(found.text) + '</b>' + (found.problems.length ? '<ul>' +
+      found.problems.map(problem => '<li>' + esc(problem) + '</li>').join('') + '</ul>' : '');
+    if (box.innerHTML !== content) box.innerHTML = content;
+    box.dataset.tone = found.tone;
+  }
+  function updateReviews() {
+    if (!data) return;
+    document.querySelectorAll('#rows .candidate').forEach(card => {
+      const no = card.closest('.scene').dataset.no;
+      fillReview(card.querySelector('.candidate-review'), MaterialView.candidates(data.library, no, true).find(c => c.id === card.dataset.candidate), no);
+    });
+    document.querySelectorAll('#rows .grid-scene').forEach(card => {
+      const shown = MaterialView.candidates(data.library, card.dataset.no, true).find(c => c.id === card.querySelector('.grid-image').dataset.candidate);
+      const found = shown && MaterialView.reviewOf(shown, reviewRow(card.dataset.no), reviews);
+      card.querySelector('.grid-review').hidden = found?.tone !== 'attention';
+      card.querySelector('.grid-review').title = found?.problems.join(' / ') || '';
+    });
+    if ($('preview-dialog').open) fillReview($('review-check'), MaterialView.candidates(data.library, reviewNo, true).find(c => c.id === reviewCandidate), reviewNo);
+  }
+  async function loadReviews() {
+    if (reviewsLoading) { reviewsAgain = true; return; }
+    reviewsLoading = true;
+    clearTimeout(reviewsTimer);
+    let wait = 0;
+    try {
+      const next = await Studio.api(base + '/reviews', {cache:'no-store'});
+      reviews = next.reviews || {};
+      if (next.active) wait = 4000;
+      const added = Object.entries(reviews).filter(([id, review]) => review.redraw_of && !announced.has(id) &&
+        !MaterialView.candidates(data.library, review.no, true).some(c => c.id === id));
+      if (added.length) {
+        added.forEach(([id]) => announced.add(id));
+        applyPayload(await Studio.api(base, {cache:'no-store'}), true);
+        Studio.notice('場面 ' + [...new Set(added.map(([, review]) => review.no))].join('・') + ' に、自動で直した案を追加しました。');
+      }
+      updateReviews();
+    } catch (_) { wait = Object.values(reviews).some(review => ['checking','redrawing'].includes(review.status)) ? 15000 : 0; }
+    finally { reviewsLoading = false; }
+    if (reviewsAgain) { reviewsAgain = false; wait = 500; }
+    if (wait) reviewsTimer = setTimeout(loadReviews, wait);
+  }
   const photo = window.MaterialPhoto?.({getData:() => data, cardSrc, onMode:no => comments.variant(no)});
   const sceneCandidates = no => data ? MaterialView.candidates(data.library, no, $('show-hidden-candidates').checked) : [];
   const display = row => MaterialView.mode(row, data.library);
@@ -291,6 +342,7 @@
         ids.length > 1 ? '<span class="grid-count">' + ids.length + '枚を採用</span>' : '') + '</button>' +
       '<div class="grid-caption"><span class="scene-number">' + esc(no.padStart(3,'0')) + '</span><span class="selection-state">' + StudioStatus.html(selectionState) + '</span>' +
       '<span class="scene-comments">' + (open ? StudioStatus.html('attention', '未対応コメント ' + open) : '') + '</span>' +
+      '<span class="grid-review" hidden>' + StudioStatus.html('attention', '気になる点') + '</span>' +
       '<span class="hint grid-candidates">候補 ' + list.length + '</span></div>' +
       '<p class="sentence">' + esc(row.sentence) + '</p>' +
       (lib.flags[no] ? '<p class="hint flag-label">' + esc(lib.flags[no]) + '</p>' : '') +
@@ -417,6 +469,7 @@
             '<button class="image-button" data-action="preview" aria-label="候補を拡大"><img loading="lazy" src="' + cardSrc(c) + '" alt="' + esc(c.label) + '"></button>' +
             '<div class="candidate-body"><div class="candidate-caption"><strong>' + esc(c.label) + '</strong><span class="hint">' + esc(c.created_at?.slice(0,10)) + '</span></div>' +
             (hidden ? '<p class="hidden-candidate-label">非表示</p>' : '') +
+            '<div class="candidate-review" role="status" hidden></div>' +
             (poseNames[c.presenter?.pose_id] ? '<p class="hint">すあし社長：' + esc(poseNames[c.presenter.pose_id]) + '</p>' : '') +
             '<button type="button" class="button wide candidate-comments" data-action="comments">' + esc(comments.label(c.id)) + '</button>' +
             (hidden ? '<button class="button wide" data-action="restore">候補に戻す</button>' :
@@ -455,6 +508,7 @@
     const operations = Object.values(lib.requests);
     const requested = operations.reduce((n, op) => n + (op.requested_images || 0), 0);
     $('cost-note').textContent = 'この画面からの追加生成：' + requested + ' 案を依頼。金額は未集計です。利用先の請求と照合して振り返ります。';
+    updateReviews();
     if ($('preview-dialog').open) renderReview();
     setBusy(busy);
     if (initialView) { initialView = false; restorePosition(lastVisit); }
@@ -505,7 +559,7 @@
     regionEditor?.reset(kind === 'edit' && !!candidate, selectRegion);
     $('variant-help').textContent = kind === 'flip' ? '画像内の文字も反転します。文字がある素材は、指示して手直ししてください。元の候補は残ります。' :
       kind === 'reuse' ? '画像代はかかりません。選んだ画像をこの場面の候補に入れます。入れた後は、採用・2枚目として追加・「この画像を直す」・編集への指示が使えます。元の場面の画像はそのまま残ります。' :
-      ai ? '画像生成を実行します（利用先の従量料金が発生します）。元の候補・採用状態は残ります。' : '元の候補を残して取り込みます。PNG・JPEG・WebPに対応しています。';
+      ai ? '画像生成を実行します（利用先の従量料金が発生します）。できた画像は自動で見直し、数字や依頼と合わない時は1回だけ描き直して別の候補に足します（その1枚分の料金も発生します）。元の候補・採用状態は残ります。' : '元の候補を残して取り込みます。PNG・JPEG・WebPに対応しています。';
     $('reuse-field').hidden = kind !== 'reuse';
     if (kind === 'reuse' && !openReuse(no)) return;
     if (!photo && ['photo_edit','upload'].includes(kind)) {
@@ -718,6 +772,7 @@
     $('review-chosen').textContent = isHidden ?'非表示の候補 · 候補に戻すと採用できます' : adopted ? '✓ 採用中の画像' +
       (sequenceTools ? ' · ' + MaterialView.imageNumber(reviewNo, ids.indexOf(focused.id)) + '（' + (ids.indexOf(focused.id) + 1) + '枚目）' : '') :
       $('preview-dialog').dataset.mode === 'comments' ? '未採用の候補' : '採用すると、この場面で使う画像として保存されます。';
+    fillReview($('review-check'), focused, reviewNo);
     comments.selectImage(reviewNo, reviewCandidate);
     const next = MaterialView.nextPending(data.rows, data.library, reviewNo, currentView());
     $('review-skip').hidden = !next;
@@ -1162,6 +1217,6 @@
   comments.start();
   // Open the saved candidates for a read-only spot check without importing images.
   if (new URLSearchParams(location.search).get('view') === 'saved') {
-    Studio.api(base, {cache:'no-store'}).then(next => applyPayload(next)).catch(error => Studio.notice(error.message, true));
+    Studio.api(base, {cache:'no-store'}).then(next => { applyPayload(next); loadReviews(); }).catch(error => Studio.notice(error.message, true));
   } else refresh();
 })();

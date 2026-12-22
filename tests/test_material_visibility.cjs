@@ -43,3 +43,22 @@ test('場面の番号と採用の順を区別する。ない番号で別の画�
   lib.hidden_candidates = {a:true};
   assert.ok(view.numberedScene(rows,lib,'19-2').error);
 });
+
+test('自動の見直しの結果を、候補の札の言葉にする', () => {
+  const of = (review, row = {}, label = '手直し案') => view.reviewOf({id:'a', label}, row, review ? {a:review} : {});
+  assert.equal(of(null), null);  // 取り込み・左右反転など、見直していない候補
+  assert.equal(of({status:'checking', problems:[]}).tone, 'working');
+  assert.deepEqual(of({status:'redrawing', problems:['x']}).problems, ['x']);
+  assert.equal(of({status:'ok', problems:[]}).text, '自動の見直し済み');
+  assert.equal(of({status:'ok', problems:[], redraw_of:'b'}).text, '自動で直して、見直し済み');
+  assert.match(of({status:'ng', problems:['x'], redraw_id:'b'}).text, /自動で直した案を追加/);
+  assert.equal(of({status:'ng', problems:['x'], redraw_of:'b'}).text, '1回直しても残った点');
+  assert.equal(of({status:'unknown', problems:[]}).tone, 'neutral');
+  // 最初に一括で作った絵は、場面の記録の見直しの結果を使う。作り直した後の古い結果は出さない。
+  const first = row => of(null, row, '生成した素材');
+  assert.equal(first({}), null);
+  assert.equal(first({verify_status:'pass'}).tone, 'done');
+  assert.deepEqual(first({verify_status:'needs_fix', verify_reason:'数字が違う'}).problems, ['数字が違う']);
+  assert.equal(first({verify_status:'unverified'}).tone, 'neutral');
+  assert.equal(first({verify_status:'needs_fix', regen_finished_at:'2026-12-22'}), null);
+});

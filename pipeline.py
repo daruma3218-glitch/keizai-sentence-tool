@@ -1362,24 +1362,17 @@ class SentencePipeline:
 
         # Step C: 各 row のステータスを「選定済み（pending）」or「間引き」にマーク
         generation_targets = []
+        resumed_targets = []  # 再開で使い回した画像。作らないが、見直しは新しい画像と同じに行う
         thinned_count = 0
-        resumed_ai_done = 0
         for r in rows_with_prompts:
             no = r["no"]
             if self.skip_decorative and r.get("type") == "decorative":
                 continue  # 既に skipped
             if no in selected_nos:
-                # 再開時: 前回生成済みの画像はそのまま採用（API呼び出しゼロ）
-                if self.resume:
-                    fn = self._existing_image(no)
-                    if fn:
-                        self._update_row(no, status="ok", filename=fn)
-                        resumed_ai_done += 1
-                        continue
                 # 画像 type はルーターの route を最優先（realphoto/map 等を確実に反映）
                 route_type = routes.get(no, {}).get("route", "")
                 img_type = route_type if route_type in AI_ROUTES else r.get("type", "illustration")
-                generation_targets.append({
+                target = {
                     "index": no,
                     "prompt": r.get("prompt", ""),
                     "type": img_type,
@@ -1396,12 +1389,20 @@ class SentencePipeline:
                     "style": self.style_preset,
                     # キャラ固定: 先生が描かれる illustration のみ参照画像を使う
                     "character": bool(r.get("character", False)) and img_type == "illustration",
-                })
+                }
+                # 再開時: 前回生成済みの画像はそのまま採用（API呼び出しゼロ）
+                fn = self._existing_image(no) if self.resume else ""
+                if fn:
+                    self._update_row(no, status="ok", filename=fn)
+                    resumed_targets.append((target, fn))
+                else:
+                    generation_targets.append(target)
             else:
                 # 候補だったが均等配置から外れた → 「間引き」
                 self._update_row(no, status="thinned")
                 thinned_count += 1
 
+        resumed_ai_done = len(resumed_targets)
         if resumed_ai_done:
             self._log("resume",
                       f"再開: 生成済みAI画像 {resumed_ai_done} 枚を再利用（残り {len(generation_targets)} 枚のみ生成）")
@@ -1581,8 +1582,8 @@ class SentencePipeline:
                   f"画像生成完了: 成功 {success_count} / 失敗 {fail_count}"
                   + (f"（うち再開で再利用 {resumed_ai_done} 枚）" if resumed_ai_done else ""))
 
-        # ===== Phase 3b: 図解の意味を自動検証 → ズレてたら再生成 =====
-        # 検証は「あれば嬉しい」機能。何があってもジョブ完了を止めない（必ず先へ進む）。
+        # ===== Phase 3b: できた絵を全部見直す → 外れたら1回だけ描き直し、もう一度見直す =====
+        # 見直しは補助の工程。何があってもジョブ完了を止めない（必ず先へ進む）。
         if self.verify_diagrams:
             # 生成フェーズのバッファを解放してから検証に入る（512MB環境のOOM対策）。
             import gc as _gc
@@ -1591,19 +1592,21 @@ class SentencePipeline:
             _sum = analysis.get("summary", "")
             if _sum:
                 theme = f"{title}（{_sum}）"
+            # 再開で使い回した絵も含める（2026-12-22: 途中で止まって再開した「消費税２」で、先にできていた
+            # 図解18枚が見直されていなかった）
+            review_results = results + [{"success": True, "index": t["index"], "filename": fn} for t, fn in resumed_targets]
+            review_targets = generation_targets + [t for t, _ in resumed_targets]
             try:
-                self._verify_and_fix(results, generation_targets, gemini_key, openai_key, theme=theme)
+                self._verify_and_fix(review_results, review_targets, gemini_key, openai_key, theme=theme)
             except Exception as e:
                 self._log("error", f"検証フェーズをスキップしました（{str(e)[:80]}）。生成画像はそのまま使えます。")
-            # イラスト/実写風は「⚠要確認フラグのみ」の軽量検品（自動再生成はしない）。
-            # 編集者は⚠の行だけ目視→気になれば🔄すればよく、全数目視が不要になる。
             try:
-                self._flag_check_ai_images(results, generation_targets, theme=theme,
+                self._flag_check_ai_images(review_results, review_targets, theme=theme,
                                            keys=(gemini_key, openai_key))
             except Exception as e:
                 self._log("verify", f"軽量検品をスキップ（{str(e)[:80]}）")
             try:
-                self._check_limbs(results, generation_targets, keys=(gemini_key, openai_key))
+                self._check_limbs(review_results, review_targets, keys=(gemini_key, openai_key))
             except Exception as e:
                 self._log("verify", f"腕・手の検品をスキップ（{str(e)[:80]}）")
 
@@ -2129,18 +2132,82 @@ class SentencePipeline:
                 self._update_row(no, route="illustration", engine="ai")
         self._log("renderer", f"map レンダリング完了: {done} 枚（正確な国境）")
 
-    def _verify_and_fix(self, results, generation_targets, gemini_key, openai_key, theme=""):
-        """生成済み図解をASTRA CLIで検証し、修正点が明確なら従来どおり1回だけ再生成する。
+    # 見直しは全数を終わらせる（2026-12-22 社長「作って本番に入れて」）。実測は1枚13〜25秒・3並列なので、
+    # 1枚20秒の枠は実際の2倍以上ある。枠は PC が止まった時に、いつまでも待たないためだけに使う。
+    # 以前の図解1枚3秒の枠では、「消費税２」の66枚のうち12枚が時間切れで見直されなかった。
+    REVIEW_SECONDS_PER_IMAGE = 20.0
+    REVIEW_SECONDS_MIN = 300.0
+    REVIEW_SECONDS_MAX = 3600.0
+    REVIEW_GIVE_UP = 6  # 続けてこの枚数を判定できなければ、判定役が止まっているとみて残りを待たない
+    REVIEW_PARALLEL = 3  # 縮小済み画像 + 512MB 環境でのピークメモリ削減
+    # イラストを描き直す文字・数字の誤り（言い回しや構図の好みでは描き直さない）
+    REDRAW_TAGS = frozenset({"unreadable_text", "factual_risk"})
 
-        検証は「あれば嬉しい」機能なので、絶対にジョブ完了をブロックしない:
-        - 全体に時間予算（budget）を設け、超過したら残りはスキップして先へ進む
-        - 1 枚ごとにもタイムアウト（固まった検証で全体が止まらない）
-        - サブスクCLIのみ使用。未確認は画像の再生成対象にしない
+    def _review_all(self, items, call, on_verdict, label="見直し"):
+        """items を並列で全部見直し、1枚ずつ on_verdict(t, v) に渡す。戻り値は確認できた枚数。
+
+        1枚の失敗はその1枚だけ「未確認」のまま残す。PCワーカーの生存確認が一瞬途切れた（worker_unavailable）
+        時は、20秒待って1回だけやり直す（本番試験で、動いていたワーカーを3件だけ「不在」と判定した）。
         """
         import time as _time
-        from concurrent.futures import (
-            ThreadPoolExecutor, as_completed, TimeoutError as _FutTimeout)
-        from verifier import verify_image, DEFAULT_VERIFY_TYPES
+        from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FutTimeout
+
+        budget = min(self.REVIEW_SECONDS_MAX, max(self.REVIEW_SECONDS_MIN, len(items) * self.REVIEW_SECONDS_PER_IMAGE))
+        deadline = _time.monotonic() + budget
+
+        def one(t):
+            try:
+                return call(t)
+            except Exception as e:
+                if getattr(e, "reason", "") != "worker_unavailable" or deadline - _time.monotonic() < 60:
+                    raise
+                _time.sleep(20)
+                return call(t)
+
+        checked = failed = 0
+        ex = ThreadPoolExecutor(max_workers=self.REVIEW_PARALLEL)
+        try:
+            futs = {ex.submit(one, t): t for t in items}
+            for f in as_completed(futs, timeout=budget):
+                try:
+                    v = f.result()
+                except Exception as e:
+                    self._log("error", f"{label}のエラー（№{futs[f]['index']}）: {str(e)[:80]}")
+                    failed += 1
+                    if failed >= self.REVIEW_GIVE_UP:
+                        self._log("verify", f"判定役が続けて応答しないため、{label}を打ち切りました"
+                                            f"（{checked}/{len(items)} 枚を確認。残りは未確認です）")
+                        break
+                    continue
+                checked, failed = checked + 1, 0
+                on_verdict(futs[f], v)
+                if checked % 20 == 0:
+                    self._progress(3, f"{label}中（{checked}/{len(items)} 枚）...", 90)
+        except _FutTimeout:
+            self._log("verify", f"{label}は時間の上限（{int(budget // 60)}分）で打ち切りました"
+                                f"（{checked}/{len(items)} 枚を確認。残りは未確認です）")
+        finally:
+            # 残りの未実行タスクはキャンセル。実行中スレッドは待たずに先へ進む。
+            ex.shutdown(wait=False, cancel_futures=True)
+            import gc as _gc
+            _gc.collect()  # 検証で使った画像バッファを解放
+        return checked
+
+    def _verify_target(self, client, t, theme, filename="", **style_kwargs):
+        """1枚を原稿の文脈（テーマ・章・前後段落）と照らす。"""
+        from verifier import verify_image
+        return verify_image(
+            client, self.images_dir / (filename or f"{t['index']}.png"), t.get("excerpt", ""), t.get("type", "diagram"),
+            allowed_terms=t.get("allowed_terms"), block_context=t.get("block_text", ""),
+            chapter=t.get("section", ""), theme=theme, **style_kwargs)
+
+    def _verify_and_fix(self, results, generation_targets, gemini_key, openai_key, theme=""):
+        """生成した図解を全部 ASTRA CLI で見直し、修正点が明確なら1回だけ描き直して、もう一度見直す。
+
+        見直しは補助の工程なので、ジョブの完了は止めない（時間の上限・1枚ごとの失敗は未確認として残す）。
+        サブスクCLIのみ使用。未確認の画像は描き直さない。
+        """
+        from verifier import DEFAULT_VERIFY_TYPES
 
         # チャンネル別 Anthropic キーを使う。固まっても素早く諦めるためリトライ抑制。
         try:
@@ -2150,173 +2217,132 @@ class SentencePipeline:
             self._log("verify", f"検証をスキップ（APIクライアント初期化失敗: {str(e)[:60]}）")
             return
 
-        # 検証対象: 生成成功した diagram / chart（targets と results を突合）
         targets_by_no = {t["index"]: t for t in generation_targets}
-        verify_list = []
-        for r in results:
-            if not r.get("success"):
-                continue
-            t = targets_by_no.get(r.get("index"))
-            if t and t.get("type") in DEFAULT_VERIFY_TYPES:
-                verify_list.append(t)
-
+        verify_list = [t for t in (targets_by_no.get(r.get("index")) for r in results if r.get("success"))
+                       if t and t.get("type") in DEFAULT_VERIFY_TYPES]
         if not verify_list:
             return
-
         for t in verify_list:
             self._update_row(t["index"], verify_issue=True, verify_status="unverified", verify_reason="内容検査は未確認")
-
-        # 時間予算: 1 枚 ~12 秒 ÷ 4 並列 を目安に、最大 10 分。超えたら打ち切って先へ進む。
-        budget = min(600, max(90, int(len(verify_list) / 4 * 12) + 60))
         self._progress(3, f"図解の意味を検証中（0/{len(verify_list)} 枚）...", 90)
-        self._log("verify",
-                  f"diagram/chart {len(verify_list)} 枚の意味を ASTRA CLI で検証します"
-                  f"（最大 {budget // 60} 分・超過分はスキップ）")
-
-        # 並列で検証（原稿の文脈＝テーマ・章・前後段落 を渡す）
-        def _do_verify(t):
-            no = t["index"]
-            img_path = self.images_dir / f"{no}.png"
-            v = verify_image(
-                client, img_path, t.get("excerpt", ""), t.get("type", "diagram"),
-                allowed_terms=t.get("allowed_terms"),
-                block_context=t.get("block_text", ""),
-                chapter=t.get("section", ""),
-                theme=theme,
-                diagram_blueprint=t.get("diagram_blueprint", {}),
-            )
-            return (t, v)
+        self._log("verify", f"図解 {len(verify_list)} 枚の意味を ASTRA CLI で全部検証します")
 
         ng = []
-        checked = 0
-        timed_out = False
-        deadline = _time.monotonic() + budget
-        # 並列は 3 に抑える（縮小済み画像 + 512MB 環境でのピークメモリ削減）
-        ex = ThreadPoolExecutor(max_workers=3)
-        try:
-            futs = {ex.submit(_do_verify, t): t for t in verify_list}
-            try:
-                for f in as_completed(futs, timeout=budget):
-                    remaining = deadline - _time.monotonic()
-                    if remaining <= 0:
-                        timed_out = True
-                        break
-                    try:
-                        t, v = f.result(timeout=max(1.0, remaining))
-                        checked += 1
-                        if checked % 20 == 0:
-                            self._progress(3, f"図解の意味を検証中（{checked}/{len(verify_list)} 枚）...", 90)
-                        if v.get("verified") is False:
-                            self._update_row(t["index"], verify_issue=True, verify_status="unverified", verify_reason=v.get("reason", "未確認"))
-                        elif not v.get("ok"):
-                            if v.get("fix_hint", "").strip():
-                                ng.append((t, v))
-                            self._update_row(
-                                t["index"],
-                                verify_issue=True,
-                                verify_status="needs_fix",
-                                verify_reason=v.get("reason", ""),
-                                verify_issue_tags=v.get("issue_tags", []),
-                            )
-                            self._log("verify", f"№{t['index']} 要修正: {v.get('reason','')}")
-                        else:
-                            self._update_row(t["index"], verify_issue=False, verify_status="pass", verify_reason=v.get("reason", ""))
-                    except _FutTimeout:
-                        timed_out = True
-                        break
-                    except Exception as e:
-                        self._log("error", f"検証エラー: {str(e)[:80]}")
-            except _FutTimeout:
-                timed_out = True
-        finally:
-            # 残りの未実行タスクはキャンセル。実行中スレッドは待たずに先へ進む。
-            ex.shutdown(wait=False, cancel_futures=True)
-            import gc as _gc
-            _gc.collect()  # 検証で使った画像バッファを解放
 
-        if timed_out:
-            self._log("verify",
-                      f"検証は時間上限({budget // 60}分)に達したため打ち切りました"
-                      f"（{checked}/{len(verify_list)} 枚確認）。生成画像はそのまま使えます。")
+        def on_verdict(t, v):
+            if v.get("verified") is False:
+                self._update_row(t["index"], verify_issue=True, verify_status="unverified",
+                                 verify_reason=v.get("reason", "未確認"))
+            elif not v.get("ok"):
+                if v.get("fix_hint", "").strip():
+                    ng.append((t, v))
+                self._update_row(t["index"], verify_issue=True, verify_status="needs_fix",
+                                 verify_reason=v.get("reason", ""), verify_issue_tags=v.get("issue_tags", []))
+                self._log("verify", f"№{t['index']} 要修正: {v.get('reason','')}")
+            else:
+                self._update_row(t["index"], verify_issue=False, verify_status="pass", verify_reason=v.get("reason", ""))
 
-        if not ng:
-            if not timed_out:
-                self._log("verify", "検証完了。各画像の合格・要修正・未確認を確認してください")
-            return
+        checked = self._review_all(
+            verify_list, lambda t: self._verify_target(client, t, theme, diagram_blueprint=t.get("diagram_blueprint", {})),
+            on_verdict, "図解の見直し")
+        self._log("verify", f"図解の見直し: {checked}/{len(verify_list)} 枚を確認・要修正 {len(ng)} 枚")
+        if ng:
+            self._redraw_and_recheck(ng, (gemini_key, openai_key), client, theme=theme)
 
-        # 改善指示を付けて再生成（1回）
-        self._log("verify", f"{len(ng)} 枚を改善指示付きで再生成します")
-        fix_targets = []
-        for t, v in ng:
-            entry = dict(t)
-            hint = v.get("fix_hint", "")
-            if hint:
-                entry["prompt"] = f"{t.get('prompt','')}\n\nIMPROVE: {hint}"
+    def _redraw_and_recheck(self, failures, keys, client, theme=""):
+        """要修正の絵を改善指示つきで1回だけ描き直し、描き直した絵をもう一度見直す（2026-12-22）。
+
+        以前は描き直した絵を見直さず「再生成後の内容は未確認」のまま渡していた（「消費税２」で29枚）。
+        それでも残った点は理由を付けて⚠にする。2回目の描き直しはしない（費用が膨らむのを防ぐ）。
+        """
+        gemini_key, openai_key = keys
+        self._log("verify", f"{len(failures)} 枚を改善指示付きで描き直します")
+        reasons = {t["index"]: v.get("reason", "") for t, v in failures}
+        by_no, entries, redrawn = {t["index"]: t for t, _ in failures}, [], []
+        for t, v in failures:
+            entries.append({**t, "prompt": f"{t.get('prompt', '')}\n\nIMPROVE: {v.get('fix_hint', '')}"})
             self._update_row(t["index"], status="generating", verify_issue=True)
-            fix_targets.append(entry)
 
-        def on_fix_event(info):
-            no = info.get("index", 0)
-            st = info.get("status", "")
-            upd = {"status": st}
+        def on_event(info):
+            no, st = info.get("index", 0), info.get("status", "")
             if st == "ok":
-                upd["filename"] = info.get("filename")
-                upd["verify_fixed"] = True
-                upd["verify_issue"] = True
-                upd["verify_status"] = "unverified"
-                upd["verify_reason"] = "再生成後の内容は未確認"
-            self._update_row(no, **upd)
+                redrawn.append(no)
+                self._update_row(no, status="ok", filename=info.get("filename"), verify_fixed=True, verify_issue=True,
+                                 verify_status="unverified", verify_reason="描き直した後の内容は未確認")
+            elif st == "failed":
+                # 元の画像ファイルは残っている（生成成功時だけ上書きされる）
+                self._update_row(no, status="ok", verify_issue=True, verify_status="needs_fix",
+                                 verify_reason=f"描き直せず元の画像のまま: {reasons.get(no, '')}"[:120])
+            elif st == "generating":
+                self._update_row(no, status="generating")
 
         # 作り直しも最初と同じ画像モデルで描く（type_providers。例: 図解は gpt-image）。
         # 以前は主プロバイダで作り直していたため、作り直した図解だけ別モデルのタッチになり得た。
-        for provider, group in self._group_by_provider(fix_targets):
-            run_parallel_generation(
-                prompts=group,
-                channel_id=self.channel_id,
-                output_dir=self.images_dir,
-                provider=provider,
-                gemini_api_key=gemini_key,
-                openai_api_key=openai_key,
-                openai_quality=self.openai_quality,
-                openai_model=self.openai_model, **self._gemini_options(),
-                concurrency=self.concurrency,
-                style_preset=self.style_preset,
-                progress_callback=on_fix_event,
-                reference_image_path=self.character_ref_path,
-                realphoto_watermark=self.realphoto_watermark,
-                style_lock_text=self.style_lock_text,
-            )
-        self._log("verify", f"再生成完了（{len(fix_targets)} 枚を作り直しました）")
+        try:
+            for provider, group in self._group_by_provider(entries):
+                run_parallel_generation(
+                    prompts=group,
+                    channel_id=self.channel_id,
+                    output_dir=self.images_dir,
+                    provider=provider,
+                    gemini_api_key=gemini_key,
+                    openai_api_key=openai_key,
+                    openai_quality=self.openai_quality,
+                    openai_model=self.openai_model, **self._gemini_options(),
+                    concurrency=self.concurrency,
+                    style_preset=self.style_preset,
+                    progress_callback=on_event,
+                    reference_image_path=self.character_ref_path,
+                    realphoto_watermark=self.realphoto_watermark,
+                    style_lock_text=self.style_lock_text,
+                )
+        finally:
+            for no in by_no:  # 途中で止まっても「生成中」のまま残さない（元の画像は有る）
+                if self._rows_state.get(no, {}).get("status") == "generating":
+                    on_event({"index": no, "status": "failed"})
+        if not redrawn:
+            return
+        passed = []
+
+        def on_verdict(t, v):
+            no = t["index"]
+            if v.get("verified") is False:
+                self._update_row(no, verify_reason="描き直した後の確認を完了できませんでした（未確認）")
+            elif v.get("ok") and v.get("style_ok") is not False:
+                passed.append(no)
+                self._update_row(no, verify_issue=False, verify_status="pass", verify_reason="描き直して確認済み",
+                                 verify_issue_tags=[])
+            else:
+                self._update_row(no, verify_issue=True, verify_status="needs_fix",
+                                 verify_reason=("1回描き直しても残った点: "
+                                                + (self._verdict_reason(v) or v.get("reason", "")))[:120],
+                                 verify_issue_tags=self._verdict_tags(v))
+
+        def call(t):
+            kwargs = ({"diagram_blueprint": t.get("diagram_blueprint", {})} if t.get("type") == "diagram"
+                      else self._style_check_kwargs() if t.get("type") == "illustration" else {})
+            return self._verify_target(client, t, theme, **kwargs)
+
+        checked = self._review_all([by_no[no] for no in redrawn], call, on_verdict, "描き直した絵の見直し")
+        self._log("verify", f"描き直し完了: {len(redrawn)}/{len(entries)} 枚・見直し {checked} 枚・合格 {len(passed)} 枚"
+                            + ("（残りは⚠で確認してください）" if len(passed) < len(entries) else ""))
 
     def _flag_check_ai_images(self, results, generation_targets, theme="", keys=None):
-        """イラスト/実写風の軽量検品（⚠フラグのみ・意味のズレでは自動再生成しない）。
+        """イラスト/実写風を全部見直す（文とのズレ・文字化け・数字の誤り）。結果は verify_issue に立てる。
 
-        diagram/chart は _verify_and_fix が修正まで行うのに対し、こちらは
-        「文とズレていないか・文字化けが無いか」を判定して verify_issue を立てるだけ。
-        既存UIの「失敗・要確認だけ」フィルタ／章バッジがそのまま拾う。
-        時間予算つき・失敗してもジョブを止めない。
-
-        画風チェック（style_check）が有効なチャンネルでは、同じ判定で画風も見て、
-        世界観から外れた画像だけ 1 回作り直す（keys=(gemini_key, openai_key) が必要）。
+        既存UIの「失敗・要確認だけ」フィルタ／章バッジがそのまま拾う。失敗してもジョブを止めない。
+        keys=(gemini_key, openai_key) がある時は、次の2つだけ1回描き直して、もう一度見直す（2026-12-22）。
+        - 文字・数字の誤り（REDRAW_TAGS）。意味のズレや見せ方の指摘は⚠だけ（描き直すと絵柄ごと変わるため）
+        - 画風チェック（style_check）が有効なチャンネルで、世界観から外れたイラスト
         """
-        import time as _time
-        from concurrent.futures import (
-            ThreadPoolExecutor, as_completed, TimeoutError as _FutTimeout)
-        from verifier import verify_image
-
         flag_types = ("illustration", "realphoto")
         targets_by_no = {t["index"]: t for t in generation_targets}
-        checks = []
-        for r in results:
-            if not r.get("success") or not r.get("filename"):
-                continue
-            t = targets_by_no.get(r.get("index"))
-            if not t or t.get("type") not in flag_types:
-                continue
-            checks.append((r, t))
+        files = {r["index"]: r["filename"] for r in results if r.get("success") and r.get("filename")
+                 and targets_by_no.get(r.get("index"), {}).get("type") in flag_types}
+        checks = [targets_by_no[no] for no in files]
         if not checks:
             return
-        for _, t in checks:
+        for t in checks:
             self._update_row(t["index"], verify_issue=True, verify_status="unverified", verify_reason="内容検査は未確認")
         try:
             client = get_anthropic_client(self.anthropic_key).with_options(
@@ -2324,87 +2350,36 @@ class SentencePipeline:
         except Exception as e:
             self._log("verify", f"軽量検品をスキップ（APIクライアント初期化失敗: {str(e)[:60]}）")
             return
+        self._log("verify", f"イラスト・実写風 {len(checks)} 枚を全部見直します（文字・数字の誤り"
+                            + ("と画風の外れ" if self.style_check else "") + "は1回描き直し・ほかは⚠のみ）")
 
-        # 画風チェックは本番ではPCワーカー経由で1枚15〜25秒かかる（2026-09-25 本番試験: 90秒の枠では
-        # 12枚中3枚しか判定できなかった）。作り直しの判断に使うので時間を多めに取る。
-        per_image = 15.0 if self.style_check else 4.0
-        budget = (min(900.0, max(180.0, len(checks) * per_image)) if self.style_check
-                  else min(480.0, max(90.0, len(checks) * per_image)))
-        deadline = _time.monotonic() + budget
+        flagged, style_failures, text_failures = [], [], []
 
-        def _retry_if_worker_blinked(call):
-            """PCワーカーの生存確認が一瞬途切れた（worker_unavailable）時だけ、20秒待って1回やり直す。
+        def on_verdict(t, v):
+            style_bad = v.get("style_ok") is False
+            if style_bad:
+                style_failures.append((t, v))
+            elif v.get("verified") is not False and not v.get("ok", True) and v.get("fix_hint", "").strip() \
+                    and self.REDRAW_TAGS & set(v.get("issue_tags") or []):
+                text_failures.append((t, v))
+            if not v.get("ok", True) or style_bad:
+                flagged.append(t["index"])
+                self._update_row(
+                    t["index"],
+                    verify_issue=True,
+                    verify_status="unverified" if v.get("verified") is False else "needs_fix",
+                    verify_reason=self._verdict_reason(v) or v.get("reason", ""),
+                    verify_issue_tags=self._verdict_tags(v),
+                )
+            else:
+                self._update_row(t["index"], verify_issue=False, verify_status="pass", verify_reason=v.get("reason", ""))
 
-            本番試験で、直前まで動いていたワーカーを3件だけ「不在」と判定して画風チェックが抜けた。
-            時間枠が残っている時に限る（ジョブ全体を長引かせない）。
-            """
-            try:
-                return call()
-            except Exception as e:
-                if getattr(e, "reason", "") != "worker_unavailable" or deadline - _time.monotonic() < 60:
-                    raise
-                _time.sleep(20)
-                return call()
+        # 画風チェックはイラストだけ（基準画像＝人物イラストと比べる。実写は作り直しても実写のまま）
+        checked = self._review_all(checks, lambda t: self._verify_target(
+            client, t, theme, files[t["index"]],
+            **(self._style_check_kwargs() if t.get("type") == "illustration" else {})), on_verdict, "イラストの見直し")
         self._log("verify",
-                  (f"軽量検品（意味・文字は⚠のみ／画風は外れたイラストだけ1回作り直し）: {len(checks)} 枚"
-                   if self.style_check else
-                   f"軽量検品（⚠フラグのみ・再生成なし）: {len(checks)} 枚（illustration/realphoto）"))
-
-        def _do_check(pair):
-            r, t = pair
-            # 画風チェックはイラストだけ（基準画像＝人物イラストと比べる。実写は作り直しても実写のまま）
-            style_kwargs = self._style_check_kwargs() if t.get("type") == "illustration" else {}
-            v = _retry_if_worker_blinked(lambda: verify_image(
-                client, self.images_dir / r["filename"], t.get("excerpt", ""),
-                img_type=t.get("type", "illustration"),
-                allowed_terms=t.get("allowed_terms", []),
-                block_context=t.get("block_text", ""),
-                chapter=t.get("section", ""), theme=theme,
-                **style_kwargs,
-            ))
-            return t, v
-
-        flagged = []
-        style_failures = []
-        checked = 0
-        ex = ThreadPoolExecutor(max_workers=3)
-        try:
-            futs = {ex.submit(_do_check, p): p for p in checks}
-            try:
-                for f in as_completed(futs, timeout=budget):
-                    remaining = deadline - _time.monotonic()
-                    if remaining <= 0:
-                        break
-                    try:
-                        t, v = f.result(timeout=max(1.0, remaining))
-                        checked += 1
-                        style_bad = v.get("style_ok") is False
-                        if style_bad:
-                            style_failures.append((t, v))
-                        if not v.get("ok", True) or style_bad:
-                            flagged.append(t["index"])
-                            self._update_row(
-                                t["index"],
-                                verify_issue=True,
-                                verify_status="unverified" if v.get("verified") is False else "needs_fix",
-                                verify_reason=self._verdict_reason(v) or v.get("reason", ""),
-                                verify_issue_tags=self._verdict_tags(v),
-                            )
-                        else:
-                            self._update_row(t["index"], verify_issue=False, verify_status="pass", verify_reason=v.get("reason", ""))
-                    except _FutTimeout:
-                        break
-                    except Exception as e:
-                        self._log("error", f"軽量検品エラー: {str(e)[:80]}")
-            except _FutTimeout:
-                pass
-        finally:
-            ex.shutdown(wait=False, cancel_futures=True)
-            import gc as _gc
-            _gc.collect()
-
-        self._log("verify",
-                  f"軽量検品完了: ⚠{len(flagged)} 枚 / 確認 {checked}/{len(checks)} 枚"
+                  f"イラストの見直し完了: ⚠{len(flagged)} 枚 / 確認 {checked}/{len(checks)} 枚"
                   + (f"（要確認 №{', '.join(map(str, flagged[:10]))}）" if flagged else ""))
 
         if style_failures and self.style_check and keys:
@@ -2412,6 +2387,11 @@ class SentencePipeline:
                 self._regenerate_style_failures(style_failures, keys, client, theme=theme)
             except Exception as e:
                 self._log("verify", f"画風の作り直しをスキップ（{str(e)[:80]}）。元の画像はそのまま使えます")
+        if text_failures and keys:
+            try:
+                self._redraw_and_recheck(text_failures[:self.STYLE_FIX_MAX], keys, client, theme=theme)
+            except Exception as e:
+                self._log("verify", f"文字の誤りの描き直しをスキップ（{str(e)[:80]}）。元の画像はそのまま使えます")
 
     def _regenerate_style_failures(self, failures, keys, client, theme=""):
         """画風チェックで世界観から外れた画像を 1 回だけ作り直し、もう一度だけ判定する。

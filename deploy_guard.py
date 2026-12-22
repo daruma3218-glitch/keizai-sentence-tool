@@ -356,6 +356,10 @@ def jobs_busy_for(module):
     import studio_operations
     if studio_operations.running_count():
         return True
+    # 手直しの候補の自動の見直しと描き直し（material_autoreview・2026-12-22）。これも応答の後に裏で続く
+    import material_autoreview
+    if material_autoreview.running_count():
+        return True
     with module._jobs_lock:
         if any(state.get("status") not in TERMINAL for state in module._jobs.values()):
             return True
