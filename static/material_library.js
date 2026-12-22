@@ -32,12 +32,15 @@
     const scene = id === sceneNoteKey(no);
     const label = scene ? '採用画像なしの編集指示' : '編集への指示・出典URL';
     const fieldId = 'scene-note-' + esc(no);
-    const input = '<textarea' + (scene ? ' id="' + fieldId + '"' : '') + ' class="edit-note-input" rows="1" maxlength="1000" data-no="' + esc(no) +
+    const input = '<textarea' + (scene ? ' id="' + fieldId + '"' : '') + ' class="edit-note-input" rows="1" maxlength="2000" data-no="' + esc(no) +
       '" data-note-for="' + esc(id) + '" placeholder="' + (scene ? sceneNoteExample : notePlaceholder(index)) +
       '" aria-label="' + label + '">' + esc(noteValue(no, id)) + '</textarea>';
     return '<div class="note-field">' + (scene ? '<label for="' + fieldId + '">' + label + '</label>' : '') + input +
-      '<span class="note-state" aria-live="polite"></span></div>';
+      '<span class="note-state" aria-live="polite"></span></div>' +
+      // 書き出しに使う編集指示の下にだけ出す（未採用の候補に書いても、書き出しには入らないため）
+      (citations && (scene || MaterialView.selectedIds(data.library, no).includes(id)) ? citeButton : '');
   }
+  const citeButton = '<button type="button" class="cite-button" data-action="cite">出典を入れる</button>';
   function sequenceButtons(ids, id, allowClear = false) {
     if (!sequenceTools || !id || !ids.length) return '';
     const position = ids.indexOf(id);
@@ -301,6 +304,41 @@
   const photo = window.MaterialPhoto?.({getData:() => data, cardSrc, onMode:no => comments.variant(no)});
   const sceneCandidates = no => data ? MaterialView.candidates(data.library, no, $('show-hidden-candidates').checked) : [];
   const display = row => MaterialView.mode(row, data.library);
+  // いま書き出しに使う編集指示（サーバーの material_store.current_notes と同じ決まり）
+  function notesInUse(no) {
+    const row = data?.rows.find(item => String(item.no) === String(no));
+    const ids = row && display(row) === 'image' ? MaterialView.selectedIds(data.library, String(no)) : [];
+    return (ids.length ? ids : [sceneNoteKey(no)]).map(id => noteValue(String(no), id));
+  }
+  const jobDay = String(window.materialJobId).match(/^(\d{4})(\d\d)(\d\d)_/);
+  const citations = window.MaterialCitations?.mount({base, rows:() => data?.rows || [], notes:notesInUse, flush:() => flushEditNotes(),
+    apply:next => { applyPayload(next); if ($('preview-dialog').open) $('review-status').textContent = '編集指示に出典を足しました。'; },
+    recent:!!jobDay && Date.now() - new Date(jobDay[1] + '-' + jobDay[2] + '-' + jobDay[3]).getTime() < 21 * 86400000});
+  const textEditor = window.MaterialText?.mount({onSave:saveText, onError:error => Studio.notice(error.message, true)});
+  function openText(no, candidate) {
+    if (!textEditor || !candidate) return;
+    const row = data.rows.find(item => String(item.no) === String(no));
+    textEditor.open({no:String(no), candidate, url:src(candidate), sentence:row?.sentence || '',
+      adopted:MaterialView.selectedIds(data.library, String(no)).includes(candidate.id)});
+  }
+  // 直した範囲だけを送り、元の候補を残して新しい候補にする。元が採用中なら、その位置で差し替える
+  async function saveText({no, candidate, blob, boxes, summary, adopt}) {
+    if (busy) return false;
+    await flushEditNotes();
+    const request_id = crypto.randomUUID().replaceAll('-', ''), body = new FormData();
+    Object.entries({kind:'text', no, candidate_id:candidate.id, request_id, revision:data.library.revision, count:'1',
+      boxes:JSON.stringify(boxes), summary:JSON.stringify(summary)}).forEach(([key, value]) => body.append(key, value));
+    body.append('image', blob, 'text.png');
+    const next = await Studio.api(base + '/variant', {method:'POST', body});
+    const added = next.library.requests[request_id]?.candidate_id;
+    applyPayload(next);
+    if ($('preview-dialog').open && reviewNo === no && added) { reviewReference = candidate.id; reviewCandidate = added; }
+    revealCandidate = {no, id:added};
+    const adopted = adopt && added && await select(no, 'select', added, undefined, candidate.id);
+    if ($('preview-dialog').open) renderReview();
+    Studio.notice(adopted ? '文字を直した画像を採用しました。元の画像は候補に残っています。' : '文字を直した画像を候補に足しました。元の画像も残っています。');
+    return true;
+  }
   const comments = MaterialComments.mount({
     base, sceneCandidates, assetUrl:src,
     switchImage:id => { reviewCandidate = id; renderReview(); $('comment-history-bar').focus(); },
@@ -477,7 +515,7 @@
               (sequenceTools && ids.length ? '<div class="image-sequence-tools">' + sequenceButtons(ids, c.id) + '</div>' : '') +
               // 採用した画像（と、指示が残っている画像）の真下に、そのまま書ける欄を出す。
               (chosen || noteValue(no, c.id) ? noteField(no, c.id, position) : '') +
-              '<div class="candidate-tools"><button data-action="edit">この画像を直す</button><details class="candidate-more"><summary>その他</summary><div class="candidate-more-actions"><button data-action="flip">左右反転</button><button data-action="hide" data-visibility-locked="' + chosen + '"' + (chosen ? ' disabled title="採用を解除してから非表示にできます"' : '') + '>候補から非表示</button></div></details></div>') +
+              '<div class="candidate-tools">' + (textEditor ? '<button data-action="text" title="画像の文字を打ち替える・大きさや色を変える・消す（AIなし・費用なし）">文字を直す</button>' : '') + '<button data-action="edit">この画像を直す</button><details class="candidate-more"><summary>その他</summary><div class="candidate-more-actions"><button data-action="flip">左右反転</button><button data-action="hide" data-visibility-locked="' + chosen + '"' + (chosen ? ' disabled title="採用を解除してから非表示にできます"' : '') + '>候補から非表示</button></div></details></div>') +
             (c.web_source_url ? '<a class="hint" href="' + esc(/^https?:\/\//.test(c.web_source_url) ? c.web_source_url : '#') + '" target="_blank" rel="noopener">出典を確認 ↗</a>' : '') +
             '</div></div>';
         }).join('') + '<div class="add-candidate"><span>＋</span><strong>' + (candidates.length ? '別の案も比べる' : 'この場面の素材を追加') + '</strong>' +
@@ -510,6 +548,7 @@
     $('cost-note').textContent = 'この画面からの追加生成：' + requested + ' 案を依頼。金額は未集計です。利用先の請求と照合して振り返ります。';
     updateReviews();
     if ($('preview-dialog').open) renderReview();
+    citations?.redraw();
     setBusy(busy);
     if (initialView) { initialView = false; restorePosition(lastVisit); }
     return true;
@@ -524,12 +563,12 @@
     catch (error) { Studio.notice(error.message, true); $('operation-state').dataset.tone = 'attention'; $('operation-state').textContent = error.message; }
     finally { setBusy(false); }
   }
-  async function select(no, action, candidate, note) {
+  async function select(no, action, candidate, note, replace) {
     if (busy) return;
     setBusy(true);
     try {
       applyPayload(await Studio.api(base + '/selection', {method:'POST', body:JSON.stringify({revision:data.library.revision,
-        selection_revision:data.library.selection_revision, no, action, candidate_id:candidate, note})}));
+        selection_revision:data.library.selection_revision, no, action, candidate_id:candidate, note, replace_id:replace})}));
       Studio.notice(action === 'hide' ? '候補から非表示にしました。画像とコメントは残っています。' : action === 'restore' ? '候補に戻しました。' : action === 'undo' ? '直前の操作を戻しました。' : '保存しました。');
       return true;
     } catch (error) { Studio.notice(error.message, true); if ($('preview-dialog').open) $('review-status').textContent = error.message; return false; }
@@ -607,7 +646,9 @@
     const candidate = (data.library.candidates[no] || []).find(c => c.id === id);
     if (action === 'preview' || action === 'compare' || action === 'comments') {
       openReview(no, candidate?.id, action === 'comments' ? 'comments' : 'compare');
-    } else if (['generate','edit','flip','upload','photo_edit','reuse'].includes(action)) variant(no, action, candidate);
+    } else if (action === 'text') openText(no, candidate);
+    else if (action === 'cite') citations.open(no, id);
+    else if (['generate','edit','flip','upload','photo_edit','reuse'].includes(action)) variant(no, action, candidate);
     else if (action === 'flag') {
       flagNo = no;
       $('flag-note').value = data.library.flags[no] || '';
@@ -760,6 +801,7 @@
     const noteInputEl = $('review-note-input');
     noteInputEl.placeholder = ids.length || reading ? notePlaceholder(ids.indexOf(focused?.id)) : 'この候補を採用する場合の編集指示・出典URL';
     $('review-note-box').hidden = !focused || isHidden;
+    $('review-cite').hidden = !citations || reading || !adopted || display(row) !== 'image';
     if (focused) showReviewNote(noteInputEl, focused.id);
     const sceneDirections = $('review-scene-directions');
     sceneDirections.hidden = reading || (display(row) === 'image' && ids.length > 0);
@@ -824,6 +866,8 @@
   }
   $('review-next').addEventListener('click', reviewNext);
   $('review-scene-none').addEventListener('click', () => select(reviewNo, 'none'));
+  $('review-cite').addEventListener('click', () => citations.open(reviewNo, reviewCandidate));
+  $('review-scene-cite').addEventListener('click', () => citations.open(reviewNo));
   $('review-candidate-id').addEventListener('change', event => { reviewCandidate = event.target.value; renderReview(); });
   sequenceTools?.addEventListener('click', async event => {
     const button = event.target.closest('button[data-action]');
@@ -837,6 +881,7 @@
     if (current && current.state !== 'failed') return;
     const candidate = sceneCandidates(reviewNo).find(c => c.id === reviewCandidate);
     if (!candidate || data.library.hidden_candidates?.[candidate.id]) return;
+    if (button.dataset.edit === 'text') { openText(reviewNo, candidate); return; }
     if (button.dataset.edit === 'instruct') { variant(reviewNo, 'edit', candidate); return; }
     const kind = button.dataset.type ? 'generate' : button.dataset.edit === 'flip' ? 'flip' : 'edit';
     const submitted = {kind, no:reviewNo, candidate_id:candidate.id, count:'1', revision:data.library.revision,
@@ -1217,6 +1262,6 @@
   comments.start();
   // Open the saved candidates for a read-only spot check without importing images.
   if (new URLSearchParams(location.search).get('view') === 'saved') {
-    Studio.api(base, {cache:'no-store'}).then(next => { applyPayload(next); loadReviews(); }).catch(error => Studio.notice(error.message, true));
-  } else refresh();
+    Studio.api(base, {cache:'no-store'}).then(next => { applyPayload(next); loadReviews(); citations?.start(); }).catch(error => Studio.notice(error.message, true));
+  } else refresh().then(() => citations?.start());
 })();

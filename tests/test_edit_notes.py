@@ -181,7 +181,7 @@ def test_note_rejects_wrong_targets_long_text_and_missing_csrf(sample):
     assert save(client, 9, first, "無い場面").status_code == 409
     assert save(client, 1, "1-unknown", "無い画像").status_code == 409
     too_long = save(client, 1, first, "あ" * (store.EDIT_NOTE_MAX + 1))
-    assert too_long.status_code == 409 and "1000字" in too_long.get_json()["error"]
+    assert too_long.status_code == 409 and "2000字" in too_long.get_json()["error"]
     assert save(client, 1, first, "あ" * store.EDIT_NOTE_MAX).status_code == 200
     no_csrf = client.post(URL, data=json.dumps({"no": 1, "candidate_id": third, "note": "x"}),
                           content_type="application/json")
@@ -246,7 +246,7 @@ def test_library_page_writes_notes_in_place_without_a_dialog(sample):
     _, client, *_ = sample
     page = client.get("/materials/jobs/sample").get_data(as_text=True)
     # 比較の窓の画像の下に、そのまま書ける欄（保存ボタンも説明の窓も無い）
-    assert 'id="review-note-input"' in page and 'class="edit-note-input"' in page and 'maxlength="1000"' in page
+    assert 'id="review-note-input"' in page and 'class="edit-note-input"' in page and 'maxlength="2000"' in page
     assert 'id="note-dialog"' not in page
     script = (Path(__file__).resolve().parents[1] / "static" / "material_library.js").read_text(encoding="utf-8")
     assert "/edit-note" in script and "edit-note-input" in script and "keepalive" in script

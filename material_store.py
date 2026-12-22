@@ -194,6 +194,7 @@ def load_library(job_dir):
     library.setdefault("edit_notes", {})
     library.setdefault("scene_edit_notes", {})
     library.setdefault("additional_selections", {})
+    library.setdefault("scene_citations", {})
     return library
 
 
@@ -322,14 +323,16 @@ def set_selection(lib, no, ids):
         lib["additional_selections"].pop(no, None)
 
 
-def change_image_order(lib, no, action, cid):
+def change_image_order(lib, no, action, cid, replace_id=None):
     ids = selected_ids(lib, no)
     picked = candidate(lib, no, cid)
     if lib["hidden_candidates"].get(picked["id"]):
         raise ValueError("非表示の候補です。候補に戻してから採用してください")
     if action == "select":
         if cid not in ids:
-            ids[:1] = [cid]
+            # 文字を直した案は、2枚目以降でも元の画像があった位置と入れ替える
+            at = ids.index(replace_id) if replace_id in ids else 0
+            ids[at:at + 1] = [cid]
     elif action == "append":
         ids.append(cid)  # Duplicate requests were handled before creating an undo point.
     else:
@@ -358,7 +361,7 @@ def selection_change(job_dir, body):
         if action in {"select", "append", "earlier", "later"}:
             if action == "append" and body.get("candidate_id") in selected_ids(lib, no):
                 return lib
-            change_image_order(lib, no, action, body.get("candidate_id"))
+            change_image_order(lib, no, action, body.get("candidate_id"), body.get("replace_id"))
         elif action in {"hide", "restore"}:
             picked = candidate(lib, no, body.get("candidate_id"))
             if action == "hide":
@@ -396,6 +399,7 @@ def selection_change(job_dir, body):
         save(Path(job_dir) / "material_previous.json",
              {k: old[k] for k in ("selections", "additional_selections", "display", "flags", "hidden_candidates")} |
              {"after_revision": lib["revision"] + 1, "after_selection_revision": lib["selection_revision"] + 1})
+        carry_citations(job_dir, lib)
         lib["selection_revision"] += 1
         detail = {"no": no}
         if action in {"hide", "restore"}:
@@ -406,7 +410,9 @@ def selection_change(job_dir, body):
         return lib
 
 
-EDIT_NOTE_MAX = 1000
+EDIT_NOTE_MAX = 2000  # 2026-12-22：出典（動画内の表記＋概要欄）を複数入れても足りるように、1000字から広げた
+# 編集指示の中の出典。「出典：」（動画内の表記）と「概要欄：」の2行で1組（2026-12-22 さゆみさん）
+CITATION = re.compile(r"^出典：[^\n]+\n概要欄：[^\n]+$", re.M)
 
 
 def clean_edit_note(value):
@@ -443,8 +449,74 @@ def edit_note_change(job_dir, body):
             notes[key] = note
         else:
             notes.pop(key, None)
+        if notes_in_use(job_dir, lib, no, key):
+            remember_citations(job_dir, lib, no)
         commit_library(job_dir, lib, "edit_note", detail)
         return lib
+
+
+def current_notes(lib, no, display):
+    """いま書き出しに使う編集指示の置き場。[(辞書, キー)]。画像が2枚以上なら採用の順に並ぶ。"""
+    ids = selected_ids(lib, no) if display == "image" else []
+    return [(lib["edit_notes"], cid) for cid in ids] or [(lib["scene_edit_notes"], str(no))]
+
+
+def _displays(job_dir, lib):
+    return {str(row["no"]): display_mode(row, lib) for row in source_rows(job_dir)}
+
+
+def notes_in_use(job_dir, lib, no, key):
+    return any(used == key for _, used in current_notes(lib, no, _displays(job_dir, lib)[str(no)]))
+
+
+def remember_citations(job_dir, lib, no):
+    """編集指示に書かれている出典を、場面の記録としても持つ（手で直した・消した後の姿をそのまま正とする）。"""
+    found = []
+    for notes, key in current_notes(lib, no, _displays(job_dir, lib)[str(no)]):
+        found += [block for block in CITATION.findall(notes.get(key, "")) if block not in found]
+    if found:
+        lib["scene_citations"][str(no)] = found
+    else:
+        lib["scene_citations"].pop(str(no), None)
+
+
+def add_citations(notes, key, blocks):
+    """今の編集指示は変えず、まだ無い出典だけを後ろに足す。足した数を返す。"""
+    current = notes.get(key, "")
+    missing = [block for block in dict.fromkeys(blocks) if block not in current]
+    if missing:
+        notes[key] = clean_edit_note("\n".join([current, *missing]))
+    return len(missing)
+
+
+def carry_citations(job_dir, lib):
+    """採用する画像や表示方法を替えても、場面の出典が消えないように移す。
+
+    編集指示は画像ごとの記録なので、手直しした画像に採用を替えると、書いた出典が見えなくなっていた（2026-12-22）。
+    移すのは「出典：／概要欄：」の組だけ。画像の URL などの指示は、その画像のものなので動かさない。"""
+    if not lib["scene_citations"]:
+        return
+    displays = _displays(job_dir, lib)
+    for no, blocks in lib["scene_citations"].items():
+        if no not in displays:
+            continue
+        used = current_notes(lib, no, displays[no])
+        try:
+            add_citations(*used[0], [block for block in blocks if not any(block in notes.get(key, "") for notes, key in used)])
+        except ValueError:
+            continue  # 字数の上限を超える時は移さない。元の画像の編集指示に残っている
+        keys = {key for _, key in used}
+        for notes, key in [(lib["scene_edit_notes"], no), *((lib["edit_notes"], c["id"]) for c in lib["candidates"].get(no, []))]:
+            if key in keys or key not in notes:
+                continue
+            rest = notes[key]
+            for block in blocks:
+                rest = rest.replace(block, "")
+            rest = re.sub(r"\n{3,}", "\n\n", rest).strip() if rest != notes[key] else rest
+            if rest:
+                notes[key] = rest
+            else:
+                notes.pop(key)
 
 
 def selected_edit_note(lib, no, display="image"):

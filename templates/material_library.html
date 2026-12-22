@@ -2,6 +2,8 @@
 {% block title %}{{ title }}｜素材スタジオ{% endblock %}
 {% block page_styles %}
 <link rel="stylesheet" href="{{ url_for('static', filename='material_photo.css', v='20261217') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='material_text.css', v='20261222') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='material_citations.css', v='20261222') }}">
 {% if channel.id == 'economy' %}<link rel="stylesheet" href="{{ url_for('static', filename='material_regions.css', v='20261124') }}">{% endif %}
 {% endblock %}
 {% block content %}
@@ -36,6 +38,10 @@
   <span class="review-mark" aria-hidden="true"></span>
   <div><strong>画像のコメント</strong><p id="comment-summary" role="status">コメントを読み込んでいます…</p></div>
   <button id="comment-review-start" type="button" class="button" disabled>画像を順に見る <span aria-hidden="true">→</span></button>
+</section>
+<section class="citation-entry" id="citation-entry" aria-label="出典" hidden>
+  <div><strong>出典</strong><p id="citation-summary" role="status"></p></div>
+  <div class="actions"><button id="citation-load" type="button" class="button" hidden>原稿スタジオの出典を読み込む</button><button id="citation-bulk" type="button" class="button" hidden>出典をまとめて入れる</button><button id="citation-copy" type="button" class="button" hidden>概要欄の出典をコピー</button></div>
 </section>
 <div class="selection-summary" id="selection-summary" aria-live="polite" hidden></div>
 <p id="export-state" class="hint export-status" role="status"></p>
@@ -124,7 +130,8 @@
   <p class="hint review-browse-hint">見る場面を移動 <span>· 採用は変更しません</span></p>
   <nav class="review-navigation" aria-label="拡大したまま場面を移動"><button id="review-prev-scene" type="button" class="button compact" aria-keyshortcuts="ArrowLeft" title="← キーでも移れます">← 前の場面</button><span id="review-position" class="hint" role="status"></span><button id="review-next-scene" type="button" class="button compact" aria-keyshortcuts="ArrowRight" title="→ キーでも移れます">次の場面 →</button><span class="hint keys-hint" aria-hidden="true">← → キーでも移れます</span></nav>
   <div id="review-scene-directions" hidden>
-    <div class="note-field"><label for="review-scene-input">採用画像なしの編集指示</label><textarea id="review-scene-input" class="edit-note-input" rows="1" maxlength="1000"></textarea><span class="note-state" aria-live="polite"></span></div>
+    <div class="note-field"><label for="review-scene-input">採用画像なしの編集指示</label><textarea id="review-scene-input" class="edit-note-input" rows="1" maxlength="2000"></textarea><span class="note-state" aria-live="polite"></span></div>
+    <button id="review-scene-cite" type="button" class="button compact">出典を入れる</button>
     <button id="review-scene-none" type="button" class="button compact">この場面を「素材なし」にする</button>
   </div>
   <div id="review-grid" class="review-grid">
@@ -135,6 +142,7 @@
       <!-- 直す・種類を変えて作り直す（ロシアで始め、2026-12-09 から全チャンネル） -->
       <div id="review-image-actions" hidden>
         <div class="quick-image-buttons" role="group" aria-label="表示中の候補を直す">
+          <button type="button" class="button compact" data-edit="text" title="打ち替える・大きさや色を変える・消す（AIなし）">文字を直す<small>費用なし</small></button>
           <button type="button" class="button compact" data-edit="flip" title="文字も左右反転します">左右反転<small>費用なし</small></button>
           <button type="button" class="button compact" data-edit="remove_text">文字を全部消す<small>画像1枚分</small></button>
           <button type="button" class="button compact" data-edit="add_icons">各ボックスにアイコンを追加<small>画像1枚分</small></button>
@@ -159,7 +167,7 @@
         </div>
       </div>
       <div id="review-sequence" class="image-sequence-tools" role="group" aria-label="この文で使う画像と順番" hidden></div>
-      <button type="button" id="review-visibility" class="text-button">候補から非表示</button><div id="review-note-box" class="note-field" hidden><textarea id="review-note-input" class="edit-note-input" rows="1" maxlength="1000" placeholder="✎ 編集への指示・出典URL" aria-label="編集への指示・出典URL"></textarea><span class="note-state" aria-live="polite"></span></div></div>
+      <button type="button" id="review-visibility" class="text-button">候補から非表示</button><div id="review-note-box" class="note-field" hidden><textarea id="review-note-input" class="edit-note-input" rows="1" maxlength="2000" placeholder="✎ 編集への指示・出典URL" aria-label="編集への指示・出典URL"></textarea><span class="note-state" aria-live="polite"></span></div><button id="review-cite" type="button" class="cite-button" hidden>出典を入れる</button></div>
       <section id="image-comments" class="comment-panel" aria-labelledby="comment-heading">
         <h3 id="comment-heading" class="sr-only">この画像のコメント</h3>
         <div class="comment-composer">
@@ -190,6 +198,40 @@
     </div></details>
   </div>
 </dialog>
+<dialog id="citation-dialog" aria-labelledby="citation-title">
+  <div class="dialog-heading"><h2 id="citation-title">出典を入れる</h2><button class="icon-button" type="button" id="citation-close" aria-label="閉じる">×</button></div>
+  <p id="citation-scene"></p>
+  <p id="citation-status" role="status" hidden></p>
+  <div id="citation-list"></div>
+  <form id="citation-add"><label for="citation-url">一覧に無い資料は、URL か DOI から作れます</label><div><input id="citation-url" type="text" maxlength="1000" autocomplete="off" placeholder="https://…　または　10.1007/…"><button id="citation-add-submit" type="submit" class="button compact">出典を作る</button></div><p id="citation-add-status" role="status"></p></form>
+  <div class="citation-foot"><button type="button" class="text-button" id="citation-reload" hidden>原稿スタジオから読み込み直す</button><button type="button" class="button dark" id="citation-insert">編集指示に足す</button></div>
+</dialog>
+<dialog id="text-dialog" aria-labelledby="text-title" data-font="{{ url_for('static', filename='fonts/NotoSansJP-Bold.woff') }}">
+  <div class="text-head"><h2 id="text-title">文字を直す</h2><p id="text-scene"></p><button class="icon-button" type="button" id="text-close" aria-label="閉じる">×</button></div>
+  <div class="text-body">
+    <div class="text-stage"><div class="text-frame"><canvas id="text-canvas" aria-label="直している画像"></canvas><canvas id="text-overlay" aria-label="直す文字を囲む場所"></canvas></div></div>
+    <div class="text-panel">
+      <p id="text-guide" class="text-empty">直したい文字を、少し余白をとって四角く囲んでください。囲むと、その場で打ち替えられます。<br>何も無い所を囲むと、文字を書き足せます。</p>
+      <fieldset id="text-fields" hidden>
+        <legend class="sr-only">選んだ文字の直し方</legend>
+        <div class="text-modes" role="group" aria-label="直し方"><button type="button" data-text-mode="type">打ち替える</button><button type="button" data-text-mode="keep">今の字のまま</button><button type="button" data-text-mode="erase">消す</button></div>
+        <p id="text-warning" class="text-warning" hidden></p>
+        <div id="text-type-box"><label for="text-value">新しい文字（改行もできます）</label><textarea id="text-value" rows="2" maxlength="200" placeholder="例：18万円"></textarea></div>
+        <div id="text-look">
+          <label for="text-size">大きさ</label>
+          <div class="text-size"><button type="button" data-size-step="-5" aria-label="小さく">−</button><input id="text-size" type="range" min="30" max="300" value="100"><button type="button" data-size-step="5" aria-label="大きく">＋</button><output id="text-size-value" for="text-size">100%</output></div>
+          <p class="text-label">色</p>
+          <div class="text-swatches" role="group" aria-label="文字の色"><button type="button" data-color="" title="元の色" aria-label="元の色"></button><button type="button" data-color="#1c1c1c" style="background:#1c1c1c" aria-label="黒"></button><button type="button" data-color="#ffffff" style="background:#fff" aria-label="白"></button><button type="button" data-color="#d5231c" style="background:#d5231c" aria-label="赤"></button><button type="button" data-color="#1f4e9c" style="background:#1f4e9c" aria-label="青"></button><input id="text-color" type="color" aria-label="ほかの色"></div>
+          <div id="text-outline-box"><label for="text-outline">フチ</label><select id="text-outline"><option value="">なし</option><option value="#ffffff">白いフチ</option><option value="#1c1c1c">黒いフチ</option></select></div>
+          <p class="text-label">位置（画像の上で動かせます）</p>
+          <div class="text-nudge" role="group" aria-label="位置の微調整"><button type="button" data-nudge="-1,0" aria-label="左へ">←</button><button type="button" data-nudge="0,-1" aria-label="上へ">↑</button><button type="button" data-nudge="0,1" aria-label="下へ">↓</button><button type="button" data-nudge="1,0" aria-label="右へ">→</button></div>
+        </div>
+      </fieldset>
+      <div id="text-list-box" hidden><p class="text-label">直している所</p><ul id="text-list" class="text-list"></ul></div>
+    </div>
+  </div>
+  <div class="text-foot"><p id="text-hint" class="hint" role="status"></p><button type="button" class="button" id="text-compare">押している間、元の画像</button><button type="button" class="button" id="text-save" disabled>候補に足す</button><button type="button" class="button dark" id="text-save-adopt" disabled>保存して採用する</button></div>
+</dialog>
 <dialog id="flag-dialog" aria-labelledby="flag-title"><form id="flag-form"><div class="dialog-heading"><h2 id="flag-title">要修正のメモ</h2><button class="icon-button" type="button" data-close="flag-dialog" aria-label="閉じる">×</button></div><label for="flag-note">確認・修正したい内容</label><textarea id="flag-note" maxlength="500" rows="3" required placeholder="例：画面内の文字を確認する"></textarea><p class="hint">採用や手直しをしても、このメモは残ります。確認後に自分で解除してください。</p><div class="actions"><button class="button" type="button" id="clear-flag">要修正を解除</button><button class="button dark" type="submit">メモを保存</button></div></form></dialog>
 <dialog id="export-dialog" aria-labelledby="export-title"><div class="dialog-heading"><h2 id="export-title">途中の採用素材を書き出します</h2><button class="icon-button" data-close="export-dialog" aria-label="閉じる">×</button></div><p id="export-warning"></p><p class="hint">採用画像と、各場面の編集指示を書き出します。要修正の採用画像も含まれます。素材の準備完了・動画の最終承認にはなりません。</p><div class="actions"><button class="button" data-close="export-dialog" type="button">確認を続ける</button><button class="button dark" id="export-confirm" type="button">途中版として書き出す</button></div></dialog>
 {% endblock %}
@@ -199,6 +241,8 @@
 <script src="{{ url_for('static', filename='material_comments.js') }}"></script>
 {% if channel.id == 'economy' %}<script src="{{ url_for('static', filename='material_regions.js', v='20261124') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='material_photo.js', v='20261217') }}"></script>
-<script src="{{ url_for('static', filename='material_library.js', v='20261222') }}"></script>
+<script src="{{ url_for('static', filename='material_text.js', v='20261222') }}"></script>
+<script src="{{ url_for('static', filename='material_citations.js', v='20261222') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261222b') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

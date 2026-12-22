@@ -19,7 +19,7 @@ class SourceError(ValueError):
     pass
 
 
-def _request(channel: str, email: str, *, source_id: str, resource: str = "") -> dict:
+def _request(channel: str, email: str, *, source_id: str, resource: str = "", operation: str = "read", **extra) -> dict:
     import subscription_runtime as transport
     ident = "material-source-" + uuid.uuid4().hex
     conf = transport._gateway_conf()
@@ -27,9 +27,9 @@ def _request(channel: str, email: str, *, source_id: str, resource: str = "") ->
         raise SourceError("原稿の読み込みサービスに接続できません。原稿は貼り付けでも入れられます。")
     message = "\0".join(("thumbnail-source-v1", ident, channel, email.strip().casefold()))
     proof = hmac.new(conf[1].encode(), message.encode(), "sha256").hexdigest()
-    payload = {"id": ident, "tool": "sentence", "kind": "thumbnail_sources", "operation": "read",
+    payload = {"id": ident, "tool": "sentence", "kind": "thumbnail_sources", "operation": operation,
                "channel": channel, "requestor_proof": proof, "source_id": source_id,
-               "resource": resource, "created": time.time()}
+               "resource": resource, "created": time.time(), **extra}
     try:
         code, heartbeat = transport._storage("GET", "hb/worker.json")
         if (code != 200 or time.time() - float(heartbeat.get("ts", 0)) > 60
@@ -54,6 +54,22 @@ def _request(channel: str, email: str, *, source_id: str, resource: str = "") ->
         raise
     except Exception:
         raise SourceError("原稿の読み込みに接続できませんでした。原稿は貼り付けでも入れられます。") from None
+
+
+# 原稿スタジオで原稿を作っているチャンネル。ここだけ、場面ごとの出典を読める（2026-12-22）
+CITATION_CHANNELS = frozenset({"economy", "success", "china"})
+
+
+def citations(channel_id: str, email: str, card_url: str, sentences: list) -> dict:
+    """原稿スタジオにある、この原稿の段落と出典の URL。カードが無い案件は、原稿の文で探してもらう。"""
+    if not email:
+        raise SourceError("出典は、共通ログイン（sozai.apprendre.jp）から開いた時に読み込めます。")
+    if channel_id not in CITATION_CHANNELS:
+        raise SourceError("このチャンネルの原稿は原稿スタジオにありません。資料の URL から出典を作れます。")
+    match = re.fullmatch(r"https://trello\.com/c/([A-Za-z0-9]{8})", str(card_url or ""))
+    step = max(1, len(sentences) // 40)
+    return _request(WORKER_CHANNELS[channel_id], email, source_id="trello:" + match[1] if match else "",
+                    operation="citations", sample=[str(s)[:300] for s in sentences[::step][:60]])
 
 
 def load(channel_id: str, email: str, card_url: str, resource: str = "") -> dict:

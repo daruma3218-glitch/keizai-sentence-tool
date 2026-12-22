@@ -16,14 +16,17 @@ from flask import Blueprint, jsonify, redirect, render_template, request, send_f
 from PIL import Image, ImageOps
 
 import material_autoreview
+import material_citations
 import material_store as store
 import cloudflare_access
+import trello_source as trello_source_reader
 import material_comments
 import material_history
 import production_history
 import material_diagram
 import channel_diagrams
 import material_photo
+import material_text
 import material_web_photo
 import material_review
 import material_regions
@@ -332,6 +335,51 @@ def register(module):
         store.edit_note_change(job(job_id), request.get_json(silent=True) or {})
         return jsonify(payload(job(job_id)))
 
+    def citation_view(d):
+        context = store.read(d / "material_context.json", {}) or {}
+        return dict(material_citations.public(d), supported=context.get("channel_id") in trello_source_reader.CITATION_CHANNELS)
+
+    @bp.get("/api/material-jobs/<job_id>/citations")
+    @module.login_required
+    def citations(job_id):
+        return private_response(citation_view(job(job_id)))
+
+    @bp.post("/api/material-jobs/<job_id>/citations")
+    @module.login_required
+    def prepare_citations(job_id):
+        """原稿スタジオの出典を読み、書誌をそろえて場面に結び付ける（裏で1〜2分）。画面は GET で待つ。"""
+        d = job(job_id)
+        context = store.read(d / "material_context.json", {}) or {}
+        channel_id, card = context.get("channel_id"), context.get("trello_url", "")
+        email = cloudflare_access.verified_email(request.headers)
+        if channel_id not in trello_source_reader.CITATION_CHANNELS:
+            raise ValueError("このチャンネルの原稿は原稿スタジオにありません。資料の URL から出典を作れます。")
+        material_citations.start(d, lambda sentences: trello_source_reader.citations(channel_id, email, card, sentences),
+                                 set_job=lambda: module._set_job_card(d.name))
+        return private_response(citation_view(d))
+
+    @bp.post("/api/material-jobs/<job_id>/citations/add")
+    @module.login_required
+    def add_citation(job_id):
+        d, body = job(job_id), comment_body()
+        module._set_job_card(d.name)
+        added = material_citations.add_url(d, body.get("url"), body.get("no"))
+        return private_response(dict(citation_view(d), added=added))
+
+    @bp.post("/api/material-jobs/<job_id>/citations/edit")
+    @module.login_required
+    def edit_citation(job_id):
+        d, body = job(job_id), comment_body()
+        material_citations.edit(d, body.get("id"), body.get("caption"), body.get("description"))
+        return private_response(citation_view(d))
+
+    @bp.post("/api/material-jobs/<job_id>/citations/insert")
+    @module.login_required
+    def insert_citations(job_id):
+        d = job(job_id)
+        done, full = material_citations.insert(d, comment_body().get("items"))
+        return private_response(dict(payload(d), inserted=done, full=full))
+
     def comment_actor():
         email = cloudflare_access.verified_email(request.headers)
         if not email and cloudflare_access.required():
@@ -492,8 +540,10 @@ def register(module):
         action = body.get("kind")
         new_photo = action == "photo_edit"
         kind = "edit" if new_photo else action
-        if kind not in {"generate", "edit", "flip", "upload", "reuse"}:
+        if kind not in {"generate", "edit", "flip", "upload", "reuse", "text"}:
             raise ValueError("操作が不正です")
+        # 画像の文字をその場で打ち替えた結果（2026-12-22・AI なし）。直した範囲だけを元の画像に重ねる
+        text_boxes, text_edits = (material_text.parse(body.get("boxes"), body.get("summary")) if kind == "text" else (None, None))
         no = str(body.get("no", ""))
         row = next((r for r in store.source_rows(d) if str(r.get("no")) == no), None)
         context = store.read(d / "material_context.json")
@@ -575,11 +625,11 @@ def register(module):
             if not 0 <= int(body.get("revision", -1)) <= lib["revision"]:
                 raise ValueError("別の操作で更新されています。読み込み直してください")
             source = None
-            if (kind in {"edit", "flip"} and not new_photo) or target_type:
+            if (kind in {"edit", "flip", "text"} and not new_photo) or target_type:
                 source = store.candidate(lib, no, body.get("candidate_id"))
             elif kind == "reuse":
                 source = store.candidate(lib, source_no, body.get("candidate_id"))
-            if source and (kind == "edit" or target_type) and source["id"] in lib.get("hidden_candidates", {}):
+            if source and (kind in {"edit", "text"} or target_type) and source["id"] in lib.get("hidden_candidates", {}):
                 raise ValueError("候補に戻してから手直ししてください")
             artwork = store.candidate(lib, combine_no, combine_id) if combine_id else None
             if artwork and combine_id in lib["hidden_candidates"]:
@@ -613,6 +663,7 @@ def register(module):
                                           "requested_images": count if uses_image_ai else 0,
                                           **({"preset": preset} if preset else {}),
                                           **({"target_type": target_type} if target_type else {}),
+                                          **({"text_edits": text_edits, "source_id": source["id"]} if kind == "text" else {}),
                                           "started_at": store.now(), "cost_amount": None}
             try:
                 store.commit_library(d, lib, "operation_started", {"request_id": request_id})
@@ -643,6 +694,11 @@ def register(module):
                         mirrored.save(target)
                 preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license", "photo_edit") if k in source}
                 produced.append((target, "左右反転", {**preserved, "parent_id": source["id"], "request_id": request_id}))
+            elif kind == "text":
+                target = material_text.add(material_photo.candidate_path(d, source), request.files.get("image"), text_boxes, output)
+                preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license", "photo_edit", "presenter") if k in source}
+                produced.append((target, "文字を直した案", {**preserved, "parent_id": source["id"], "origin": "text_edit",
+                                                     "request_id": request_id}))
             elif target_type == "web_photo":
                 path, metadata = material_web_photo.find(row, output, lib["candidates"].get(no, []))
                 produced.append((path, "Web写真", {**metadata, "parent_id": source["id"], "request_id": request_id}))
@@ -766,7 +822,13 @@ def register(module):
                 with store.LOCK:
                     lib = store.load_library(d)
                     added = [store.snapshot(d, lib, no, path, label, metadata) for path, label, metadata in produced]
-                    lib["requests"][request_id].update(status="completed", finished_at=store.now(), created_images=len(produced))
+                    if kind == "text":
+                        # 絵は同じで文字だけを直したので、編集への指示・出典の URL もそのまま使う
+                        note = lib["edit_notes"].get(source["id"])
+                        if note and added[0]["id"] != source["id"]:
+                            lib["edit_notes"].setdefault(added[0]["id"], note)
+                    lib["requests"][request_id].update(status="completed", finished_at=store.now(), created_images=len(produced),
+                                                       **({"candidate_id": added[0]["id"]} if kind == "text" else {}))
                     store.commit_library(d, lib, "operation_completed", {"request_id": request_id})
         except Exception as exc:
             with store.LOCK:

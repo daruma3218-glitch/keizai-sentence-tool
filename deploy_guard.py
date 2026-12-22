@@ -360,6 +360,10 @@ def jobs_busy_for(module):
     import material_autoreview
     if material_autoreview.running_count():
         return True
+    # 出典の読み込み（material_citations・2026-12-22）。1回1〜2分、応答の後に裏で続く
+    import material_citations
+    if material_citations.running_count():
+        return True
     with module._jobs_lock:
         if any(state.get("status") not in TERMINAL for state in module._jobs.values()):
             return True

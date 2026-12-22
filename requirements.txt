@@ -15,3 +15,4 @@ matplotlib==3.10.9
 shapely==2.0.7
 PyJWT[crypto]==2.12.1
 openpyxl==3.1.5
+pypdf==6.14.2
