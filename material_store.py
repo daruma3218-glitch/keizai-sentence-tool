@@ -59,6 +59,15 @@ def storage_status(root):
     return {"level": "ok", "message": ""}
 
 
+def storage_space(root):
+    """保存先の空きの数だけ。外の見張りが、いっぱいになって止まる前に知らせるために読む。"""
+    try:
+        usage = shutil.disk_usage(root)
+    except OSError:
+        return None
+    return {"free_bytes": usage.free, "total_bytes": usage.total, "stops_below_bytes": MIN_VARIANT_FREE}
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 

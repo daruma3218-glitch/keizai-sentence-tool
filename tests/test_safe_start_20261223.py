@@ -31,6 +31,23 @@ SCRIPT = "日本の食料品の値段は、この5年で大きく変わりまし
 FULL = {"level": "full", "message": "空きがありません"}
 
 
+# ===== 保存先の空き =====
+
+def test_version_tells_how_much_room_is_left_without_naming_any_work():
+    space = appmod.app.test_client().get("/version").get_json()["image_storage"]
+    assert set(space) == {"free_bytes", "total_bytes", "stops_below_bytes"}
+    assert 0 < space["free_bytes"] <= space["total_bytes"]
+    assert space["stops_below_bytes"] == store.MIN_VARIANT_FREE
+
+
+def test_version_still_answers_when_the_disk_cannot_be_read(monkeypatch):
+    def broken(_root):
+        raise OSError("no such device")
+    monkeypatch.setattr(store.shutil, "disk_usage", broken)
+    answer = appmod.app.test_client().get("/version")
+    assert answer.status_code == 200 and answer.get_json()["image_storage"] is None
+
+
 # ===== 原稿ファイルの文字 =====
 
 @pytest.mark.parametrize("name", ["utf-8", "utf-8-sig", "cp932", "utf-16"])

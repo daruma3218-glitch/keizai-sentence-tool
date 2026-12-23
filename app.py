@@ -326,6 +326,8 @@ def version():
         "template_has_diagram_style_text": "図解スタイル" in upload_html,
         "output_dir": str(OUTPUT_DIR),
         "output_storage_mode": OUTPUT_STORAGE_MODE,
+        # 画像の保存先の空き。数字だけ（いっぱいになって止まる前に気づくため）
+        "image_storage": material_store.storage_space(OUTPUT_ROOT),
         # 完了の知らせ（Chatwork）を送れる状態か。真偽値だけ・鍵の値は返さない（2026-11-20）
         "job_notice_ready": bool(_notice_token()),
         "output_is_persistent": OUTPUT_IS_PERSISTENT,
