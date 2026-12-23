@@ -1,13 +1,16 @@
 """Authenticated studio entry and immutable candidate selection."""
 import csv
 import errno
+import hashlib
 import io
 import json
 import logging
+import re
 import secrets
 import tempfile
 import threading
 import zipfile
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
@@ -23,6 +26,8 @@ import trello_source as trello_source_reader
 import material_comments
 import material_history
 import production_history
+import restart_followup
+import image_errors
 import material_diagram
 import channel_diagrams
 import material_photo
@@ -47,6 +52,49 @@ _INDEX_LOCK = threading.Lock()
 
 class _CardBusy(Exception):
     pass
+
+
+class VariantFailed(ValueError):
+    """画像 AI が描けなかった。画面にそのまま出してよい短い理由。"""
+
+
+KEPT = "元の画像と採用は、そのままです。"
+
+
+def variant_error(exc):
+    """候補づくりが失敗した理由（記録と画面の両方に使う）。中の細かい例外の文は出さず、ログにだけ種類を残す。"""
+    if isinstance(exc, OSError) and exc.errno in store.NO_SPACE:
+        return STORAGE_FULL
+    if isinstance(exc, (VariantFailed, material_photo.PhotoError, material_regions.RegionEditError, russia_materials.MapUnavailable,
+                        material_web_photo.PhotoUnavailable, russia_materials.BlackBackground)):
+        return str(exc)
+    logging.warning("A variant could not be made: %s", type(exc).__name__)
+    return image_errors.GENERIC
+
+
+def last_failures(lib):
+    """最後の候補づくりが失敗したままの場面（1日以内）。理由と、打った指示を返す。
+
+    以前は失敗すると理由も指示の文も画面に残らず、同じ文を打ち直していた（2026-12-23）。
+    """
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    notes, last = lib.get("production_instructions") or {}, {}
+    for key, op in lib["requests"].items():
+        no = str(op.get("no") or "")
+        if no and op.get("kind") != "auto_fix" and (no not in last or op.get("started_at", "") >= last[no][1].get("started_at", "")):
+            last[no] = key, op
+    found = {}
+    for no, (key, op) in last.items():
+        at = op.get("finished_at") or op.get("started_at", "")
+        if op.get("status") != "failed" or at < since:
+            continue
+        note = notes.get(key) or {}
+        found[no] = {"request_id": key, "kind": op.get("kind"), "at": at, "instruction": note.get("input", ""),
+                     "candidate_id": note.get("picked") or note.get("source", ""), "edit_base": "first" if note.get("steps") else "",
+                     "regions": note.get("regions") or [], "preset": op.get("preset", ""), "target_type": op.get("target_type", ""),
+                     "error": op.get("error") or ("サーバーの再起動で途中で止まりました。もう一度お試しください。"
+                                                  if op.get("interrupted") else image_errors.GENERIC)}
+    return found
 
 
 @lru_cache(maxsize=4)
@@ -129,7 +177,8 @@ def register(module):
         guard = getattr(module, "_deploy_guard", None)
         with store.LOCK:
             count = image_activity["count"]
-        return {**module.generation_board(), "other_operations": count, "storage": store.storage_status(module.OUTPUT_ROOT),
+        return {**module.generation_board(), "stopped": restart_followup.stopped_jobs(module),
+                "other_operations": count, "storage": store.storage_status(module.OUTPUT_ROOT),
                 "accepting": guard.intake_open() if guard else True}
 
     def token():
@@ -268,7 +317,7 @@ def register(module):
         for job_id in p["jobs"]:
             d = module._safe_job_dir(job_id)
             if d and d.is_dir() and not production_history.retired(d):
-                h = store.handoff(d)
+                h = store.handoff(d, verify=False)
                 progress.append({k: h[k] for k in ("context", "status", "ready_for_editing",
                                                   "material_revision", "source_job_status", "missing", "cost")})
         return jsonify(project={k: v for k, v in p.items() if k != "profile"}, jobs=progress)
@@ -295,6 +344,8 @@ def register(module):
                                studio_comments=True, storage=store.storage_status(d),
                                google_sheets_client_id=material_review.google_client_id(),
                                suasi_presenter_enabled=is_suasi_style(saved.get("worldview_desc", "")),
+                               region_edit_enabled=not is_suasi_style(saved.get("worldview_desc", "")),
+                               realphoto_enabled=saved.get("allow_ai_realphoto", True) is not False,
                                style_name=((context or {}).get("profile") or {}).get("style_name", ""),
                                title=(context or {}).get("title") or manifest.get("title") or job_id)
 
@@ -303,12 +354,23 @@ def register(module):
         receipt = store.read(d / "material_last_export.json")
         rows = [dict(scene.row, review_status=scene.status)
                 for scene in material_review.review_scenes(store.source_rows(d), lib)]
+        failures = last_failures(lib)
+        for no, items in lib["candidates"].items():
+            for item in items:
+                if item.get("parent_id") and (steps := store.edit_steps(lib, no, item)) and steps[1]:
+                    item["edit_steps"] = len(steps[1])  # 「最初の版から直す」を出せる候補（何回直したか）
         # Do not duplicate prompts in every response and temporary operation receipt.
-        lib.pop("production_instructions", None)
-        return {"library": lib, "rows": rows, "storage": store.storage_status(d),
+        # 操作の履歴も画面は使わない（千回ほど操作した回で数百KB）。どちらも保存した記録には残る
+        for unused in ("production_instructions", "history"):
+            lib.pop(unused, None)
+        status = (store.read(d / "job.json", {}) or {}).get("status", "unknown")
+        return {"library": lib, "rows": rows, "storage": store.storage_status(d), "failures": failures,
                 "context": store.read(d / "material_context.json"),
                 "export": {"last": receipt, "changed": bool(receipt and receipt.get("selection_hash") != store.selection_hash(d, lib))},
-                "status": (store.read(d / "job.json", {}) or {}).get("status", "unknown")}
+                "status": status,
+                # 途中で止まった回。残りは「残りの生成を再開」で作る（まとめて作ると、再開した時に同じ場面をまた描く）
+                "resumable": status in ("error", "failed", "interrupted", "cancelled") and not (d / "manifest.json").exists()
+                             and (d / "manuscript.txt").exists()}
 
     @bp.route("/api/material-jobs/<job_id>")
     @module.login_required
@@ -347,11 +409,14 @@ def register(module):
                 p = store.create_project(module.OUTPUT_ROOT, ch["id"],
                                          manifest.get("title") or state.get("title_override") or job_id, defaults)
                 store.bind_job(module.OUTPUT_ROOT, d, p)
-            lib = store.load_library(d)
-            count = store.sync_originals(d, lib)
+            lib, unreadable = store.load_library(d), []
+            count = store.sync_originals(d, lib, unreadable)
             if count:
                 store.commit_library(d, lib, "sync", {"added": count})
-        return jsonify(payload(d))
+        # 描いている途中の絵は読めないことがある。終わっている回で読めない絵だけを知らせる
+        if unreadable and (store.read(d / "job.json", {}) or {}).get("status") in ("running", "queued"):
+            unreadable = []
+        return jsonify(dict(payload(d), unreadable=unreadable))
 
     @bp.route("/api/material-jobs/<job_id>/selection", methods=["POST"])
     @module.login_required
@@ -363,7 +428,11 @@ def register(module):
     @module.login_required
     def edit_note(job_id):
         # Editor directions survive selection changes and undo.
-        store.edit_note_change(job(job_id), request.get_json(silent=True) or {})
+        try:
+            store.edit_note_change(job(job_id), request.get_json(silent=True) or {})
+        except store.NoteConflict as exc:
+            # 両方の文を画面に並べ、どちらを残すかを人が選ぶ
+            return jsonify(error=str(exc), code="edit_note_changed", current=exc.current), 409
         return jsonify(payload(job(job_id)))
 
     def citation_view(d):
@@ -477,6 +546,27 @@ def register(module):
                             send_file(path, conditional=True, max_age=3600))
         else:
             response = send_file(path, conditional=True, max_age=3600)
+        response.cache_control.public = False
+        response.cache_control.private = True
+        return response
+
+    @bp.route("/materials/progress-image/<job_id>/<path:filename>")
+    @module.login_required
+    def progress_image(job_id, filename):
+        """進捗画面の一覧に出す小さい絵。原寸は1枚1〜2MBあり、何百枚も並ぶと読み込みが終わらない。
+
+        縮小版はメモリだけに置く（保存先を増やさない）。混んでいる時・縮小できない時は原寸を返す。
+        """
+        path = store.safe_path(job(job_id) / "images", filename)
+        if not path.is_file():
+            raise ValueError("画像が見つかりません")
+        stat = path.stat()
+        try:
+            data = _card_image(path, stat.st_size, stat.st_mtime_ns, "progress")
+        except _CardBusy:
+            data = None
+        response = (send_file(io.BytesIO(data), mimetype="image/webp", max_age=0) if data else
+                    send_file(path, conditional=True, max_age=0))
         response.cache_control.public = False
         response.cache_control.private = True
         return response
@@ -637,19 +727,24 @@ def register(module):
         person = body.get("edit_person", "auto")
         if scope not in ("whole", "regions") or person not in ("auto", "ordinary", "professor"):
             raise ValueError("修正範囲と人物の指定を確認してください")
-        if (scope == "regions" or "regions" in body or person != "auto") and (kind != "edit" or ch["id"] != "economy"):
+        from channel_styles import is_suasi_style
+        defaults = dict(context["profile"], **context.get("generation_settings", {}))
+        suasi = is_suasi_style(defaults.get("worldview_desc", ""))
+        if ((scope == "regions" or "regions" in body) and (kind != "edit" or suasi)
+                or person != "auto" and (kind != "edit" or ch["id"] != "economy")):
             raise ValueError("この候補では部分修正・人物指定を使えません")
+        from_first = body.get("edit_base") == "first"
+        if from_first and (kind != "edit" or scope != "whole" or preset or combine or new_photo):
+            raise ValueError("「最初の版から直す」は、画像全体を文章で直す時に使えます")
         if "regions" in body and scope != "regions":
             raise ValueError("囲みを使う場合は「囲んだ部分」を選んでください")
         polygons = material_regions.parse_regions(body.get("regions")) if scope == "regions" else None
         subject = edit_subject(extra, person) if kind == "edit" and ch["id"] == "economy" else None
         config = profile(ch["id"])
         keys = module.resolve_channel_keys(config)
-        defaults = dict(context["profile"], **context.get("generation_settings", {}))
-        from channel_styles import is_suasi_style
         from suasi_pose import POSE_NAMES
         pose_override = body.get("suasi_pose", "").strip()
-        if pose_override and (pose_override not in POSE_NAMES or not is_suasi_style(defaults.get("worldview_desc", ""))):
+        if pose_override and (pose_override not in POSE_NAMES or not suasi):
             raise ValueError("この素材で使える表情・ポーズを選んでください")
         with store.LOCK:
             lib = current_library(d)
@@ -667,13 +762,21 @@ def register(module):
             # while an accepted operation waits for its generation slot.
             if not 0 <= int(body.get("revision", -1)) <= lib["revision"]:
                 raise ValueError("別の操作で更新されています。読み込み直してください")
-            source = None
-            if (kind in {"edit", "flip", "text"} and not new_photo) or target_type:
+            source, steps = None, []
+            # 種類を選んで作る時、候補がまだ1枚も無い場面では元の候補が無くてよい（まとめて作る・2026-12-23）
+            if (kind in {"edit", "flip", "text"} and not new_photo) or (target_type and (body.get("candidate_id") or lib["candidates"].get(no))):
                 source = store.candidate(lib, no, body.get("candidate_id"))
             elif kind == "reuse":
                 source = store.candidate(lib, source_no, body.get("candidate_id"))
             if source and (kind in {"edit", "text"} or target_type) and source["id"] in lib.get("hidden_candidates", {}):
                 raise ValueError("候補に戻してから手直ししてください")
+            if from_first:
+                chain = store.edit_steps(lib, no, source)
+                if not chain or not chain[1]:
+                    raise ValueError("この候補は、最初の版から直せません。そのまま直してください")
+                source, steps = chain[0], [*chain[1], entered]
+                extra = "次の直しを、すべて一度に入れてください。\n" + "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1))
+                subject = edit_subject(extra, person) if ch["id"] == "economy" else None
             artwork = store.candidate(lib, combine_no, combine_id) if combine_id else None
             if artwork and combine_id in lib["hidden_candidates"]:
                 raise ValueError("組み合わせる画像を候補に戻してください。")
@@ -700,7 +803,8 @@ def register(module):
                     input=entered, effective=extra, preset=preset, route=route,
                     source=source["id"] if source else "", person=person, scope=scope, pose=pose_override,
                     provider=provider if uses_image_ai else "", combine=combine_id,
-                    regions=polygons if polygons else [])
+                    regions=polygons if polygons else [],
+                    **({"steps": steps, "picked": body.get("candidate_id")} if steps else {}))
             lib["requests"][request_id] = {"status": "running", "kind": action, "no": no,
                                           "operation_id": request.environ.get("studio.operation", ""),
                                           "requested_images": count if uses_image_ai else 0,
@@ -744,12 +848,12 @@ def register(module):
                                                      "request_id": request_id}))
             elif target_type == "web_photo":
                 path, metadata = material_web_photo.find(row, output, lib["candidates"].get(no, []))
-                produced.append((path, "Web写真", {**metadata, "parent_id": source["id"], "request_id": request_id}))
+                produced.append((path, "Web写真", {**metadata, "parent_id": source["id"] if source else None, "request_id": request_id}))
             elif target_type == "map":
                 target = output / "map.png"
                 notes = russia_materials.make_map(row["sentence"], target, no_text=bool(defaults.get("no_image_text")),
                                                   channel="roshia" if ch["id"] == "russia" else ch["id"])
-                produced.append((target, "地図", {"parent_id": source["id"], "route": "map", "origin": "data_map",
+                produced.append((target, "地図", {"parent_id": source["id"] if source else None, "route": "map", "origin": "data_map",
                                                  "request_id": request_id, "attribution": "Natural Earth（日本の立場版）",
                                                  "web_source_url": "", "map_notes": notes}))
             else:
@@ -830,7 +934,7 @@ def register(module):
                         if preset:
                             label = russia_materials.EDIT_PRESETS[preset][0]
                         elif target_type:
-                            label = russia_materials.TYPE_LABELS[target_type] + "の別案"
+                            label = russia_materials.TYPE_LABELS[target_type] + "の別案" if source else "追加の候補"
                         credit = {}
                         if ch["id"] == "russia":
                             credit = {k: (source or {}).get(k, "") if kind == "edit" else ""
@@ -850,11 +954,11 @@ def register(module):
                         raise OSError(errno.ENOSPC, STORAGE_FULL)
                     if any(r.get("error") == russia_materials.BLACK_BACKGROUND_MESSAGE for r in results):
                         raise russia_materials.BlackBackground(russia_materials.BLACK_BACKGROUND_MESSAGE)
-                    if region:
-                        raise material_regions.RegionEditError("部分修正案を作成できませんでした。元画像と採用状態を保持しました。")
+                    raw = next((r["error"] for r in results if r.get("error")), "")
+                    logging.warning("The image model returned no variant: %s", str(raw)[:160])
                     if new_photo:
-                        raise material_photo.PhotoError("元画像を取り込みましたが、加工に失敗しました。元画像の「この画像を直す」から再度お試しください。")
-                    raise ValueError("候補を作成できませんでした。元画像と採用状態は保持しています")
+                        raise VariantFailed("元画像は取り込みました。加工だけができませんでした。" + image_errors.plain(raw))
+                    raise VariantFailed(image_errors.plain(raw))
             return produced
 
         try:
@@ -874,9 +978,10 @@ def register(module):
                                                        **({"candidate_id": added[0]["id"]} if kind == "text" else {}))
                     store.commit_library(d, lib, "operation_completed", {"request_id": request_id})
         except Exception as exc:
+            reason = variant_error(exc)
             with store.LOCK:
                 lib = store.load_library(d)
-                lib["requests"][request_id].update(status="failed", finished_at=store.now())
+                lib["requests"][request_id].update(status="failed", finished_at=store.now(), error=reason)
                 try:
                     store.commit_library(d, lib, "operation_failed", {"request_id": request_id})
                 except OSError as failure:
@@ -885,10 +990,7 @@ def register(module):
                     return jsonify(store.CAPACITY_ERROR), 507
             if isinstance(exc, OSError) and exc.errno in store.NO_SPACE:
                 return jsonify(store.CAPACITY_ERROR), 507
-            if isinstance(exc, (material_photo.PhotoError, material_regions.RegionEditError, russia_materials.MapUnavailable,
-                                material_web_photo.PhotoUnavailable, russia_materials.BlackBackground)):
-                raise
-            raise ValueError("候補の作成に失敗しました。元画像・採用状態を保持しました。再読込で結果を確認してください")
+            raise ValueError(reason if re.search("元(の)?画像", reason) else reason + KEPT) from exc
         finally:
             with store.LOCK:
                 ACTIVE.pop(scene_key, None)
@@ -903,8 +1005,11 @@ def register(module):
     @bp.route("/api/material-jobs/<job_id>/handoff")
     @module.login_required
     def handoff(job_id):
+        d = job(job_id)
         with store.LOCK:
-            return jsonify(store.handoff(job(job_id)))
+            data = store.handoff(d, verify=False)
+        store.check_images(d, data)  # 絵を読むのは鍵の外（ほかの人の採用を待たせない）
+        return jsonify(data)
 
     @bp.route("/materials/jobs/<job_id>/download")
     @module.login_required
@@ -947,38 +1052,68 @@ def register(module):
             raise
 
     def build_download(job_id, record=False, expected_revision=None, expected_hash=None):
+        """採用素材の ZIP。鍵（全部の回で1つ）を持つのは、内容を決める時と記録する時だけ。
+
+        絵を読んで ZIP に書く間も持っていたので、誰かが書き出すと、ほかの人の採用・メモまで返ってこなかった（2026-12-23）。
+        採用した絵は中身の印が名前の、書き換わらないファイルなので、鍵の外で読んでよい（書きながら印を照合する）。
+        """
+        from material_vault import capture_export
         d = job(job_id)
         with store.LOCK:
-            data = store.handoff(d)
+            data = store.handoff(d, verify=False)
             if record and (expected_revision != data["material_revision"] or expected_hash != data["selection_hash"]):
                 raise ValueError("書き出す内容が更新されました。もう一度内容を確認してください")
-            tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
-            tmp.close()
-            write_export(d, data, tmp.name, record)
-            if record:
-                store.save(d / "material_last_export.json", {"revision": data["material_revision"],
-                           "selection_hash": data["selection_hash"], "exported_at": data["exported_at"]})
-            from material_vault import capture_export
-            capture_export(d, data, Path(tmp.name), record)
+            memos = flag_memos(d)
+        tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+        tmp.close()
+        try:
+            write_export(d, data, tmp.name, record, memos)
+            with store.LOCK:
+                if record:
+                    store.save(d / "material_last_export.json", {"revision": data["material_revision"],
+                               "selection_hash": data["selection_hash"], "exported_at": data["exported_at"]})
+                # 書いている間に別の採用が入ったら、倉庫への控えは次の書き出しで取る（控えは記録と絵がそろった時だけ）
+                if store.load_library(d)["revision"] == data["material_revision"]:
+                    capture_export(d, data, Path(tmp.name), record)
+        except BaseException:
+            Path(tmp.name).unlink(missing_ok=True)
+            raise
         return module._send_temp_zip(tmp.name, "materials_" + job_id + ".zip")
 
     module.app.register_blueprint(bp)
 
 
-def write_export(d, data, target, record):
+def flag_memos(d):
+    """場面ごとの「要修正」のメモ（書き出しの一覧に載せる）。"""
+    memo = material_review.HEADERS.index("要修正メモ")
+    return {str(r["values"][0]): r["values"][memo] for r in material_review.review_rows(d, comments="none")[1]}
+
+
+def _add_image(archive, path, name, sha256, no):
+    """絵を ZIP に入れながら、採用した時と同じ中身かを確かめる（読むのは1回だけ）。"""
+    info = zipfile.ZipInfo.from_file(path, name)
+    checksum = hashlib.sha256()
+    with open(path, "rb") as source, archive.open(info, "w") as target:
+        while part := source.read(1024 * 1024):
+            checksum.update(part)
+            target.write(part)
+    if checksum.hexdigest() != sha256:
+        raise ValueError(store.CHANGED_IMAGE.format(no=no))
+
+
+def write_export(d, data, target, record, memos=None):
+    review_notes = flag_memos(d) if memos is None else memos
     with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
         stream = io.StringIO()
         writer = csv.writer(stream)
         writer.writerow(["章", "番号", "原稿", "表示", "採用画像", "編集への指示", "出典", "クレジット", "版", "要修正メモ", "コメント"])
-        memo = material_review.HEADERS.index("要修正メモ")
-        review_notes = {str(r["values"][0]): r["values"][memo] for r in material_review.review_rows(d, comments="none")[1]}
         written = set()
         for row in data["rows"]:
             for item in store.row_images(row):
                 asset = item["asset"] or {}
                 name = asset.get("archive_filename") or asset.get("filename", "")
                 if name and name not in written:
-                    archive.write(store.safe_path(d, asset["filename"]), name)
+                    _add_image(archive, store.safe_path(d, asset["filename"]), name, asset["sha256"], row["no"])
                     written.add(name)
                 if asset:
                     asset["filename"] = name  # References in the ZIP resolve inside this ZIP.

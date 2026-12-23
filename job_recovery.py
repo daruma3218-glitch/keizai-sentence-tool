@@ -80,7 +80,9 @@ class WorkerRecovery:
                         if owner_alive(state.get("runtime_owner")):
                             deferred.add(folder.name)
                             continue
+                        state.pop("restart_followed_up", None)
                         state.update(recovery_previous_status=state["status"], status="interrupted",
+                                     recovery_last_update=state.get("updated_at", ""),
                                      recovery_reason="worker_restarted", updated_at=store.now(),
                                      message="サーバーの再起動で中断しました。保存済みの素材を残して再開できます。")
                         store.save(path, state)

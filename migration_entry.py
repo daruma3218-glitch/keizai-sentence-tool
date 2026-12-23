@@ -75,6 +75,7 @@ class WorkerRuntime:
                 from deploy_guard import install
                 from job_recovery import WorkerRecovery
                 import material_vault
+                import restart_followup
                 module = self.module
                 gate = MigrationGate(install(module, self.root), self.root, self.mode,
                                      prepare=WorkerRecovery(module))
@@ -82,6 +83,7 @@ class WorkerRuntime:
                 material_vault.start(module, gate.read_only)
                 if self.mode == "active" and os.environ.get("RENDER_SERVICE_ID"):
                     threading.Thread(target=_poll_heartbeat, name="studio-heartbeat", daemon=True).start()
+                    restart_followup.start(module, gate.read_only)
                 self.application, self.pid = gate, os.getpid()
                 print(f"[production-history] worker={self.pid} initialized", flush=True)
             app = self.application

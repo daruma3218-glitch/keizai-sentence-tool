@@ -67,6 +67,9 @@
     }
   });
   update();
+  // 通信が切れた後に同じ内容のまま押し直しても、同じ回が2つできないようにする番号（内容を変えたら付け直す）
+  let startKey = '';
+  ['input', 'change'].forEach(name => form.addEventListener(name, () => { startKey = ''; }));
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (button.disabled || !form.reportValidity()) return;
@@ -74,7 +77,10 @@
     button.textContent = '原稿と設定を確認中…';
     errorBox.hidden = true;
     try {
-      const data = await Studio.api('/start', {method:'POST', body:new FormData(form)});
+      const body = new FormData(form);
+      startKey = startKey || (window.crypto?.randomUUID ? crypto.randomUUID() : 's' + Date.now() + Math.random().toString(36).slice(2));
+      body.set('start_key', startKey);
+      const data = await Studio.api('/start', {method:'POST', body});
       location.assign(data.redirect);
     } catch (error) {
       errorBox.textContent = error.message;

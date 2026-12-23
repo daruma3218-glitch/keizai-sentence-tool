@@ -59,8 +59,8 @@ def test_prompter_effort_env_xhigh_widens_time_limits(monkeypatch):
         assert captured["effort"] == "xhigh"
         assert captured["timeout_seconds"] == 300
         assert m.PROMPTER_ROUND_SECONDS == 330
-        # 250場面＝32バッチ・6並列＝6巡 → 6×330+60 秒まで待つ
-        assert m.prompter_overall_timeout(32, 6) == 6 * 330 + 60
+        # 250場面＝32バッチ。6並列で頼んでも、PC のワーカーが進めるのは同時3本＝11巡 → 11×330+60 秒まで待つ
+        assert m.prompter_overall_timeout(32, 6) == 11 * 330 + 60
     finally:
         monkeypatch.delenv("PROMPTER_EFFORT", raising=False)
         importlib.reload(prompter)

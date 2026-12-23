@@ -32,7 +32,8 @@ def test_hide_restore_undo_and_sync_keep_files_and_comments(studio):
     assert lib["hidden_candidates"] == {item["id"]: True}
     assert store.visible_candidates(lib, 1) == []
     assert lib["selections"] == {}
-    assert lib["history"][-1]["candidate_id"] == item["id"]
+    assert "history" not in lib  # 画面は使わないので返さない（保存した記録には残る）
+    assert store.load_library(d)["history"][-1]["candidate_id"] == item["id"]
     for p, original in protected.items():
         if p.name != "material_library.json":
             assert p.read_bytes() == original

@@ -8,6 +8,27 @@
   let timer, inFlight = false, signedOut = false, wasActive = null;
   const link = job => '/progress/' + encodeURIComponent(job.id);
   const meta = job => [job.channel, job.creator ? '依頼者（入力名）：' + job.creator : '', job.started ? job.started + ' 受付（日本時間）' : ''].filter(Boolean).map(esc).join(' · ');
+  // 「途中で止まったままの回」：もう作らない回は、この画面（ブラウザー）の一覧から外せる
+  const HIDDEN = 'studio-stopped-hidden';
+  function hidden() {
+    try { const ids = JSON.parse(localStorage.getItem(HIDDEN) || '[]'); return Array.isArray(ids) ? ids : []; } catch (_) { return []; }
+  }
+  const stoppedJobs = board => (board.stopped || []).filter(job => !hidden().includes(job.id));
+  function renderStopped(jobs) {
+    document.getElementById('queue-stopped').hidden = !jobs.length;
+    document.getElementById('queue-stopped-count').textContent = jobs.length;
+    document.getElementById('queue-stopped-list').innerHTML = jobs.map(job =>
+      '<li><a href="' + link(job) + '"><strong>' + esc(job.title) + '</strong><span>' + meta(job) + '</span>' +
+      (job.message ? '<span>' + esc(job.message) + '</span>' : '') + '</a>' +
+      '<a class="button compact" href="' + link(job) + '">続きを作る →</a>' +
+      '<button type="button" class="text-button" data-hide-stopped="' + esc(job.id) + '" title="記録と素材は消えません。制作履歴からいつでも開けます。">一覧から外す</button></li>').join('');
+  }
+  document.getElementById('queue-stopped-list').addEventListener('click', event => {
+    const button = event.target.closest('[data-hide-stopped]');
+    if (!button) return;
+    try { localStorage.setItem(HIDDEN, JSON.stringify([...hidden(), button.dataset.hideStopped].slice(-50))); } catch (_) { /* 保存できない時は、次の更新でまた出る */ }
+    render(previous);
+  });
   async function fetchStatus(url) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
@@ -20,13 +41,15 @@
   }
   function render(board) {
     Studio.showStorage(board.storage);
-    const active = !!(board.running || board.waiting.length || board.other_operations || board.accepting === false);
+    const stopped = stoppedJobs(board);
+    renderStopped(stopped);
+    const active = !!(board.running || board.waiting.length || stopped.length || board.other_operations || board.accepting === false);
     const panel = document.getElementById('queue-board');
     if (wasActive !== null && active !== wasActive) panel.open = active;
     wasActive = active;
     panel.dataset.active = String(active);
     document.getElementById('queue-summary').textContent = active
-      ? '一括生成 ' + (board.running ? '1' : '0') + ' 件 · 順番待ち ' + board.waiting.length + ' 件' + (board.other_operations ? ' · 手直し ' + board.other_operations + ' 件' : '')
+      ? '一括生成 ' + (board.running ? '1' : '0') + ' 件 · 順番待ち ' + board.waiting.length + ' 件' + (board.other_operations ? ' · 手直し ' + board.other_operations + ' 件' : '') + (stopped.length ? ' · 止まったまま ' + stopped.length + ' 件' : '')
       : '生成中・順番待ちなし';
     document.getElementById('queue-other').hidden = !board.other_operations;
     document.getElementById('queue-intake').hidden = board.accepting !== false;

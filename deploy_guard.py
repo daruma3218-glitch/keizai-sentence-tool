@@ -3,6 +3,7 @@
 Only Render, using the existing server-side SECRET_KEY, can request a drain.
 No project data or credentials are returned by the control endpoint.
 """
+from contextlib import contextmanager
 import functools
 import hashlib
 import hmac
@@ -18,8 +19,14 @@ import urllib.request
 CONTROL_PATH = "/_ops/deploy/drain"
 TERMINAL = {"completed", "error", "failed", "cancelled", "interrupted"}
 MESSAGE = "更新を準備しています。実行中の生成が完了するまで待機し、自動で更新します。保存済みの結果は閲覧・ダウンロードできます。"
+SEALED_MESSAGE = "スタジオを新しい版に入れ替えています（5分ほど）。保存済みの内容は見られます。終わってから、もう一度お試しください。"
 UPSTREAM_POLL_SECONDS = 60      # GitHub の main を見に行く間隔
 UPSTREAM_SETTLE_SECONDS = 120   # 新しいコミットを最初に見てから配置を呼ぶまで（続けて push されたら最後の1回だけ配置する）
+# 入れ替えを待っている間（ほかの人の生成が終わるまで・長いと40分）も受ける、短く終わる保存。
+# 以前は採用もメモも書き出しも断っていた（2026-12-23）。入れ替えの直前（sealed）は、今までどおり全部断る。
+SHORT_SAVES = re.compile(r"/api/(?:material-jobs/[^/]+/(?:selection|edit-note|sync|export|review\.xlsx|comments(?:/.+)?|citations/(?:edit|insert))"
+                         r"|me/display-name|jobs/[^/]+/cancel|feedback/.+)")
+ONE_IMAGE = re.compile(r"/api/material-jobs/[^/]+/variant")
 _SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _BRANCH = re.compile(r"[A-Za-z0-9_./-]+")
 
@@ -80,8 +87,9 @@ def remote_head(slug, branch, timeout=15):
 
 class DeployGuard:
     def __init__(self, application, root, secret, commit, instance, jobs_busy,
-                 hook="", clock=time.time, trigger=call_hook, upstream=None, fetch_head=None):
+                 hook="", clock=time.time, trigger=call_hook, upstream=None, fetch_head=None, generating=lambda: False):
         self.application = application
+        self.generating = generating
         self.root = Path(root)
         self.file = self.root / ".deploy-guard.json"
         self.secret, self.commit, self.instance = secret, commit, instance
@@ -134,6 +142,21 @@ class DeployGuard:
         except Exception:
             # Corrupt/unavailable job metadata must never be treated as idle.
             return True
+
+    @contextmanager
+    def hold(self):
+        """受付が開いていれば、この間は入れ替えを始めさせない。戻り値は、受付が開いていたか。
+
+        受付を確かめてから回を列に入れるまでの間に入れ替えが始まると、再開したばかりの回がまた止まる（2026-12-23）。
+        """
+        with self.lock:
+            open_now = self.root.is_dir() and self._read() is None
+            self.background += open_now
+        try:
+            yield open_now
+        finally:
+            with self.lock:
+                self.background -= open_now
 
     def background_task(self, function):
         @functools.wraps(function)
@@ -271,6 +294,13 @@ class DeployGuard:
                 except Exception:
                     logging.error("New-commit check failed; will retry")
 
+    def _may_save(self, state, method, path):
+        """入れ替え待ちの間に受けてよい保存か。1枚の候補づくりは、一括の生成がまだ続いている間だけ受ける
+        （どのみち入れ替えは始まらない。生成が終わった後まで受けると、入れ替えがいつまでも始まらない）。"""
+        if state.get("phase") != "waiting" or method != "POST":
+            return False
+        return bool(SHORT_SAVES.fullmatch(path) or (ONE_IMAGE.fullmatch(path) and self.generating()))
+
     @staticmethod
     def response(start, code, data):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -301,9 +331,11 @@ class DeployGuard:
         if not mutation:
             return self.application(environ, start)
         with self.lock:
-            if self._read() or not self.root.is_dir():
+            state = self._read()
+            if not self.root.is_dir() or (state and not self._may_save(state, method, path)):
                 return self.response(start, "503 Service Unavailable",
-                                     {"ok": False, "code": "deployment_pending", "error": MESSAGE})
+                                     {"ok": False, "code": "deployment_pending",
+                                      "error": SEALED_MESSAGE if state and state.get("phase") == "sealed" else MESSAGE})
             self.writes += 1
         def respond():
             result = None
@@ -341,8 +373,11 @@ def interrupt_orphaned_jobs(output_dir, clock=time.time):
             continue  # 読めない回は jobs_busy が安全側（生成中）に倒す。人が確認する
         if not isinstance(state, dict) or state.get("status") in TERMINAL:
             continue
-        state.update(status="interrupted", updated_at=stamp,
+        # 元の状態と最後の記録の時刻を残す（restart_followup.py が、続きを始めてよいか決めて知らせる）
+        state.update(recovery_previous_status=state.get("status"), recovery_last_update=state.get("updated_at", ""),
+                     recovery_reason="worker_restarted", status="interrupted", updated_at=stamp,
                      message="サーバーの再起動で中断しました。「再開」で続きから作れます。")
+        state.pop("restart_followed_up", None)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
@@ -392,7 +427,8 @@ def install(module, root):
     guard = DeployGuard(module.app, root, os.environ["SECRET_KEY"],
                         os.environ.get("RENDER_GIT_COMMIT", "local"),
                         os.environ.get("RENDER_INSTANCE_ID", f"local-{os.getpid()}"),
-                        jobs_busy, os.environ.get("RENDER_DEPLOY_HOOK", ""), upstream=upstream)
+                        jobs_busy, os.environ.get("RENDER_DEPLOY_HOOK", ""), upstream=upstream,
+                        generating=lambda: bool(module._RUNNING["job_id"] or module._QUEUE))
     if upstream and guard.hook:
         print(f"[deploy-watch] Watching {slug}@{branch} for new commits; deploys between generations", flush=True)
     module._run_pipeline_thread = guard.background_task(module._run_pipeline_thread)

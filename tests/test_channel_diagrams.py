@@ -225,3 +225,38 @@ def test_storage_and_cancel_stop_before_images(studio, monkeypatch):
     monkeypatch.setattr(store, "storage_status", lambda _: {"level": "full"})
     assert client.post("/start", headers=headers, data=form("otona")).status_code == 409
     assert len(queue) == 1
+
+
+def test_the_plan_is_not_kept_when_the_ai_gives_no_answers(studio, monkeypatch):
+    """計画を保存してから止めると、再開しても簡易の指示文のまま描いていた（2026-12-23）。"""
+    client, headers, root = studio
+    queue = isolate(monkeypatch)
+    calls = fake_generation(monkeypatch)
+    normal = prod.prompter.generate_all_prompts
+    d = root / "output" / client.post("/start", headers=headers, data=form("otona")).json["job_id"]
+    args, kw = queue[0]
+    with monkeypatch.context() as patch:
+        def silent(client, rows, stats=None, **k):
+            stats["unanswered"] = len(rows)
+            return normal(client, rows, **k)
+        patch.setattr(prod.prompter, "generate_all_prompts", silent)
+        app._run_pipeline_body(*args, **kw)
+    assert store.read(d / "job.json")["status"] == "error" and not calls and not (d / "diagram_plan.json").exists()
+    assert "図解の設計のAIが応答しなかった" in store.read(d / "job.json")["message"]
+    args, error = app._build_resume_args(d.name)
+    assert not error
+    app._run_pipeline_body(*args)
+    assert store.read(d / "job.json")["status"] == "completed" and calls
+
+
+def test_it_does_not_finish_when_the_disk_fills_up_on_the_last_picture(studio, monkeypatch):
+    client, headers, root = studio
+    queue = isolate(monkeypatch)
+    fake_generation(monkeypatch)
+    monkeypatch.setattr(prod.generator, "run_parallel_generation", lambda **kw: [
+        {"index": item["index"], "success": False, "filename": None, "error": "画像の保存先に空き容量がありません"} for item in kw["prompts"]])
+    d = root / "output" / client.post("/start", headers=headers, data=form("otona")).json["job_id"]
+    args, kw = queue[0]
+    app._run_pipeline_body(*args, **kw)
+    state = store.read(d / "job.json")
+    assert state["status"] == "error" and "空きが無くなった" in state["message"] and not (d / "manifest.json").exists()

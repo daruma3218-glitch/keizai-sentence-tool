@@ -103,7 +103,8 @@
       </section>
 
       <section class="lg:col-span-8">
-        <div id="status" class="hidden mb-4 rounded-lg border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800"></div>
+        <div id="status" class="hidden mb-4 rounded-lg border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm text-cyan-800" role="status"></div>
+        <p id="lastFix" class="hidden mb-4 text-sm text-slate-600">前に作った案があります。<a class="ml-1 underline font-semibold text-cyan-700" href="#">続きを開く</a></p>
         <div id="results" class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="md:col-span-2 bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400">生成結果がここに並びます</div>
         </div>
@@ -132,6 +133,70 @@
       `).join('');
     }
 
+    const allPlans = id => `<a class="ml-3 underline font-semibold" href="/download/scene-fix/${encodeURIComponent(id)}">全案ZIP</a>`;
+    function showPlans(data) {
+      const selected = data.selected_variant;
+      results.innerHTML = (data.variants || []).map(v => {
+        if (!v.ok) {
+          return `<div class="bg-white rounded-xl border border-rose-200 p-4 text-rose-700 text-sm">案${escapeHtml(v.index)}: 失敗<br>${escapeHtml(v.error)}</div>`;
+        }
+        // 採用した後に直した案は、採用した絵とファイルが違う。その時は「採用」に戻して見せる
+        const adopted = String(selected?.selected_index ?? '') === String(v.index) && (!selected.filename || selected.filename === v.filename);
+        return `
+            <article class="variantCard bg-white rounded-xl border border-slate-200 p-3 shadow-sm" data-index="${escapeHtml(v.index)}">
+              <a class="imageLink" href="${escapeHtml(v.url)}" target="_blank"><img class="thumb resultImage" src="${escapeHtml(v.url)}?t=${Date.now()}" alt="案${escapeHtml(v.index)}" loading="lazy"></a>
+              <div class="mt-3 flex items-center justify-between gap-2">
+                <div>
+                  <div class="font-semibold text-sm">案${escapeHtml(v.index)}</div>
+                  <div class="text-[11px] text-slate-500 leading-snug">${escapeHtml(v.variant_hint)}</div>
+                </div>
+                <div class="shrink-0 flex items-center gap-2">
+                  <button type="button" data-index="${escapeHtml(v.index)}" class="selectBtn rounded-md ${adopted ? 'bg-emerald-700' : 'bg-cyan-700'} text-white text-xs px-3 py-1.5 hover:bg-cyan-800">${adopted ? '採用済み' : '採用'}</button>
+                  <a href="${escapeHtml(v.url)}" download class="downloadLink rounded-md bg-slate-900 text-white text-xs px-3 py-1.5 hover:bg-slate-700">DL</a>
+                </div>
+              </div>
+              <div class="mt-3 border-t border-slate-100 pt-3">
+                <textarea class="revisionInstruction w-full rounded-lg border border-slate-300 px-3 py-2 text-xs leading-relaxed" rows="2" placeholder="この案をさらに直す指示（例: 文字を減らす、矢印を太く、人物を消す）"></textarea>
+                <button type="button" data-index="${escapeHtml(v.index)}" class="reviseBtn mt-2 w-full rounded-md border border-cyan-200 bg-cyan-50 text-cyan-800 text-xs font-semibold px-3 py-2 hover:bg-cyan-100">${v.revision_no ? '再修正済み v' + escapeHtml(v.revision_no) + '（さらに修正）' : 'この案をさらに修正'}</button>
+              </div>
+            </article>`;
+      }).join('');
+    }
+
+    // 前に作った案へ戻る（番号は画面の中にしか無く、閉じると二度と開けなかった・2026-12-23）
+    const LAST_FIX = 'sozai.sceneFix.last.v1', lastFix = document.getElementById('lastFix');
+    function remember(id) {
+      window.currentSceneFixJob = id;
+      try { localStorage.setItem(LAST_FIX, id); } catch (e) { /* 覚えられなくても、アドレスに残る */ }
+      history.replaceState(null, '', '?job=' + encodeURIComponent(id));
+    }
+    async function reopen(id) {
+      try {
+        const res = await fetch('/api/scene-fix/' + encodeURIComponent(id), {cache: 'no-store'});
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        for (const [name, value] of [['channel_id', data.channel_id], ['route', data.route], ['fix_mode', data.fix_mode],
+                                     ['sentence', data.sentence], ['extra_instruction', data.extra_instruction]]) {
+          const field = form.elements[name];
+          if (value && (field.tagName !== 'SELECT' || [...field.options].some(o => o.value === value))) field.value = value;
+        }
+        remember(id); showPlans(data); lastFix.classList.add('hidden');
+        statusBox.classList.remove('hidden');
+        statusBox.innerHTML = '前に作った案を開きました。続きから直せます。' + allPlans(id);
+      } catch (e) {
+        statusBox.classList.remove('hidden');
+        statusBox.textContent = '前に作った案を開けませんでした: ' + e.message;
+      }
+    }
+    lastFix.querySelector('a').addEventListener('click', ev => { ev.preventDefault(); reopen(lastFix.dataset.job); });
+    {
+      const inAddress = new URLSearchParams(location.search).get('job');
+      let last = '';
+      try { last = localStorage.getItem(LAST_FIX) || ''; } catch (e) { /* 使えない環境では出さない */ }
+      if (inAddress) reopen(inAddress);
+      else if (last) { lastFix.dataset.job = last; lastFix.classList.remove('hidden'); }
+    }
+
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const fd = new FormData(form);
@@ -145,32 +210,10 @@
         const res = await sendOperation('/api/scene-fix', { method: 'POST', body: fd });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
-        window.currentSceneFixJob = data.job_id;
+        remember(data.job_id); lastFix.classList.add('hidden');
         const okCount = (data.variants || []).filter(v => v.ok).length;
-        statusBox.innerHTML = `生成完了: ${okCount}/${(data.variants || []).length}枚（job: ${escapeHtml(data.job_id)}） <a class="ml-3 underline font-semibold" href="/download/scene-fix/${encodeURIComponent(data.job_id)}">全案ZIP</a>`;
-        results.innerHTML = (data.variants || []).map(v => {
-          if (!v.ok) {
-            return `<div class="bg-white rounded-xl border border-rose-200 p-4 text-rose-700 text-sm">案${v.index}: 失敗<br>${escapeHtml(v.error)}</div>`;
-          }
-          return `
-            <article class="variantCard bg-white rounded-xl border border-slate-200 p-3 shadow-sm" data-index="${v.index}">
-              <a class="imageLink" href="${v.url}" target="_blank"><img class="thumb resultImage" src="${v.url}?t=${Date.now()}" alt="案${v.index}" loading="lazy"></a>
-              <div class="mt-3 flex items-center justify-between gap-2">
-                <div>
-                  <div class="font-semibold text-sm">案${v.index}</div>
-                  <div class="text-[11px] text-slate-500 leading-snug">${escapeHtml(v.variant_hint)}</div>
-                </div>
-                <div class="shrink-0 flex items-center gap-2">
-                  <button type="button" data-index="${v.index}" class="selectBtn rounded-md bg-cyan-700 text-white text-xs px-3 py-1.5 hover:bg-cyan-800">採用</button>
-                  <a href="${v.url}" download class="rounded-md bg-slate-900 text-white text-xs px-3 py-1.5 hover:bg-slate-700">DL</a>
-                </div>
-              </div>
-              <div class="mt-3 border-t border-slate-100 pt-3">
-                <textarea class="revisionInstruction w-full rounded-lg border border-slate-300 px-3 py-2 text-xs leading-relaxed" rows="2" placeholder="この案をさらに直す指示（例: 文字を減らす、矢印を太く、人物を消す）"></textarea>
-                <button type="button" data-index="${v.index}" class="reviseBtn mt-2 w-full rounded-md border border-cyan-200 bg-cyan-50 text-cyan-800 text-xs font-semibold px-3 py-2 hover:bg-cyan-100">この案をさらに修正</button>
-              </div>
-            </article>`;
-        }).join('');
+        statusBox.innerHTML = `生成完了: ${okCount}/${(data.variants || []).length}枚` + allPlans(data.job_id);
+        showPlans(data);
       } catch (e) {
         statusBox.textContent = '生成に失敗しました: ' + e.message;
         results.innerHTML = `<div class="md:col-span-2 bg-white rounded-xl border border-rose-200 p-6 text-rose-700">${escapeHtml(e.message)}</div>`;
@@ -206,10 +249,12 @@
           const img = card.querySelector('.resultImage');
           const link = card.querySelector('.imageLink');
           img.src = `${data.revision.url}?t=${Date.now()}`;
-          link.href = data.revision.url;
-          input.value = '';
+          link.href = card.querySelector('.downloadLink').href = data.revision.url;
+          if (input.value.trim() === instruction) input.value = '';  // 待つ間に書き足した次の指示は消さない
           reviseBtn.textContent = `再修正済み v${escapeHtml(data.revision.revision_no)}`;
-          statusBox.innerHTML = `案${escapeHtml(data.revision.source_index)}を再修正しました。 <a class="ml-3 underline font-semibold" href="/download/scene-fix/${encodeURIComponent(window.currentSceneFixJob)}">全案ZIP</a>`;
+          const pick = card.querySelector('.selectBtn'), wasAdopted = pick.textContent === '採用済み';
+          if (wasAdopted) { pick.textContent = '採用'; pick.classList.replace('bg-emerald-700', 'bg-cyan-700'); }
+          statusBox.innerHTML = `案${escapeHtml(data.revision.source_index)}を再修正しました。${wasAdopted ? '採用の記録は直す前の絵のままです。この絵を使う時は「採用」を押し直してください。' : ''} <a class="ml-3 underline font-semibold" href="/download/scene-fix/${encodeURIComponent(window.currentSceneFixJob)}">全案ZIP</a>`;
         } catch (e) {
           reviseBtn.textContent = original;
           statusBox.textContent = '再修正に失敗しました: ' + e.message;

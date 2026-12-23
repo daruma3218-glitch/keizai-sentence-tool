@@ -74,10 +74,13 @@ def make_plan(p, options):
         if mode == "pair":
             instruction += ("\n構図は中央を起点とする関係図や引きの構図にする。" if variant else
                             "\n構図は左から右へ読める配置や、主役に寄った構図にする。")
+        stats = {}
         prompts = prompter.generate_all_prompts(
             utils.get_anthropic_client(), designs, title=p.title_override, user_instructions=instruction,
             style_preset=p.style_preset, worldview_desc=p.worldview_desc, style_lock=p.style_lock,
-            max_workers=p.router_concurrency, log=p._log)
+            max_workers=p.router_concurrency, log=p._log, stats=stats)
+        # 計画を保存する前に止める。保存すると、再開しても簡易の指示文のまま描く
+        p._stop_if_ai_is_silent("図解の設計", stats.get("unanswered", 0), len(designs))
         if [r["no"] for r in prompts] != [r["no"] for r in designs]:
             raise ValueError("図解の設計と原稿の対応を確認できません。")
         for r, design in zip(prompts, designs):
@@ -91,7 +94,8 @@ def make_plan(p, options):
             targets.append(target)
             if not variant:
                 rows[no-1].update({k: target[k] for k in ("prompt", "allowed_terms", "diagram_blueprint",
-                                                          "suasi_pose", "suasi_pose_reason")})
+                                                          "suasi_pose", "suasi_pose_reason")},
+                                  prompt_fallback=bool(r.get("prompt_fallback")))
     return dict(options=options, rows=rows, targets=targets)
 
 
@@ -178,7 +182,7 @@ def run_diagram(p, options):
             batch = group[start:start+workers]
             done = len(attempted) + len(maps)
             p._progress(3, f"図解を生成中（{done}/{total}枚）", 30 + 65 * done // total)
-            generator.run_parallel_generation(
+            drawn = generator.run_parallel_generation(
                 prompts=batch, output_dir=p.images_dir, channel_id=p.channel_id, provider=provider,
                 gemini_api_key=p.gemini_key, openai_api_key=p.openai_key, openai_quality=p.openai_quality,
                 openai_model=p.openai_model, style_preset=p.style_preset, concurrency=workers,
@@ -187,6 +191,7 @@ def run_diagram(p, options):
             for target in batch:
                 attempted.add(target["index"])
                 refresh(target["scene"])
+            p._stop_if_no_room(drawn or [])  # 空きが無くて描けなかった絵を残したまま「完成」にしない
     if job_control.requested(p.output_dir):
         raise job_control.JobCancelled()
     final_rows = [p._rows_state[r["no"]] for r in rows]

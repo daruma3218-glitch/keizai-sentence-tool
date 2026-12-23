@@ -17,13 +17,25 @@
   const sequenceTools = $('review-sequence');
   const storageKey = 'material.selection.v1.' + window.materialJobId;
   const pendingKey = 'material.pending.v1.' + window.materialJobId;
+  // まだ保存できていない採用・編集への指示・書きかけの指示は、この端末にも残す。閉じても、開き直せば続きから（2026-12-23）
+  const browserStorage = (() => { try { return localStorage; } catch (_) { return null; } })();
+  const keep = (name, limits) => MaterialWaiting.list('material.' + name + '.v1.' + window.materialJobId, browserStorage, limits);
+  const keptChanges = keep('waiting'), keptNotes = keep('notes', {days:14}), drafts = keep('drafts', {max:30, days:14});
+  let heldScenes = new Map();  // 場面の番号 → 'waiting'（保存待ち）か 'stuck'（保存できず、本人が選ぶのを待っている）
   // Image and scene drafts use distinct keys, including while a save is in flight.
   const noteDrafts = new Map(), noteTimers = new Map(), noteScenes = new Map(), noteWrites = new Map();
+  // 書き始めた時に保存されていた文／送ったが返事を受け取っていない文／ほかの人が先に書き換えた文／消えずに出しておく状態
+  const noteBase = new Map(), noteSent = new Map(), noteConflicts = new Map(), noteTrouble = new Map();
+  const noteStates = {saving:'保存中…', saved:'✓ 保存', waiting:'保存待ち（自動で送り直します）', error:'保存できません',
+    conflict:'ほかの人が先に書き換えました。画面の下の「保存できなかった変更」で選んでください'};
   const noteDelay = 2500;
   let composingNote = null, redrawAfterComposition = false;
   const sceneNoteKey = no => 'scene:' + no;
   function storedNote(no, id) {
     return (id === sceneNoteKey(no) ? data.library.scene_edit_notes?.[no] : data.library.edit_notes?.[id]) || '';
+  }
+  function setStoredNote(no, id, text) {
+    if (id === sceneNoteKey(no)) (data.library.scene_edit_notes ||= {})[no] = text; else (data.library.edit_notes ||= {})[id] = text;
   }
   const noteValue = (no, id) => noteDrafts.has(id) ? noteDrafts.get(id) : storedNote(no, id);
   const notePlaceholder = index => index > 0 ? '任意：例「〇〇」からこの画像' : '✎ 編集への指示・出典URL';
@@ -35,8 +47,9 @@
     const input = '<textarea' + (scene ? ' id="' + fieldId + '"' : '') + ' class="edit-note-input" rows="1" maxlength="2000" data-no="' + esc(no) +
       '" data-note-for="' + esc(id) + '" placeholder="' + (scene ? sceneNoteExample : notePlaceholder(index)) +
       '" aria-label="' + label + '">' + esc(noteValue(no, id)) + '</textarea>';
-    return '<div class="note-field">' + (scene ? '<label for="' + fieldId + '">' + label + '</label>' : '') + input +
-      '<span class="note-state" aria-live="polite"></span></div>' +
+    const trouble = noteTrouble.get(id) || '';
+    return '<div class="note-field" data-state="' + trouble + '">' + (scene ? '<label for="' + fieldId + '">' + label + '</label>' : '') + input +
+      '<span class="note-state" aria-live="polite">' + (noteStates[trouble] || '') + '</span></div>' +
       // 書き出しに使う編集指示の下にだけ出す（未採用の候補に書いても、書き出しには入らないため）
       (citations && (scene || MaterialView.selectedIds(data.library, no).includes(id)) ? citeButton : '');
   }
@@ -51,6 +64,13 @@
       (allowClear ? button('clear', 'この画像の採用を解除') : '');
   }
   const pending = new Map(), watching = new Set();
+  // 失敗した候補づくりの知らせのうち、閉じたもの
+  const failureKey = 'material.failures.hidden.v1.' + window.materialJobId;
+  let hiddenFailures = new Set();
+  try { hiddenFailures = new Set(JSON.parse(localStorage.getItem(failureKey) || '[]')); } catch (_) { /* Optional preference. */ }
+  // 途中まで書いて閉じた指示と、受け付けられなかった指示。同じ場面の同じ操作を開いた時に戻す
+  const draftKey = (no, kind, id) => [no, kind, kind === 'edit' ? id || '' : ''].join('|');
+  function keepDraft(key, text) { if (text.trim()) drafts.put({id:key, text}); else drafts.drop(key); }
   try {
     const saved = JSON.parse(localStorage.getItem(pendingKey) || '[]');
     for (const op of saved) {
@@ -69,37 +89,75 @@
       Object.entries(data?.library.requests || {}).map(([request_id, op]) => ({...op, request_id, state:'running'}))
         .find(op => String(op.no) === String(no) && op.status === 'running') || local[local.length - 1];
   }
+  // 失敗したままの候補づくり。理由と打った指示はサーバーにも残るので、開き直した後もここから頼み直せる（2026-12-23）
+  function sceneFailure(no) {
+    const op = sceneOperation(no);
+    if (op && op.state !== 'failed') return null;
+    const saved = data?.failures?.[String(no)];
+    const same = op && saved?.request_id === op.request_id;
+    const found = op ? {...(same ? saved : {}), ...op, candidate_id:op.candidate_id || (same ? saved.candidate_id : '')} : saved;
+    return found && !hiddenFailures.has(found.request_id) ? found : null;
+  }
+  const canRetry = failure => !!failure && ['generate','edit','photo_edit','flip'].includes(failure.kind);
+  function closeFailure(no) {
+    const failure = sceneFailure(no);
+    if (!failure) return;
+    hiddenFailures.add(failure.request_id); pending.delete(failure.request_id);
+    drafts.drop(draftKey(no, failure.kind, failure.candidate_id));
+    try { localStorage.setItem(failureKey, JSON.stringify([...hiddenFailures].slice(-100))); } catch (_) { /* Optional preference. */ }
+    updateOperations();
+  }
+  // 同じ内容でもう一度。文章の指示は、直してから送れるように入れた状態で開く
+  function retryScene(no) {
+    const failure = sceneFailure(no);
+    if (!canRetry(failure) || busy) return;
+    const candidate = MaterialView.candidates(data.library, no).find(c => c.id === failure.candidate_id);
+    const needsSource = failure.kind === 'flip' || failure.kind === 'edit' || failure.target_type && !!failure.candidate_id;
+    if (needsSource && !candidate) { Studio.notice('元の候補が非表示になっています。候補に戻してからお試しください。', true); return; }
+    if (failure.preset || failure.target_type || failure.kind === 'flip') { quick(no, failure.kind, candidate, failure); return; }
+    // 写真の加工で、元の写真だけ取り込めている時は、その写真から続ける
+    const kind = failure.kind === 'photo_edit' && candidate ? 'edit' : failure.kind;
+    variant(no, kind, candidate, false, failure);
+  }
+  function showOperation(status, again, no) {
+    const op = sceneOperation(no), working = !!op && op.state !== 'failed', failure = working ? null : sceneFailure(no);
+    const held = heldScenes.get(String(no));
+    const labels = {submitting:'候補の作成を受け付けています…', waiting:'候補の作成は順番待ちです', running:'候補を作成中です',
+      checking:'候補の処理結果を確認しています…', uncertain:'通信を確認してください。処理結果は「素材を読み込む」で確認できます'};
+    const text = [held === 'waiting' ? '保存待ちです。つながりしだい自動で保存します。' : held ? '保存できなかった変更があります。画面の下で選んでください。' : '', working ? labels[op.state] || labels.running : failure?.error || ''].filter(Boolean).join(' ');
+    status.hidden = !text;
+    status.dataset.tone = held || failure || op?.state === 'uncertain' ? 'attention' : 'working';
+    status.textContent = text;
+    if (!again) return;
+    again.hidden = !failure;
+    const retry = again.querySelector('[data-action="retry"]');
+    if (retry) retry.hidden = !canRetry(failure);
+  }
+  const againButtons = '<span class="scene-again" hidden><button type="button" data-action="retry">同じ内容でもう一度</button>' +
+    '<button type="button" data-action="dismiss" aria-label="この知らせを閉じる">閉じる</button></span>';
   function updateOperations() {
     const active = new Set();
     for (const op of Object.values(data?.library.requests || {})) if (op.status === 'running') active.add(String(op.no));
     for (const op of pending.values()) if (op.state !== 'failed') active.add(String(op.no));
-    const labels = {submitting:'候補の作成を受け付けています…', waiting:'候補の作成は順番待ちです',
-      running:'候補を作成中です', checking:'候補の処理結果を確認しています…', uncertain:'通信を確認してください。処理結果は「素材を読み込む」で確認できます'};
     document.querySelectorAll('.scene').forEach(scene => {
       const op = sceneOperation(scene.dataset.no), working = !!op && op.state !== 'failed';
       const status = scene.querySelector('.scene-operation');
-      if (status) {
-        status.hidden = !op;
-        status.dataset.tone = op?.state === 'failed' || op?.state === 'uncertain' ? 'attention' : 'working';
-        status.textContent = op ? (op.state === 'failed' ? op.error : labels[op.state] || labels.running) : '';
-      }
+      if (status) showOperation(status, scene.querySelector('.scene-again'), scene.dataset.no);
       scene.querySelectorAll('[data-action="generate"], [data-action="edit"], [data-action="flip"], [data-action="upload"], [data-action="photo_edit"]').forEach(button => {
         button.disabled = busy || working;
         if (button.dataset.action === 'generate') button.textContent = working ? (op.state === 'waiting' ? '順番待ち…' : '候補を作成中…') : '候補を生成';
       });
     });
     $('operation-state').hidden = !active.size;
-    if (regionEditor && $('preview-dialog').open) $('review-mark').disabled = busy || active.has(reviewNo);
-    if ($('preview-dialog').open) sceneTools.querySelectorAll('button').forEach(button => { button.disabled = busy || active.has(reviewNo); });
-    if ($('preview-dialog').open) {
-      const op = sceneOperation(reviewNo);
-      imageActions.querySelectorAll('button').forEach(button => {
-        button.disabled = busy || active.has(reviewNo);
-      });
-      const status = $('review-operation');
-      status.hidden = !op;
-      status.textContent = op ? (op.error || labels[op.state] || labels.running) : '';
+    if (reviewNo) {
+      // 拡大画面を閉じている間も合わせておく。閉じたまま作り終わると、開き直した時にボタンが押せないままだった（2026-12-23）
+      const locked = busy || active.has(reviewNo);
+      if (regionEditor) $('review-mark').disabled = locked;
+      sceneTools.querySelectorAll('button').forEach(button => { button.disabled = locked; });
+      imageActions.querySelectorAll('button').forEach(button => { button.disabled = locked; });
+      showOperation($('review-operation'), reviewAgain, reviewNo);
     }
+    drawBatch();
     $('operation-state').dataset.tone = 'working';
     $('operation-state').textContent = active.size + ' 場面の候補を作成・確認中です。ほかの場面の確認・採用・候補追加を続けられます。';
   }
@@ -109,6 +167,7 @@
     if (background && data && next.library.revision === data.library.revision) {
       // Failure to persist a final status can leave the revision unchanged.
       data.library.requests = next.library.requests;
+      data.failures = next.failures; data.status = next.status; data.resumable = next.resumable;
       updateOperations(); return;
     }
     const anchor = background && [...document.querySelectorAll('.scene')].find(el => el.getBoundingClientRect().bottom > 0);
@@ -156,12 +215,14 @@
         }
       }
       pending.delete(op.request_id);
-      Studio.notice('場面 ' + op.no + ' に候補を追加しました。比べてから採用できます。');
+      if (!op.batch) Studio.notice('場面 ' + op.no + ' に候補を追加しました。比べてから採用できます。');
     } catch (error) {
       if (error.operationFinished && error.status >= 500) finishedError = error;
-      op.state = !error.status || error.status >= 500 || error.status === 401 ? 'uncertain' : 'failed';
+      const refused = error.code === 'deployment_pending';  // 入れ替えの直前。受け付けていないので、二重に作られる心配は無い
+      op.state = !refused && (!error.status || error.status >= 500 || error.status === 401) ? 'uncertain' : 'failed';
+      op.http = refused ? 503 : error.status;
       op.error = error.message;
-      Studio.notice('場面 ' + op.no + '：' + error.message, true);
+      if (!op.batch) Studio.notice('場面 ' + op.no + '：' + error.message, true);
     } finally {
       watching.delete(op.request_id); savePending(); updateOperations();
       // The stored operation response may predate a later adoption. Read the
@@ -171,6 +232,7 @@
         const saved = latest.library.requests[op.request_id];
         if (saved?.status === 'completed') {
           pending.delete(op.request_id);
+          op.state = 'done';
           const added = latest.library.candidates[String(op.no)]?.find(c => c.request_id === op.request_id);
           const imported = op.kind === 'photo_edit';
           if (added && (op.source_id || imported) && $('preview-dialog').open && $('preview-dialog').dataset.mode === 'compare' &&
@@ -186,18 +248,27 @@
           op.state = 'failed';
           op.error = finishedError.status === 507 ? finishedError.message : '候補を保存できませんでした。この場面でもう一度操作できます。';
         }
+        if (!saved) keepRefused(op);
         savePending(); applyPayload(latest, true);
         if (op.source_id && $('preview-dialog').open) renderReview();
         loadReviews();
       }
-      catch (_) { Studio.notice('候補の表示を更新できませんでした。「素材を読み込む」で確認してください。', true); }
+      catch (_) { keepRefused(op); Studio.notice('候補の表示を更新できませんでした。「素材を読み込む」で確認してください。', true); }
     }
   }
-  function queueCandidate(submitted, body, sourceId = '') {
+  // 受け付けられなかった依頼の文は、サーバーに残らない。打ち直さずに済むよう、書きかけとして覚えておく
+  function keepRefused(op) {
+    if (op.state === 'failed' && op.instruction) keepDraft(draftKey(op.no, op.kind, op.candidate_id), op.instruction);
+  }
+  function queueCandidate(submitted, body, sourceId = '', inBatch = false) {
     for (const [id, op] of pending) if (String(op.no) === String(submitted.no) && op.state === 'failed') pending.delete(id);
-    const op = {request_id:submitted.request_id, no:submitted.no, kind:submitted.kind, source_id:sourceId, state:'submitting'};
+    const op = {request_id:submitted.request_id, no:submitted.no, kind:submitted.kind, source_id:sourceId, state:'submitting',
+      // 失敗した時に「同じ内容でもう一度」を出せるように、頼んだ内容も持っておく
+      candidate_id:submitted.candidate_id || '', instruction:body.get('instruction') || '', preset:body.get('preset') || '',
+      target_type:body.get('target_type') || '', edit_base:body.get('edit_base') || '', regions:JSON.parse(body.get('regions') || '[]'),
+      ...(inBatch ? {batch:true} : {})};
     pending.set(op.request_id, op); savePending(); updateOperations();
-    runPending(op, body);
+    return runPending(op, body).then(() => op);
   }
   function resumePending() {
     loadReviews();
@@ -212,6 +283,14 @@
   try { lastVisit = MaterialView.saved(JSON.parse(localStorage.getItem(storageKey))); } catch (_) { /* Storage is optional. */ }
   let reviewStatus = lastVisit?.reviewStatus || '';
   if (lastVisit) { filter = lastVisit.filter; $('search').value = lastVisit.query; $('restore-view').hidden = false; }
+  // 「まとめて作る」でできた候補を順に見ている間だけ true。「採用して次へ」が、その中の未採用へ進む
+  let batchReview = false;
+  function nextReview() {
+    const open = row => heldScenes.get(String(row.no)) !== 'waiting';  // 採用が保存待ちの場面は、もう選び終えている
+    if (!batchReview) return MaterialView.nextPending(data.rows.filter(row => String(row.no) === reviewNo || open(row)), data.library, reviewNo, currentView());
+    const at = dialogScenes.findIndex(row => String(row.no) === reviewNo);
+    return [...dialogScenes.slice(at + 1), ...dialogScenes.slice(0, Math.max(0, at))].find(row => !data.library.selections[String(row.no)] && open(row)) || null;
+  }
   const currentView = () => ({filter, reviewStatus, chapter:$('chapter-filter').value, query:$('search').value.trim(), openScenes:comments.openScenes});
   function drawReviewFilter(rows) {
     // Count scenes across the whole job, even when a chapter or text search hides some of them.
@@ -325,7 +404,7 @@
   // 直した範囲だけを送り、元の候補を残して新しい候補にする。元が採用中なら、その位置で差し替える
   async function saveText({no, candidate, blob, boxes, summary, adopt}) {
     if (busy) return false;
-    await flushEditNotes();
+    await flushEditNotes(no);
     const request_id = crypto.randomUUID().replaceAll('-', ''), body = new FormData();
     Object.entries({kind:'text', no, candidate_id:candidate.id, request_id, revision:data.library.revision, count:'1',
       boxes:JSON.stringify(boxes), summary:JSON.stringify(summary)}).forEach(([key, value]) => body.append(key, value));
@@ -337,7 +416,8 @@
     revealCandidate = {no, id:added};
     const adopted = adopt && added && await select(no, 'select', added, undefined, candidate.id);
     if ($('preview-dialog').open) renderReview();
-    Studio.notice(adopted ? '文字を直した画像を採用しました。元の画像は候補に残っています。' : '文字を直した画像を候補に足しました。元の画像も残っています。');
+    Studio.notice(adopted === true ? '文字を直した画像を採用しました。元の画像は候補に残っています。' :
+      '文字を直した画像を候補に足しました。元の画像も残っています。' + (adopted ? '採用は保存待ちです。つながりしだい自動で保存します。' : ''));
     return true;
   }
   const comments = MaterialComments.mount({
@@ -385,7 +465,7 @@
       '<span class="hint grid-candidates">候補 ' + list.length + '</span></div>' +
       '<p class="sentence">' + esc(row.sentence) + '</p>' +
       (lib.flags[no] ? '<p class="hint flag-label">' + esc(lib.flags[no]) + '</p>' : '') +
-      '<p class="scene-operation status-text" role="status" aria-live="polite" hidden></p></article>';
+      '<p class="scene-operation status-text" role="status" aria-live="polite" hidden></p>' + againButtons + batchPick(row, lib) + '</article>';
   }
   // 章ごとのページ（2026-12-09）。章の札で切り替え、一覧の下に前後の章へのボタンを出す。
   function drawChapterTabs(chapters, rows, lib) {
@@ -442,10 +522,12 @@
     $('review-next').textContent = pending ? '次の未採用を確認' : remaining ? '確認が必要な場面へ' : '採用した素材を見直す';
     $('review-next').classList.toggle('dark', choosing);
     $('next-action').textContent = pending ? '画像を押して比較 → 採用して次へ。あと ' + pending + ' 場面。' : remaining ? '要修正や表示方法を確認してください。採用済みでも確認が残っている場面があります。' : data.status === 'completed' ? '選び終わりました。「採用素材を書き出す」で編集担当へ渡すZIPを保存します。' : '完成した素材から確認できます。生成の完了までお待ちください。';
+    const empty = rows.filter(row => MaterialView.noImage(row, lib)).length;
     document.querySelectorAll('[data-filter]').forEach(button => {
-      const labels = {all:'すべて',pending:'未採用',selected:'採用済み',flagged:'要修正',comments:'未対応コメント'};
-      const count = {all:rows.length,pending,selected:adopted,flagged:flags,comments:comments.openScenes.size}[button.dataset.filter];
+      const labels = {all:'すべて',pending:'未採用',selected:'採用済み',flagged:'要修正',empty:'絵がまだ無い',comments:'未対応コメント'};
+      const count = {all:rows.length,pending,selected:adopted,flagged:flags,empty,comments:comments.openScenes.size}[button.dataset.filter];
       button.textContent = labels[button.dataset.filter] + ' ' + count;
+      if (button.dataset.filter === 'empty') button.hidden = !empty && filter !== 'empty';
     });
     const exported = data.export?.last;
     $('export-state').textContent = exported ? (data.export.changed ? 'この画面での前回書き出し後に変更があります。編集側へ渡すときは、もう一度書き出してください。' : 'この画面で前回書き出した採用内容と一致しています。') : '';
@@ -498,7 +580,7 @@
         '<button class="compare-scene" data-action="compare">大きく比較・採用</button><button data-action="photo_edit">写真を加工</button><button data-action="flag">' + (lib.flags[no] ? '修正メモを変更' : '要修正にする') + '</button></div>' +
         (mode !== 'image' || !ids.length ? noteField(no, sceneNoteKey(no)) : '') +
         (lib.flags[no] ? '<p class="hint flag-label">' + esc(lib.flags[no]) + '</p>' : '') +
-        '<p class="scene-operation status-text" role="status" aria-live="polite" hidden></p>' +
+        '<p class="scene-operation status-text" role="status" aria-live="polite" hidden></p>' + againButtons + batchPick(row, lib) +
         (hiddenInScene ? '<p class="hint">非表示の候補 ' + hiddenInScene + '枚' + (!candidates.length ? ' · 上の「非表示の候補も表示」から戻せます。' : '') + '</p>' : '') +
         '</div><div class="candidate-strip">' + candidates.map(c => {
           const position = ids.indexOf(c.id), chosen = position >= 0, hidden = !!lib.hidden_candidates?.[c.id];
@@ -555,28 +637,191 @@
     if (initialView) { initialView = false; restorePosition(lastVisit); }
     return true;
   }
-  async function refresh() {
-    if (busy) return;
-    setBusy(true);
-    $('operation-state').hidden = false;
-    $('operation-state').dataset.tone = 'working';
-    $('operation-state').textContent = '生成済みの画像を候補に取り込んでいます。画像の再生成はしません。';
-    try { applyPayload(await Studio.api(base + '/sync', {method:'POST'})); resumePending(); }
-    catch (error) { Studio.notice(error.message, true); $('operation-state').dataset.tone = 'attention'; $('operation-state').textContent = error.message; }
-    finally { setBusy(false); }
+  // 入れ替え中・通信切れ・ログイン切れの知らせ。消えずに出しておき、つながったら自動で消す
+  // needsReload：画面を読み込み直すまで保存できない（403）。残りは端末にあるので、読み込み直しを引き止めない
+  let refreshTimer = 0, refreshTrouble = null, saveTrouble = null, needsReload = false;
+  const sentence = text => String(text).replace(/。?$/, '。');
+  const AUTO_LIMIT = 45000, HAND_LIMIT = 110000;  // 返事を待つ上限（自動の読み込み・手で押した時）
+  const readLatest = () => Studio.api(base, {cache:'no-store', timeout:AUTO_LIMIT});
+  function showTrouble() {
+    const error = saveTrouble || refreshTrouble, box = $('update-state'), waiting = waitingChanges().length;
+    box.hidden = !error;
+    if (!error) return;
+    const why = [401, 403, 429, 507].includes(error.status) ? sentence(error.message) : error.code === 'deployment_pending' ? 'スタジオを新しい版に入れ替えています（5分ほど）。' :
+      error.status === 500 ? 'サーバーでうまく保存できませんでした。' : 'サーバーにつながりません。';
+    box.textContent = why + (!waiting ? ' 保存済みの内容は見られます。つながりしだい自動で読み込み直します。' : ' 採用や表示の変更 ' + waiting + '件は保存待ちです。' +
+      (error.status === 403 ? '画面を読み込み直すと、続けて保存します。' : 'つながりしだい自動で保存します。閉じても、同じブラウザーで開き直せば続きを保存します。'));
   }
-  async function select(no, action, candidate, note, replace) {
+  // auto：つながるまで自動で読み直す時。画面を止めずに裏で読み、返事が来なければ見切りをつける
+  async function refresh(auto = false) {
     if (busy) return;
+    clearTimeout(refreshTimer);
+    if (!auto) {
+      setBusy(true);
+      $('operation-state').hidden = false;
+      $('operation-state').dataset.tone = 'working';
+      $('operation-state').textContent = '生成済みの画像を候補に取り込んでいます。画像の再生成はしません。';
+    }
+    try {
+      const synced = await Studio.api(base + '/sync', {method:'POST', timeout:auto ? AUTO_LIMIT : HAND_LIMIT});
+      applyPayload(synced); refreshTrouble = null; resumePending(); sendKept();
+      const broken = synced.unreadable || [];
+      if (broken.length) Studio.notice('場面 ' + broken.slice(0, 8).join('・') + (broken.length > 8 ? ' ほか' : '') +
+        ' の絵を読み込めませんでした。ほかの場面は読み込みました。この場面は「候補を生成」で作り直してください。', true);
+    }
+    catch (error) {
+      if (Studio.willRecover(error)) {
+        refreshTrouble = error;
+        refreshTimer = setTimeout(function again() { if (busy) refreshTimer = setTimeout(again, 3000); else return refresh(true); }, 20000);
+        // 取り込みは受け付けなくても、保存済みの内容は見られる
+        if (!data) try { applyPayload(await readLatest()); } catch (_) { /* つながったら読み込む */ }
+      } else { refreshTrouble = null; Studio.notice(error.message, true); }
+    }
+    finally { showTrouble(); if (!auto) setBusy(false); }
+  }
+  // 保存できなかった採用・表示の変更。順番どおりに、つながるまで自動で送り直す。その間も画面は見られる。
+  // problem がある物は、もう送っても通らない（ほかの人が先に変えた・できない操作だった）。捨てずに見せて、本人に選んでもらう
+  const waitingChanges = () => keptChanges.all().filter(change => !change.problem);
+  let waitingTimer = 0, sending = null, inFlight = '';
+  function heldChanged() {
+    heldScenes = new Map();
+    for (const change of keptChanges.all()) if (heldScenes.get(change.no) !== 'waiting') heldScenes.set(change.no, change.problem ? 'stuck' : 'waiting');
+    drawUnsaved(); showTrouble(); updateOperations();
+  }
+  const sendChange = (lib, {no, action, candidate_id, note, replace_id}) => Studio.api(base + '/selection', {method:'POST',
+    timeout:AUTO_LIMIT, body:JSON.stringify({revision:lib.revision, selection_revision:lib.selection_revision, no, action, candidate_id, note, replace_id})});
+  // 保存できた変更で要らなくなった「保存できなかった変更」を片づける（選び直した後まで、書き出しを止めない）
+  function dropReplaced(done) {
+    for (const old of keptChanges.all()) if (old.problem && MaterialWaiting.replaces(done, old)) keptChanges.drop(old.id);
+  }
+  function sendWaiting() {
+    sending ||= sendInOrder().finally(() => { sending = null; inFlight = ''; heldChanged(); });
+    return sending;
+  }
+  function sendAgain(ms) { clearTimeout(waitingTimer); waitingTimer = setTimeout(sendWaiting, ms); }
+  async function sendInOrder() {
+    clearTimeout(waitingTimer); waitingTimer = 0;
+    let saved = 0, stuck = 0, latest = null;
+    for (let change = waitingChanges()[0]; change; change = waitingChanges()[0]) {
+      inFlight = change.id;
+      try {
+        latest = await MaterialWaiting.save(change, {known:latest, read:readLatest, send:lib => sendChange(lib, change)});
+        for (const later of MaterialWaiting.rebase(keptChanges.all(), change, latest.library)) keptChanges.update(later.id, {before:later.before});
+        keptChanges.drop(change.id); dropReplaced(change); saved += 1;
+        applyPayload(latest);
+      } catch (error) {
+        latest = error.latest || null;
+        if (latest) applyPayload(latest);
+        const tries = (change.tries || 0) + (error.status === 500 ? 1 : 0);
+        if (error.status === 403 || MaterialWaiting.waits(error) && tries < 4) {
+          keptChanges.update(change.id, {tries});
+          saveTrouble = error; needsReload ||= error.status === 403;
+          if (error.status !== 403) sendAgain(15000);
+          return;
+        }
+        keptChanges.update(change.id, {problem:error.message}); stuck += 1;
+      }
+    }
+    saveTrouble = null;
+    if (saved || stuck) Studio.notice((saved ? '待っていた変更 ' + saved + '件を保存しました。' : '') +
+      (stuck ? '保存できなかった変更が ' + stuck + '件あります。画面の下で、保存するかやめるかを選んでください。' : ''), !!stuck);
+  }
+  // 端末に残っている物の続き。前の日より古い採用は、いまも要るかを本人に確かめる
+  let restored = false;
+  function sendKept() {
+    if (!restored) {
+      restored = true;
+      for (const change of waitingChanges()) if (Date.now() - change.at > MaterialWaiting.DAY) keptChanges.update(change.id, {problem:'前に押したまま、保存できていない変更です。'});
+      restoreNotes();
+    }
+    heldChanged();
+    if (waitingChanges().length) sendWaiting();
+  }
+  window.addEventListener('beforeunload', event => { if (!needsReload && (waitingChanges().length || [...noteTrouble.values()].includes('waiting'))) event.preventDefault(); });
+  // 保存できなかった変更の一覧（画面の下）。消さずに置いておき、1件ずつ「保存する・やめる」を選ぶ
+  const unsaved = $('unsaved-changes');
+  function drawUnsaved() {
+    if (!data) return;
+    const changes = keptChanges.all().filter(change => change.problem), notes = [...noteConflicts.keys()];
+    unsaved.hidden = !changes.length && !notes.length;
+    if (unsaved.hidden) { unsaved.innerHTML = ''; return; }
+    const button = (action, label, dark = false) => '<button type="button" class="button compact' + (dark ? ' dark' : '') + '" data-unsaved="' + action + '">' + label + '</button>';
+    const name = (no, id) => (data.library.candidates[no] || []).find(c => c.id === id)?.label || '';
+    const quote = (who, text) => '<p class="unsaved-text"><b>' + who + '</b>' + (text.trim() ? esc(text) : '（空）') + '</p>';
+    unsaved.innerHTML = '<strong>保存できなかった変更が ' + (changes.length + notes.length) + '件あります</strong><ul>' + changes.map(change =>
+      '<li data-id="' + esc(change.id) + '"><p><b>場面 ' + esc(change.no) + '：' + esc(MaterialWaiting.label(change)) + '</b>' +
+      esc([name(change.no, change.candidate_id), change.action === 'flag' ? change.note : ''].filter(Boolean).map(text => '「' + text + '」').join('')) + '<br>' + esc(change.problem) + '</p>' +
+      '<div class="actions">' + button('open', 'いまの場面を見る') + button('save', '自分の変更を保存する', true) + button('drop', 'やめる') + '</div></li>').join('') + notes.map(id =>
+      '<li data-id="' + esc(id) + '" data-kind="note"><p><b>場面 ' + esc(noteScenes.get(id)) + '：編集への指示</b><br>書いている間に、ほかの人が同じ欄を書き換えました。</p>' +
+      quote('自分の文', noteDrafts.get(id) || '') + quote('いまの文', noteConflicts.get(id)) +
+      '<div class="actions">' + button('both', '両方を残す', true) + button('mine', '自分の文にする') + button('theirs', 'いまの文のままにする') + '</div></li>').join('') + '</ul>';
+  }
+  unsaved.addEventListener('click', event => {
+    const button = event.target.closest('button[data-unsaved]');
+    if (!button || busy) return;
+    const {id, kind} = button.closest('[data-id]').dataset, action = button.dataset.unsaved;
+    if (kind === 'note') { settleNote(id, action); return; }
+    const change = keptChanges.get(id);
+    if (!change) { heldChanged(); return; }
+    if (action === 'open') { openReview(change.no, change.candidate_id || ''); return; }
+    if (action === 'drop') { keptChanges.drop(id); heldChanged(); return; }
+    // いま見えている場面を確かめたうえで押している。その場面から始めた変更として送る
+    keptChanges.update(id, {problem:'', tries:0, at:Date.now(), before:MaterialWaiting.state(data.library, change.no)});
+    heldChanged(); sendWaiting();
+  });
+  // 戻り値：true＝保存した／'waiting'＝保存待ち（つながりしだい自動で保存）／false＝保存していない
+  async function select(no, action, candidate, note, replace) {
+    if (busy) return false;
+    const undo = action === 'undo', waitingText = '保存待ちに入れました。つながりしだい自動で保存します。';
+    const change = {id:crypto.randomUUID(), at:Date.now(), no:String(no), action, candidate_id:candidate, note, replace_id:replace,
+      before:MaterialWaiting.state(data.library, no)};
+    if (waitingChanges().length) {
+      if (undo) {
+        const last = waitingChanges().filter(item => item.id !== inFlight).at(-1);  // 送っている最中の1件は、もう取り消せない
+        if (last) keptChanges.drop(last.id);
+        Studio.notice(last ? '保存待ちの変更を1件取り消しました。' : 'いま保存しているところです。終わってから、もう一度押してください。', !last);
+      } else {
+        keptChanges.put(change);
+        if (!sending && !waitingTimer && saveTrouble?.status !== 403) sendAgain(1000);
+        if ($('preview-dialog').open) $('review-status').textContent = waitingText;
+      }
+      heldChanged();
+      return undo ? false : 'waiting';
+    }
     setBusy(true);
     try {
-      applyPayload(await Studio.api(base + '/selection', {method:'POST', body:JSON.stringify({revision:data.library.revision,
-        selection_revision:data.library.selection_revision, no, action, candidate_id:candidate, note, replace_id:replace})}));
-      Studio.notice(action === 'hide' ? '候補から非表示にしました。画像とコメントは残っています。' : action === 'restore' ? '候補に戻しました。' : action === 'undo' ? '直前の操作を戻しました。' : '保存しました。');
+      applyPayload(await (undo ? sendChange(data.library, change) :
+        MaterialWaiting.save(change, {known:data, read:readLatest, send:lib => sendChange(lib, change)})));
+      if (!undo) { dropReplaced(change); heldChanged(); }
+      Studio.notice(action === 'hide' ? '候補から非表示にしました。画像とコメントは残っています。' : action === 'restore' ? '候補に戻しました。' : undo ? '直前の操作を戻しました。' : '保存しました。');
       return true;
-    } catch (error) { Studio.notice(error.message, true); if ($('preview-dialog').open) $('review-status').textContent = error.message; return false; }
+    } catch (error) {
+      if (error.latest) applyPayload(error.latest);
+      const later = !undo && (error.status === 403 || MaterialWaiting.waits(error));
+      if (later) {
+        keptChanges.put(change); saveTrouble = error; needsReload ||= error.status === 403;
+        if (error.status !== 403) sendAgain(10000);
+        heldChanged();
+      }
+      const message = later ? 'いまは保存できません。' + (error.status === 403 ? sentence(error.message) + '読み込み直すと、続けて保存します。' : waitingText) :
+        error.moved ? 'この場面は、ほかの操作で先に変わっています。最新の内容を表示しました。確かめてから、もう一度選んでください。' : error.message;
+      Studio.notice(message, true);
+      if ($('preview-dialog').open) $('review-status').textContent = message;
+      return later ? 'waiting' : false;
+    }
     finally { setBusy(false); }
   }
-  function variant(no, kind, candidate, selectRegion = false) {
+  // 元の候補が決まっていて、文章の指示が要らない直し（反転・文字を全部消す・種類を変えるなど）
+  function quick(no, kind, candidate, {preset = '', target_type = ''} = {}) {
+    const submitted = {kind, no, candidate_id:candidate?.id || '', count:'1', revision:data.library.revision,
+      request_id:crypto.randomUUID().replaceAll('-','')};
+    const body = new FormData();
+    Object.entries(submitted).forEach(([key, value]) => body.append(key, value));
+    if (target_type) body.append('target_type', target_type);
+    if (preset) body.append('preset', preset);
+    queueCandidate(submitted, body, candidate?.id || '');
+  }
+  function variant(no, kind, candidate, selectRegion = false, again = null) {
     const current = sceneOperation(no);
     if (current && current.state !== 'failed') return;
     const row = data.rows.find(row => String(row.no) === no);
@@ -584,7 +829,16 @@
     const labels = {generate:'別の候補を作る', edit:'この候補を手直し', flip:'左右を反転した候補を追加', upload:'画像を候補に取り込む', reuse:'別の場面の画像を使う'};
     $('variant-title').textContent = labels[kind];
     $('variant-scene').textContent = row.sentence;
-    $('instruction').value = ''; $('image-file').value = ''; $('variant-count').value = '1';
+    // 直前に失敗した時の文・書きかけて閉じた文は、打ち直さずに続けられるように入れておく
+    const failure = sceneFailure(no), key = draftKey(no, kind, candidate?.id);
+    const failed = failure && failure.kind === kind && !failure.preset && !failure.target_type &&
+      (kind !== 'edit' || failure.candidate_id === candidate?.id) ? failure.instruction : '';
+    $('instruction').value = again?.instruction || drafts.get(key)?.text || failed || '';
+    $('image-file').value = ''; $('variant-count').value = '1';
+    const steps = kind === 'edit' ? candidate?.edit_steps || 0 : 0;
+    $('edit-first').checked = !!steps && again?.edit_base === 'first';
+    $('edit-first-field').hidden = !steps;
+    $('edit-first-help').textContent = 'この候補は' + steps + '回直しています。直すたびに絵全体を描き直すため、色や線が少しずつ変わります。最初の版に、これまでの指示' + steps + '件と今回の指示をまとめて入れます。';
     const ai = kind === 'generate' || kind === 'edit';
     comments.variant(ai ? no : '');
     if ($('pose-field')) { $('pose-field').hidden = !ai; $('suasi-pose').value = ''; }
@@ -597,7 +851,7 @@
     if (candidate) $('variant-preview').src = src(candidate);
     $('variant-submit').textContent = ai ? '候補を生成する' : kind === 'flip' ? '反転して追加' : kind === 'reuse' ? 'この場面の候補に入れる' : '取り込む';
     $('variant-submit').disabled = busy;
-    regionEditor?.reset(kind === 'edit' && !!candidate, selectRegion);
+    regionEditor?.reset(kind === 'edit' && !!candidate, selectRegion || !!again?.regions?.length, again?.regions);
     $('variant-help').textContent = kind === 'flip' ? '画像内の文字も反転します。文字がある素材は、指示して手直ししてください。元の候補は残ります。' :
       kind === 'reuse' ? '画像代はかかりません。選んだ画像をこの場面の候補に入れます。入れた後は、採用・2枚目として追加・「この画像を直す」・編集への指示が使えます。元の場面の画像はそのまま残ります。' :
       ai ? '画像生成を実行します（利用先の従量料金が発生します）。できた画像は自動で見直し、数字や依頼と合わない時は1回だけ描き直して別の候補に足します（その1枚分の料金も発生します）。元の候補・採用状態は残ります。' : '元の候補を残して取り込みます。PNG・JPEG・WebPに対応しています。';
@@ -647,7 +901,9 @@
     const no = button.closest('.scene').dataset.no, action = button.dataset.action;
     const id = button.closest('.candidate')?.dataset.candidate || button.dataset.candidate;
     const candidate = (data.library.candidates[no] || []).find(c => c.id === id);
-    if (action === 'preview' || action === 'compare' || action === 'comments') {
+    if (action === 'retry') retryScene(no);
+    else if (action === 'dismiss') closeFailure(no);
+    else if (action === 'preview' || action === 'compare' || action === 'comments') {
       openReview(no, candidate?.id, action === 'comments' ? 'comments' : 'compare');
     } else if (action === 'text') openText(no, candidate);
     else if (action === 'cite') citations.open(no, id);
@@ -710,8 +966,8 @@
     if (input.dataset.noteFor && input.dataset.noteFor !== key) {
       const box = input.closest('.note-field');
       clearTimeout(box.noteStatusTimer);
-      box.dataset.state = '';
-      box.querySelector('.note-state').textContent = '';
+      box.dataset.state = noteTrouble.get(key) || '';
+      box.querySelector('.note-state').textContent = noteStates[noteTrouble.get(key)] || '';
     }
     input.dataset.noteFor = key;
     input.dataset.no = reviewNo;
@@ -819,7 +1075,7 @@
       $('preview-dialog').dataset.mode === 'comments' ? '未採用の候補' : '採用すると、この場面で使う画像として保存されます。';
     fillReview($('review-check'), focused, reviewNo);
     comments.selectImage(reviewNo, reviewCandidate);
-    const next = MaterialView.nextPending(data.rows, data.library, reviewNo, currentView());
+    const next = nextReview();
     $('review-skip').hidden = !next;
     $('review-more').hidden = !focused && !next;
     $('review-adopt-next').textContent = next ? '採用して次へ →' : '採用して一覧へ戻る';
@@ -831,14 +1087,15 @@
     }
     updateReviewNavigation();
   }
-  function openReview(no, candidate, mode = $('preview-dialog').open ? $('preview-dialog').dataset.mode : 'compare') {
+  function openReview(no, candidate, mode = $('preview-dialog').open ? $('preview-dialog').dataset.mode : 'compare', scenes = null) {
     const dialog = $('preview-dialog'), opening = !dialog.open;
     if (opening) {
       reviewTrigger = document.activeElement;
       // Keep arrow navigation stable when adoption or a reply removes the scene from the filtered list.
       const view = currentView();
-      dialogScenes = mode === 'comments' || reviewStatus ? data.rows.filter(row =>
-        (mode !== 'comments' || sceneCandidates(row.no).length) && MaterialView.matches(row, data.library, view)) : null;
+      batchReview = !!scenes;
+      dialogScenes = scenes || (mode === 'comments' || reviewStatus ? data.rows.filter(row =>
+        (mode !== 'comments' || sceneCandidates(row.no).length) && MaterialView.matches(row, data.library, view)) : null);
     }
     dialog.dataset.mode = mode;
     if (opening) showCommentScript(false);
@@ -875,7 +1132,7 @@
   sequenceTools?.addEventListener('click', async event => {
     const button = event.target.closest('button[data-action]');
     if (!button || busy || !reviewCandidate) return;
-    if (await select(reviewNo, button.dataset.action, reviewCandidate)) $('review-status').textContent = '使う画像と順番を保存しました。';
+    if (await select(reviewNo, button.dataset.action, reviewCandidate) === true) $('review-status').textContent = '使う画像と順番を保存しました。';
   });
   imageActions?.addEventListener('click', event => {
     const button = event.target.closest('button');
@@ -887,13 +1144,13 @@
     if (button.dataset.edit === 'text') { openText(reviewNo, candidate); return; }
     if (button.dataset.edit === 'instruct') { variant(reviewNo, 'edit', candidate); return; }
     const kind = button.dataset.type ? 'generate' : button.dataset.edit === 'flip' ? 'flip' : 'edit';
-    const submitted = {kind, no:reviewNo, candidate_id:candidate.id, count:'1', revision:data.library.revision,
-      request_id:crypto.randomUUID().replaceAll('-','')};
-    const body = new FormData();
-    Object.entries(submitted).forEach(([key, value]) => body.append(key, value));
-    if (button.dataset.type) body.append('target_type', button.dataset.type);
-    if (kind === 'edit') body.append('preset', button.dataset.edit);
-    queueCandidate(submitted, body, candidate.id);
+    quick(reviewNo, kind, candidate, {target_type:button.dataset.type, preset:kind === 'edit' ? button.dataset.edit : ''});
+  });
+  const reviewAgain = $('review-again');
+  reviewAgain.addEventListener('click', event => {
+    const button = event.target.closest('button[data-action]');
+    if (!button || busy) return;
+    if (button.dataset.action === 'retry') retryScene(reviewNo); else closeFailure(reviewNo);
   });
   sceneTools.addEventListener('click', event => {
     const button = event.target.closest('button[data-variant]');
@@ -914,21 +1171,22 @@
   $('review-reference-id').addEventListener('change', event => { reviewReference = event.target.value; renderReview(); });
   $('review-skip').addEventListener('click', () => {
     if (busy) return;
-    const next = MaterialView.nextPending(data.rows, data.library, reviewNo, currentView());
+    const next = nextReview();
     if (next) openReview(next.no);
   });
   async function adoptReview(advance) {
     if (busy || !reviewCandidate) return;
     $('review-status').textContent = '採用を保存しています…';
     const alreadyAdopted = sequenceTools && MaterialView.selectedIds(data.library, reviewNo).includes(reviewCandidate);
-    if (!alreadyAdopted && !await select(reviewNo, 'select', reviewCandidate)) return;
-    if (!$('preview-dialog').open) return;
-    $('review-status').textContent = '採用を保存しました。';
+    const saved = alreadyAdopted || await select(reviewNo, 'select', reviewCandidate);
+    if (!saved || !$('preview-dialog').open) return;
+    const message = saved === 'waiting' ? '採用は保存待ちです。つながりしだい自動で保存します。' : '採用を保存しました。';
+    $('review-status').textContent = message;
     $('review-more').open = false;
     if (advance) {
-      const next = MaterialView.nextPending(data.rows, data.library, reviewNo, currentView());
-      if (next) openReview(next.no);
-      else { $('preview-dialog').close(); Studio.notice('この範囲の未採用素材を確認しました。要修正メモと書き出し前の状態も確認できます。'); }
+      const next = nextReview();
+      if (next) { openReview(next.no); if (saved === 'waiting') $('review-status').textContent = '前の場面の' + message; }
+      else { $('preview-dialog').close(); Studio.notice((saved === 'waiting' ? message : '') + 'この範囲の未採用素材を確認しました。要修正メモと書き出し前の状態も確認できます。'); }
     }
   }
   $('review-adopt').addEventListener('click', () => adoptReview(false));
@@ -936,7 +1194,7 @@
   $('review-visibility').addEventListener('click', async () => {
     if (busy || !reviewCandidate) return;
     const action = data.library.hidden_candidates?.[reviewCandidate] ? 'restore' : 'hide';
-    if (await select(reviewNo, action, reviewCandidate)) {
+    if (await select(reviewNo, action, reviewCandidate) === true) {
       $('review-status').textContent = action === 'hide' ? '候補から非表示にしました。画像とコメントは残っています。' : '候補に戻しました。';
       ($('review-visibility').hidden ? $('review-show-hidden') : $('review-visibility')).focus({preventScroll:true});
     }
@@ -969,6 +1227,7 @@
   reviewDialog.addEventListener('close', () => {
     pressedBackdrop = false;
     dialogScenes = null;
+    batchReview = false;
     const scene = [...document.querySelectorAll('.scene')].find(el => el.dataset.no === reviewNo);
     const trigger = reviewDialog.dataset.mode === 'comments' && reviewTrigger?.isConnected && reviewTrigger;
     (trigger || scene || $('review-next')).focus({preventScroll:true});
@@ -987,6 +1246,9 @@
     body.append('count', $('variant-count').value);
     if ($('suasi-pose') && !$('pose-field').hidden) body.append('suasi_pose', $('suasi-pose').value);
     if (photo && !photo.append(body)) return;
+    if (submitted.kind === 'edit' && !$('edit-first-field').hidden && $('edit-first').checked &&
+        !['edit_scope','combine_no','combine_image'].some(name => body.has(name))) body.append('edit_base', 'first');
+    drafts.drop(draftKey(submitted.no, submitted.kind, submitted.candidate_id));
     $('variant-dialog').close(); operation = null;
     const slow = ['generate','edit','photo_edit'].includes(submitted.kind);
     if (slow) {
@@ -1011,6 +1273,176 @@
     finally { setBusy(false); await refresh(); }
   });
   document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => $(button.dataset.close).close()));
+  // 送らずに閉じた時は、書きかけの指示を覚えておく（送った時は operation が空になっている）
+  function keepInstruction() {
+    if (operation && !$('instruction').hidden) keepDraft(draftKey(operation.no, operation.kind, operation.candidate_id), $('instruction').value);
+  }
+  $('variant-dialog').addEventListener('close', () => { if (!$('variant-dialog').open) keepInstruction(); });
+
+  // ---- 絵がまだ無い場面を、選んでまとめて作る（2026-12-23） ----
+  // 以前は、最初に絵が無かった場面（ある回では241場面中102）を1つずつ開いて頼み、1枚ごとに1分ほど待っていた。
+  // 2場面ずつ順番に頼む（サーバーの枠4つのうち2つまで。ほかの人の手直しを待たせない）。採用は人が決める。
+  const batchKey = 'material.batch.v1.' + window.materialJobId;
+  const BATCH_MAX = 40, BATCH_PARALLEL = 2;
+  const batch = {picked:new Set(), queue:[], running:new Set(), done:[], failed:[], type:'', state:'idle', why:'', stopped:false, timer:0};
+  try {
+    const saved = JSON.parse(localStorage.getItem(batchKey) || 'null');
+    if (saved?.queue?.length || saved?.done?.length) {
+      Object.assign(batch, {queue:saved.queue.map(String), done:saved.done.map(String), failed:(saved.failed || []).map(String), type:saved.type || '',
+        state:saved.queue.length ? 'paused' : 'finished'});
+    }
+  } catch (_) { /* Optional storage. */ }
+  function saveBatch() {
+    const {queue, running, done, failed, type, state} = batch;
+    try {
+      if (state === 'idle') localStorage.removeItem(batchKey);
+      else localStorage.setItem(batchKey, JSON.stringify({queue, done:[...done, ...running], failed, type}));
+    } catch (_) { /* Optional storage. */ }
+  }
+  // 途中で止まった回（resumable）の残りは「残りの生成を再開」で作る。ここで作ると、再開した時に同じ場面をもう一度描く
+  const settled = () => ['completed','error','failed','cancelled','interrupted'].includes(data?.status) && !data.resumable;
+  const canBatch = row => settled() && MaterialView.noImage(row, data.library) && !!String(row.sentence || '').trim();
+  function batchPick(row, lib) {
+    const no = String(row.no);
+    if (filter !== 'empty' || batch.state === 'running' || !canBatch(row)) return '';
+    return '<label class="batch-pick"><input type="checkbox" data-batch="' + esc(no) + '"' + (batch.picked.has(no) ? ' checked' : '') + '>まとめて作る</label>';
+  }
+  function drawBatch() {
+    if (!data) return;
+    const {queue, running, done, failed, state} = batch, left = queue.length;
+    const show = {running:state === 'running', paused:state === 'paused', finished:state === 'finished', picking:state === 'idle' && filter === 'empty'};
+    $('batch-bar').hidden = !Object.values(show).some(Boolean);
+    if ($('batch-bar').hidden) return;
+    for (const no of [...batch.picked]) {
+      const row = reviewRow(no);
+      if (!row || !canBatch(row)) batch.picked.delete(no);
+    }
+    const picked = batch.picked.size, total = done.length + failed.length + running.size + left;
+    $('batch-state').textContent = show.running ? total + '場面のうち ' + done.length + '場面できました（作成中 ' + running.size + '・残り ' + left + '）。この画面は開いたままにしてください。' :
+      show.paused ? (batch.why || 'まとめて作る途中で止まっています。') + '残り ' + left + '場面。' :
+      show.finished ? done.length + '場面できました。' + (failed.length ? '作れなかった場面：' + failed.join('・') + '（理由は各場面に出ています）。' : '') :
+      data.resumable ? 'この回は途中で止まっています。残りの場面は「残りの生成を再開」で作れます。' :
+      !settled() ? '最初の生成が終わると、絵がまだ無い場面をまとめて作れます。' :
+      picked ? picked + '場面を選びました。' : '絵が要る場面にチェックを入れると、まとめて作れます。';
+    $('batch-picking').hidden = !show.picking || !settled();
+    $('batch-resume').hidden = !show.picking || !data.resumable;
+    $('batch-start').disabled = !picked || busy;
+    $('batch-continue').hidden = !show.paused;
+    $('batch-stop').hidden = !show.running && !show.paused;
+    $('batch-review').hidden = !(show.finished || show.paused) || !done.length;
+    $('batch-close').hidden = !show.finished;
+  }
+  // 「場面に合わせる」：最初に決めた種類がある場面はそのまま。無い場面（「素材なし」だった場面）は、この回で一番多い種類にする
+  const imageTypes = ['diagram','illustration','realphoto'];
+  function commonType() {
+    const allowed = [...$('batch-type').options || []].map(option => option.value);
+    const count = type => data.rows.filter(row => row.route === type).length;
+    return imageTypes.filter(type => allowed.includes(type)).sort((a, b) => count(b) - count(a))[0] || 'diagram';
+  }
+  // 1場面が終わるたびに呼ぶ。止まっている間・枠がいっぱいの間は何もしない
+  function pauseBatch(why, soon = false) {
+    batch.state = 'paused'; batch.why = why + (soon ? '1分後に自動で続けます。' : '');
+    clearTimeout(batch.timer);
+    if (soon) batch.timer = setTimeout(continueBatch, 60000);
+  }
+  function pumpBatch() {
+    if (batch.state === 'running' && batch.queue.length && !settled()) {
+      pauseBatch(data.resumable ? 'この回は途中で止まっています。残りの場面は「残りの生成を再開」で作れます。' : '最初の生成が動いているため、止めました。終わってから続けられます。');
+    }
+    while (batch.state === 'running' && batch.running.size < BATCH_PARALLEL && batch.queue.length) {
+      const no = batch.queue.shift(), row = reviewRow(no), current = sceneOperation(no);
+      if (!row || !canBatch(row) || current && current.state !== 'failed') continue;  // もう絵がある・作成中
+      batch.running.add(no);
+      const submitted = {kind:'generate', no, candidate_id:'', count:'1', revision:data.library.revision, request_id:crypto.randomUUID().replaceAll('-','')};
+      const body = new FormData();
+      Object.entries(submitted).forEach(([key, value]) => body.append(key, value));
+      const type = batch.type || (imageTypes.includes(row.route) ? '' : commonType());
+      if (type) body.append('target_type', type);
+      queueCandidate(submitted, body, '', true).then(op => {
+        batch.running.delete(no);
+        const unsure = op.state === 'uncertain';
+        if (op.state !== 'failed' && !unsure) batch.done.push(no);
+        else if ((unsure || [429, 503, 507].includes(op.http)) && !batch.stopped) {
+          // 混み合い・入れ替え・通信切れ・空き容量。続けて頼んでも通らないので、残りを止める
+          if (unsure) batch.failed.push(no); else { batch.queue.unshift(no); pending.delete(op.request_id); }
+          pauseBatch(op.error, [429, 503].includes(op.http));
+        } else batch.failed.push(no);  // 「残りをやめる」の後は、列に戻さない
+        if (batch.state === 'running' && !batch.queue.length && !batch.running.size) finishBatch();
+        saveBatch(); drawBatch(); pumpBatch();
+      });
+    }
+    if (batch.state === 'running' && !batch.queue.length && !batch.running.size) finishBatch();
+    saveBatch(); drawBatch();
+  }
+  function finishBatch() {
+    batch.state = 'finished';
+    Studio.notice('まとめて作る：' + batch.done.length + '場面できました。' + (batch.failed.length ? '作れなかった場面が ' + batch.failed.length + ' あります。' : ''));
+  }
+  async function continueBatch() {
+    clearTimeout(batch.timer);
+    if (batch.state !== 'paused' || !batch.queue.length) return;
+    // 開いたままの古い画面から始めても、ほかの人がもう作った場面は描かないように、始める直前に最新を読む
+    try { applyPayload(await readLatest(), true); }
+    catch (error) {
+      if (batch.state === 'paused') { pauseBatch(error.message, Studio.willRecover(error)); drawBatch(); }
+      return;
+    }
+    if (batch.state !== 'paused' || !batch.queue.length) return;  // 読んでいる間に「残りをやめる」を押した
+    batch.state = 'running'; batch.why = '';
+    pumpBatch(); draw();
+  }
+  $('rows').addEventListener('change', event => {
+    const no = event.target.dataset?.batch;
+    if (!no) return;
+    if (event.target.checked && batch.picked.size >= BATCH_MAX) {
+      event.target.checked = false;
+      Studio.notice('1回にまとめて作れるのは' + BATCH_MAX + '場面までです。', true);
+    } else if (event.target.checked) batch.picked.add(no); else batch.picked.delete(no);
+    drawBatch();
+  });
+  $('batch-all').addEventListener('click', () => {
+    const boxes = [...$('rows').querySelectorAll('[data-batch]')], all = boxes.every(box => batch.picked.has(box.dataset.batch));
+    for (const box of boxes) {
+      if (all) batch.picked.delete(box.dataset.batch);
+      else if (batch.picked.size < BATCH_MAX) batch.picked.add(box.dataset.batch);
+      box.checked = batch.picked.has(box.dataset.batch);
+    }
+    if (!all && boxes.some(box => !box.checked)) Studio.notice('1回にまとめて作れるのは' + BATCH_MAX + '場面までです。先頭から' + BATCH_MAX + '場面を選びました。');
+    drawBatch();
+  });
+  $('batch-start').addEventListener('click', () => {
+    const count = batch.picked.size;
+    if (!count || busy) return;
+    $('batch-confirm').textContent = count + '場面を作る（画像' + count + '枚分）';
+    $('batch-minutes').textContent = 'およそ' + Math.max(2, Math.ceil(count / BATCH_PARALLEL * 1.2)) + '分';
+    $('batch-dialog').showModal();
+  });
+  $('batch-confirm').addEventListener('click', () => {
+    $('batch-dialog').close();
+    if (batch.state !== 'idle' || !batch.picked.size) return;
+    const wanted = new Set(batch.picked);
+    Object.assign(batch, {queue:data.rows.map(row => String(row.no)).filter(no => wanted.has(no)), done:[], failed:[], type:$('batch-type').value,
+      state:'paused', why:'いまの状態を確かめています。', stopped:false});
+    batch.picked.clear();
+    saveBatch(); drawBatch(); continueBatch();
+  });
+  $('batch-continue').addEventListener('click', continueBatch);
+  function closeBatch() {
+    clearTimeout(batch.timer);
+    batch.queue = []; batch.stopped = true;
+    if (batch.running.size) { batch.state = 'running'; }  // 頼み終えた分は、できあがるまで待つ
+    else batch.state = batch.done.length && batch.state !== 'finished' ? 'finished' : 'idle';
+    if (batch.state === 'idle') Object.assign(batch, {done:[], failed:[], why:''});
+    saveBatch(); draw();
+  }
+  $('batch-stop').addEventListener('click', closeBatch);
+  $('batch-close').addEventListener('click', closeBatch);
+  $('batch-review').addEventListener('click', () => {
+    if (busy) return;
+    const scenes = data.rows.filter(row => batch.done.includes(String(row.no)) && sceneCandidates(String(row.no)).length);
+    const first = scenes.find(row => !data.library.selections[String(row.no)]) || scenes[0];
+    if (first) openReview(first.no, '', 'compare', scenes); else Studio.notice('できた候補が見つかりません。「素材を読み込む」で確かめてください。', true);
+  });
   $('flag-form').addEventListener('submit', event => {
     event.preventDefault(); if (busy || !$('flag-note').value.trim()) return;
     $('flag-dialog').close(); select(flagNo, 'flag', undefined, $('flag-note').value.trim());
@@ -1026,54 +1458,127 @@
   }
   function noteInput(field) {
     const id = field.dataset.noteFor, no = field.dataset.no;
+    // 書き始めた時の文も一緒に送る。その間にほかの人が書き換えていたら、上書きせずに両方を見せる
+    if (!noteBase.has(id)) noteBase.set(id, storedNote(no, id));
     noteDrafts.set(id, field.value); noteScenes.set(id, no);
+    if (keptNotes.get(id)) keepNote(id);  // 保存待ちの間に書き足した分も、端末に残す
+    if (noteConflicts.has(id)) { drawUnsaved(); return; }  // どちらを残すか選ぶまでは送らない
     markNote(id, '');
     clearTimeout(noteTimers.get(id));
     noteTimers.set(id, setTimeout(() => saveNote(id), document.activeElement === field ? noteDelay : 0));
   }
+  // まだ保存できていない文を、この端末にも残す（保存済みと同じなら片づける）
+  function keepNote(id) {
+    const no = noteScenes.get(id), note = noteDrafts.get(id), current = noteConflicts.get(id), sent = noteSent.get(id);
+    if (note === undefined || current === undefined && !sent && note.trim() === storedNote(no, id)) keptNotes.drop(id);
+    else keptNotes.put({id, no, note, before:noteBase.get(id) || '', sent, current});
+  }
+  function forgetNote(id) { noteDrafts.delete(id); noteBase.delete(id); noteSent.delete(id); keptNotes.drop(id); }
+  // 前に保存できなかった文の続き（画面を開き直した時）
+  function restoreNotes() {
+    for (const {id, no, note, before, sent, current} of keptNotes.all()) {
+      const exists = id === sceneNoteKey(no) ? data.rows.some(row => String(row.no) === no) : (data.library.candidates[no] || []).some(c => c.id === id);
+      if (!exists || note.trim() === storedNote(no, id)) { keptNotes.drop(id); continue; }
+      noteDrafts.set(id, note); noteScenes.set(id, no); noteBase.set(id, before);
+      if (sent) noteSent.set(id, sent);
+      if (current !== undefined) { noteConflicts.set(id, current); noteTrouble.set(id, 'conflict'); }
+      else saveNote(id);
+    }
+    if (noteDrafts.size) draw();
+  }
+  function settleNote(id, action) {
+    const current = noteConflicts.get(id), mine = (noteDrafts.get(id) || '').trim();
+    const both = mine.includes(current) ? mine : current.includes(mine) ? current : current + '\n' + mine;
+    if (action === 'both' && both.length > 2000) { Studio.notice('両方を合わせると2,000字を超えます。どちらかの文を選んでから、足りない分を書き足してください。', true); return; }
+    noteConflicts.delete(id); markNote(id, '');
+    if (action === 'theirs') forgetNote(id);
+    else { noteDrafts.set(id, action === 'both' ? both : mine); noteBase.set(id, current); keepNote(id); }
+    draw(); heldChanged();
+    if (action !== 'theirs') saveNote(id);
+  }
   async function saveNote(id) {
     if (composingNote?.dataset.noteFor === id) return true;
     clearTimeout(noteTimers.get(id)); noteTimers.delete(id);
+    if (noteConflicts.has(id)) return false;
     const active = noteWrites.get(id);
     if (active && !await active) return false;
     if (active) return saveNote(id);
     if (!noteDrafts.has(id)) return true;
-    const note = noteDrafts.get(id).trim(), editing = () => document.activeElement?.dataset?.noteFor === id;
-    if (note === storedNote(noteScenes.get(id), id)) { if (!editing()) noteDrafts.delete(id); return true; }
+    const note = noteDrafts.get(id).trim(), stored = storedNote(noteScenes.get(id), id), editing = () => document.activeElement?.dataset?.noteFor === id;
+    // 送る物が無い：保存済みの文と同じか、書き始めた時の文のまま（ほかの人が直した文を、古い文で戻さない）
+    if (!noteSent.has(id) && (note === stored || note === (noteBase.get(id) ?? stored).trim())) {
+      if (editing()) keptNotes.drop(id); else { forgetNote(id); if (note !== stored) draw(); }
+      return true;
+    }
     markNote(id, 'saving');
     const writing = persistNote(id, note, editing);
     noteWrites.set(id, writing);
     try { return await writing; } finally { noteWrites.delete(id); }
   }
-  function noteBody(id, note) {
+  function noteBody(id, note, before = noteBase.get(id)) {
     const no = noteScenes.get(id);
     const target = id === sceneNoteKey(no) ? {scope:'scene'} : {candidate_id:id};
-    return JSON.stringify({no, ...target, note});
+    return JSON.stringify({no, ...target, note, before:before ?? storedNote(no, id)});
   }
   async function persistNote(id, note, editing) {
+    const sent = noteSent.get(id) || [];
+    noteSent.set(id, [...sent, note].slice(-5));
     try {
-      const next = await Studio.api(base + '/edit-note', {method:'POST', body:noteBody(id, note)});
+      const next = await Studio.api(base + '/edit-note', {method:'POST', timeout:AUTO_LIMIT, body:noteBody(id, note)});
       const current = noteDrafts.get(id)?.trim() === note;
-      if (!editing() && current) noteDrafts.delete(id);
+      noteTrouble.delete(id); noteSent.delete(id);
+      if (!editing() && current) forgetNote(id);
+      else { noteBase.set(id, note); keptNotes.drop(id); }  // 続きを書いている。いま保存した文からの直しとして扱う
       applyPayload(next);
       if (current && composingNote?.dataset.noteFor !== id) markNote(id, 'saved');
       return true;
-    } catch (error) { markNote(id, 'error'); Studio.notice(error.message, true); return false; }
+    } catch (error) {
+      if (error.code === 'edit_note_changed' && sent.includes(error.current)) {
+        // 返事だけ届かなかった自分の文が、もう保存されていた。その文からの直しとして送り直す
+        noteBase.set(id, error.current); noteSent.delete(id);
+        return persistNote(id, note, editing);
+      }
+      if (error.code === 'edit_note_changed') {
+        noteSent.delete(id); noteConflicts.set(id, error.current || ''); setStoredNote(noteScenes.get(id), id, error.current || '');
+        keepNote(id); markNote(id, 'conflict');
+        Studio.notice('場面 ' + noteScenes.get(id) + ' の編集への指示は、書いている間にほかの人が書き換えました。画面の下で、どちらを残すか選んでください。', true);
+        heldChanged();
+        readLatest().then(next => applyPayload(next)).catch(() => { /* 次の読み込みで新しくなる */ });
+      } else if (error.status === 403 || MaterialWaiting.waits(error)) {
+        // 書いた文は欄と端末に残っている。つながりしだい送り直す（403 は、画面を読み込み直すと送る）
+        keepNote(id); needsReload ||= error.status === 403;
+        if (error.status === 403) Studio.notice(sentence(error.message) + '書いた文は残っています。', true);
+        else if (!noteTimers.has(id)) noteTimers.set(id, setTimeout(() => saveNote(id), 15000));
+        markNote(id, 'waiting');
+      } else { keepNote(id); markNote(id, 'error'); Studio.notice(error.message, true); }
+      return false;
+    }
   }
-  async function flushEditNotes() {
+  // 書いた指示を送り終える。no を渡すと、その場面の指示だけを待つ
+  async function flushEditNotes(no = '') {
     if (composingNote) throw new Error('編集中の文字を確定してから書き出してください。');
-    const ids = new Set([...noteDrafts.keys(), ...noteWrites.keys()]);
-    const saved = await Promise.all([...ids].map(id => saveNote(id)));
+    const ids = [...new Set([...noteDrafts.keys(), ...noteWrites.keys()])].filter(id => !no || noteScenes.get(id) === String(no));
+    const saved = await Promise.all(ids.map(id => saveNote(id)));
+    if (ids.some(id => noteConflicts.has(id))) throw new Error('ほかの人と重なった編集への指示があります。画面の下の「保存できなかった変更」で、どちらを残すか選んでください。');
     if (saved.includes(false)) throw new Error('編集への指示を保存できませんでした。書き出す前に、もう一度お試しください。');
   }
-  window.flushMaterialEditNotes = flushEditNotes;
+  // 書き出す前に、待っている採用と指示を送り終える。残っていれば止める（前の採用のまま渡さないため）
+  async function flushChanges() {
+    await flushEditNotes();
+    if (waitingChanges().length) await sendWaiting();
+    const waiting = waitingChanges().length, left = keptChanges.all().length;
+    if (left) throw new Error('採用や表示の変更 ' + left + '件が、まだ保存されていません。' +
+      (waiting ? 'つながってから、もう一度書き出してください。' : '画面の下の「保存できなかった変更」で、保存するかやめるかを選んでください。'));
+  }
+  window.flushMaterialEditNotes = flushChanges;
   function markNote(id, state) {
+    if (['waiting','error','conflict'].includes(state)) noteTrouble.set(id, state); else noteTrouble.delete(id);
     document.querySelectorAll('.note-field').forEach(box => {
       if (box.querySelector('.edit-note-input')?.dataset.noteFor !== id) return;
       clearTimeout(box.noteStatusTimer);
       box.dataset.state = state;
       const status = box.querySelector('.note-state');
-      status.textContent = {saving:'保存中…', saved:'✓ 保存', error:'保存できません'}[state] || '';
+      status.textContent = noteStates[state] || '';
       if (state === 'saved') box.noteStatusTimer = setTimeout(() => {
         box.dataset.state = ''; status.textContent = '';
       }, 1800);
@@ -1102,14 +1607,21 @@
       });
     });
   }
+  // 画面を離れる時。スマホは裏に回った画面を黙って閉じることがあるので、その前に端末へ残す
+  function keepUnsaved() {
+    for (const id of noteDrafts.keys()) keepNote(id);
+    if ($('variant-dialog').open) keepInstruction();
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) keepUnsaved(); });
   window.addEventListener('pagehide', () => {
+    keepUnsaved();
     // 書いてすぐ閉じた時も、待っている保存を送り切る。
     const csrf = document.querySelector('meta[name="material-csrf"]')?.content || '';
     for (const [id, value] of noteDrafts) {
       clearTimeout(noteTimers.get(id));
-      if (!noteWrites.has(id) && value.trim() === storedNote(noteScenes.get(id), id)) continue;
+      if (noteConflicts.has(id) || !noteWrites.has(id) && value.trim() === storedNote(noteScenes.get(id), id)) continue;
       fetch(base + '/edit-note', {method:'POST', keepalive:true, headers:{'Content-Type':'application/json', 'X-Material-CSRF':csrf},
-        body:noteBody(id, value.trim())});
+        body:noteBody(id, value.trim(), noteWrites.has(id) ? noteSent.get(id)?.at(-1) : undefined)});
     }
   });
   document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
@@ -1224,7 +1736,7 @@
   let positionTimer;
   window.addEventListener('scroll', () => { clearTimeout(positionTimer); positionTimer = setTimeout(savePosition, 250); }, {passive:true});
   window.addEventListener('pagehide', savePosition);
-  $('refresh').addEventListener('click', refresh);
+  $('refresh').addEventListener('click', () => refresh());
   $('undo').addEventListener('click', () => { if (data?.rows.length) select(data.rows[0].no, 'undo'); });
   let exportPlan = null;
   async function downloadSelection() {
@@ -1245,7 +1757,7 @@
     event.preventDefault(); if (busy) return;
     setBusy(true);
     try {
-      await flushEditNotes();
+      await flushChanges();
       exportPlan = await Studio.api(base + '/handoff');
       setBusy(false);
       const openComments = exportPlan.review_comments.open;

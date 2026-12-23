@@ -1,6 +1,8 @@
 """Photo inputs for material edits. Preserve the original and send only oriented pixels to the image model."""
 from pathlib import Path
 
+from io import BytesIO
+
 from PIL import Image, ImageOps
 
 import material_store as store
@@ -26,6 +28,28 @@ def save_upload(upload, directory, stem):
     return path
 
 
+def _pixel_mode(image):
+    """透ける所を持つ絵か。色数を絞った PNG は、透明の情報が色の一覧の側に付く。"""
+    return "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"
+
+
+def _screen_colors(image):
+    """色の情報（ICC）を捨てる前に、画面で見える色（sRGB）へ直す。
+
+    iPhone の写真などは広い色の範囲で記録されていて、情報だけを捨てると色があせて見える。直せない時は元のまま。
+    """
+    profile = image.info.get("icc_profile")
+    if not profile:
+        return image
+    try:
+        from PIL import ImageCms
+        source = image if image.mode in ("RGB", "RGBA", "CMYK") else image.convert(_pixel_mode(image))
+        return ImageCms.profileToProfile(source, ImageCms.ImageCmsProfile(BytesIO(profile)), ImageCms.createProfile("sRGB"),
+                                         outputMode="RGBA" if source.mode == "RGBA" else "RGB")
+    except Exception:  # 壊れた色の情報・部品の無い環境。色だけの問題なので、加工は止めない
+        return image
+
+
 @image_operation
 def edit_copy(path, directory, stem):
     """Bound decoding and strip metadata (including GPS) from both AI inputs. Keep transparent illustrations."""
@@ -39,8 +63,7 @@ def edit_copy(path, directory, stem):
             photo = image.format == "JPEG"
             image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
             ImageOps.exif_transpose(image, in_place=True)
-            mode = "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"
-            pixels = image.convert(mode)
+            pixels = _screen_colors(image).convert(_pixel_mode(image))
     except PhotoError:
         raise
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:

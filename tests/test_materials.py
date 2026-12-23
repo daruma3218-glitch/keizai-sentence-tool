@@ -339,7 +339,8 @@ def test_live_board_is_global_fifo_read_only_and_excludes_private_settings(studi
     monkeypatch.setattr(appmod, "_RUNNING", {"job_id": None})
     monkeypatch.setattr(appmod, "_QUEUE", [])
     assert client.get("/api/material-generation-board").get_json() == {
-        "running": None, "waiting": [], "accepting": True, "other_operations": 0, "storage": board["storage"]}
+        "running": None, "waiting": [], "stopped": [], "accepting": True, "other_operations": 0,
+        "storage": board["storage"]}
 
 
 def test_scene_fix_entry_preserves_chosen_channel(studio):
@@ -400,7 +401,7 @@ def test_generation_board_reports_guard_intake_without_private_details(studio, m
     monkeypatch.setattr(appmod, "_deploy_guard", SimpleNamespace(intake_open=lambda: False), raising=False)
     board = client.get("/api/material-generation-board").get_json()
     assert board["accepting"] is False
-    assert set(board) == {"running", "waiting", "accepting", "other_operations", "storage"}
+    assert set(board) == {"running", "waiting", "stopped", "accepting", "other_operations", "storage"}
     assert set(board["storage"]) == {"level", "message"}
 
 

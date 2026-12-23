@@ -119,6 +119,7 @@ def test_single_web_photo_redo_uses_commons_for_commons_channels(tmp_path, monke
                     "commons_page_url": "http://commons/f"}}
 
     monkeypatch.setattr(cs, "run_commons_search_for_selections", fake_commons)
+    monkeypatch.setattr(cs, "suggest_query", lambda *a, **k: {})  # 検索語づくりは AI を呼ぶ
     monkeypatch.setattr(web_searcher, "run_web_search_for_selections",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("一般の Web 検索は使わない")))
     monkeypatch.setattr(web_searcher, "download_thumbnail", lambda url, path: path.write_bytes(b"jpg") or True)

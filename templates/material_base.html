@@ -6,11 +6,11 @@
   <title>{% block title %}素材スタジオ{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='materials.css', v='20261222') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='material_sheet_export.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='studio_status.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='material_queue.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio_status.css', v='20261223') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='material_queue.css', v='20261223') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='material_home.css', v='20261222') }}">
   {% block page_styles %}{% endblock %}
-  <script src="{{ url_for('static', filename='studio_status.js') }}"></script>
+  <script src="{{ url_for('static', filename='studio_status.js', v='20261223') }}"></script>
 {% include '_studio_icons.html' %}
 </head>
 <body>
@@ -23,7 +23,7 @@
   <main id="studio-main" tabindex="-1">{% block content %}{% endblock %}</main>
   <div id="notice" role="status" aria-live="polite" hidden></div>
   <script src="{{ url_for('static', filename='studio_operation.js', v='20261205') }}"></script>
-  <script src="{{ url_for('static', filename='material_common.js', v='20261214') }}"></script>
+  <script src="{{ url_for('static', filename='material_common.js', v='20261223') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

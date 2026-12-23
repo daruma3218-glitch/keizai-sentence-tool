@@ -72,6 +72,7 @@ class GateTests(unittest.TestCase):
         with patch.dict(os.environ, {"RENDER_SERVICE_ID": "test"}), \
                 patch("migration_entry.threading.Thread") as heartbeat, \
                 patch("deploy_guard.install", install), patch("material_vault.start", start), \
+                patch("restart_followup.start", lambda module, readonly: starts.append(("followup", os.getpid()))), \
                 patch("job_recovery.WorkerRecovery", lambda module: lambda: None):
             serving = WorkerRuntime(fake, self.root, "active")
             self.assertEqual(starts, [])
@@ -79,11 +80,11 @@ class GateTests(unittest.TestCase):
             with patch("os.getpid", return_value=1234):
                 self.request(serving, "GET", "/version")
                 self.request(serving, "POST", "/api/material-jobs/one/export")
-                self.assertEqual(starts, [("guard", 1234), ("compaction", 1234), ("vault", 1234)])
+                self.assertEqual(starts, [("guard", 1234), ("compaction", 1234), ("vault", 1234), ("followup", 1234)])
                 heartbeat.return_value.start.assert_called_once()
             with patch("os.getpid", return_value=4321):
                 self.request(serving, "GET", "/version")
-                self.assertEqual(starts[-3:], [("guard", 4321), ("compaction", 4321), ("vault", 4321)])
+                self.assertEqual(starts[-4:], [("guard", 4321), ("compaction", 4321), ("vault", 4321), ("followup", 4321)])
                 self.assertEqual(heartbeat.return_value.start.call_count, 2)
 
     def test_empty_credentials_cannot_turn_off_auth(self):

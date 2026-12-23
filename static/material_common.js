@@ -1,22 +1,44 @@
 'use strict';
+// 届かなかった時の知らせ（ブラウザーの英語の文を、そのまま見せない）
+const unreachable = error => error?.name === 'AbortError' ? error :
+  new Error(error?.name === 'TimeoutError' ? '時間内に返事が届きませんでした。' : '通信できませんでした。つながりを確かめて、もう一度お試しください。');
 window.Studio = {
   async api(url, options = {}) {
-    const {poll, ...init} = options;
+    const {poll, timeout, ...init} = options;
+    if (timeout && window.AbortSignal?.timeout) init.signal = AbortSignal.timeout(timeout);  // 返事の来ない回線で待ち続けない
     const headers = {'X-Material-CSRF':document.querySelector('meta[name="material-csrf"]').content, ...(init.headers || {})};
     if (typeof init.body === 'string') headers['Content-Type'] = 'application/json';
     // poll: 時間のかかる操作は「受け付け → 問い合わせ」で待つ（新しい入口は応答を約100秒しか待たないため・studio_operation.js）
-    const response = poll && window.StudioOperation
-      ? await StudioOperation.fetch(url, {...init, headers})
-      : await fetch(url, {...init, headers, credentials:'same-origin'});
-    const data = await response.json().catch(() => ({}));
+    let response;
+    try {
+      response = poll && window.StudioOperation
+        ? await StudioOperation.fetch(url, {...init, headers})
+        : await fetch(url, {...init, headers, credentials:'same-origin', redirect:'manual'});
+    } catch (error) { throw unreachable(error); }
+    if (response.type === 'opaqueredirect') {
+      // 入口（Cloudflare）のログインが切れると、ログインの画面へ転送される。そのまま追うと「通信できません」としか分からない
+      const error = new Error('ログインが切れました。別のタブで素材スタジオを開いてログインし直すと、この画面のまま続けられます。');
+      error.status = 401;
+      throw error;
+    }
+    const data = await response.json().catch(error => {
+      if (error?.name === 'SyntaxError') return {};  // JSON ではない返事（中継のエラー画面など）
+      throw unreachable(error);
+    });
     if (!response.ok) {
       const error = new Error(data.error || (response.status === 503 ? 'サーバーを更新しています。少し待って読み込み直してください。' : '読み込みに失敗しました。再読み込みしてください。'));
       error.status = response.status;
+      error.code = data.code;
+      error.current = data.current;
       error.operationFinished = response.operationFinished === true ||
         (response.status === 507 && data.code === 'material_storage_full');
       throw error;
     }
     return data;
+  },
+  // 少し待てば通る失敗か（スタジオの入れ替え中・通信切れ・ログイン切れ）。保存を自動で送り直してよい
+  willRecover(error) {
+    return !error.status || [401, 408, 429, 502, 503, 504].includes(error.status) || error.status >= 520 && error.status <= 530;
   },
   showStorage(storage) {
     const banner = document.getElementById('storage-notice');

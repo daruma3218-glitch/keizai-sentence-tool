@@ -175,7 +175,10 @@ def freeze(d, folder, data, zip_path):
     copied = 0
     for name, path in files(d):
         old = listings[name]
-        sha = store.digest(path)
+        # 候補の絵（material_assets/<印>）は、名前が中身の印で書き換わらない。ここでは読み直さず、倉庫へ送る時（send）に
+        # 1枚ずつ照合する。ここは全員の採用・メモを待たせる鍵の中なので、同じ絵を何度も読まない（2026-12-23）
+        blob = blobs.get(name[4:]) if name.startswith("job/material_assets/") else None
+        sha = blob or store.known_digest(path)
         require(old == stamp(path) and sha == blobs.get(name[4:], sha), "changed")
         manifest["files"][name] = [sha, old[2], old[3]]
         dest = folder/sha
@@ -196,7 +199,7 @@ def freeze(d, folder, data, zip_path):
             require(shutil.disk_usage(folder).free > old[2] + LOCAL_BUFFER, "staging_space")
             shutil.copyfile(path, dest)
             copied += old[2]
-        require(regular(dest).st_size == old[2] and store.digest(dest) == sha, "changed")
+        require(regular(dest).st_size == old[2] and (sha in links or store.digest(dest) == sha), "changed")
     require({name: stamp(p) for name, p in files(d)} == listings, "changed")
     require(all(x.get("sha") is None or (folder/x["sha"]).is_file() for x in manifest["zip"]))
     return manifest
@@ -369,6 +372,8 @@ class Vault:
             path.mkdir(mode=0o700, exist_ok=True)
             require(not path.is_symlink())
         self.requests = set()
+        self.sending = ""  # いま送っている控え。新しい控えができても、これは消さない
+        self.pending_lock = threading.Lock()
         self.backfilled = False
         self.last_count = None
         self.last_history_summary = None
@@ -443,8 +448,29 @@ class Vault:
             if folder.is_dir() and not folder.is_symlink():
                 shutil.rmtree(folder)
             raise
-        print(f"[material-vault] queued={tag(d.name)} origin={origin}", flush=True)
+        dropped = self.drop_older(d.name, folder)
+        print(f"[material-vault] queued={tag(d.name)} origin={origin} replaced={dropped}", flush=True)
         WAKE.set()
+
+    def drop_older(self, job, newest):
+        """送り先の空きが無い間、書き出しのたびに控えが溜まり続けていた（2026-12-23）。
+
+        新しい控えには、その時点の採用・指示・書き出した内容がすべて入る。消すのは、まだ1つも送っていない
+        同じ回の古い控えだけ。送っている途中の物と、送り終えて照合を待つ物（oid あり）は残す。
+        """
+        dropped = 0
+        with self.pending_lock:
+            for folder in self.pending.glob(job + "-*"):
+                if (folder == newest or folder.name == self.sending or folder.is_symlink()
+                        or not re.fullmatch(re.escape(job) + "-[a-f0-9]{32}", folder.name)
+                        or not (folder/"receipt.gz").is_file() or (folder/"oid").exists()):
+                    continue
+                try:
+                    shutil.rmtree(folder)
+                    dropped += 1
+                except OSError as exc:
+                    log_error("older", exc, job)
+        return dropped
 
     def connect(self):
         gate = Client(self.root)
@@ -559,6 +585,16 @@ class Vault:
                 self.audit(key="prior-"+tag(d.name), result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
 
     def transfer(self, gate, folder):
+        with self.pending_lock:
+            if not (folder/"receipt.gz").is_file():
+                return  # 一覧を読んだ後に、新しい控えへ置き換わった
+            self.sending = folder.name
+        try:
+            self._transfer(gate, folder)
+        finally:
+            self.sending = ""
+
+    def _transfer(self, gate, folder):
         try:
             require(gate is not None, "offline")
             self.send(gate, folder)

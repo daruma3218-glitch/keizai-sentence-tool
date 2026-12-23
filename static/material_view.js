@@ -55,6 +55,8 @@
     if (mode(row, lib) !== 'image') return mode(row, lib);
     return lib.selections[no] ? 'adopted' : 'selection_pending';
   }
+  // 絵がまだ1枚も無い場面（前の素材を続ける場面は除く）。「素材なし」の場面には後から絵を足すことが多いので、それも入れる
+  const noImage = (row, lib) => mode(row, lib) !== 'hold' && !(lib.candidates[String(row.no)] || []).length;
   function matches(row, lib, view) {
     const no = String(row.no);
     return (!view.chapter || chapter(row) === view.chapter) &&
@@ -62,7 +64,7 @@
       (!view.query || normalize(view.query).trim().split(/\s+/).every(word => normalize(row.sentence).includes(word))) &&
       (view.filter === 'all' || view.filter === 'pending' && mode(row, lib) === 'image' && !lib.selections[no] ||
        view.filter === 'selected' && mode(row, lib) === 'image' && !!lib.selections[no] || view.filter === 'flagged' && !!lib.flags[no] ||
-       view.filter === 'comments' && !!view.openScenes?.has(no));
+       view.filter === 'empty' && noImage(row, lib) || view.filter === 'comments' && !!view.openScenes?.has(no));
   }
   // Preserve chapter/search scope while moving forward, then wrap once.
   function nextPending(rows, lib, no, view) {
@@ -91,7 +93,7 @@
   }
   function saved(value) {
     if (!value || typeof value !== 'object') return null;
-    return {filter:['all','pending','selected','flagged','comments'].includes(value.filter) ? value.filter : 'all',
+    return {filter:['all','pending','selected','flagged','empty','comments'].includes(value.filter) ? value.filter : 'all',
       reviewStatus:typeof value.reviewStatus === 'string' ? value.reviewStatus.slice(0,100) : '',
       chapter:typeof value.chapter === 'string' ? value.chapter.slice(0,200) : '',
       query:typeof value.query === 'string' ? value.query.slice(0,256) : '',
@@ -147,7 +149,7 @@
       pump();
     };
   }
-  const api = {mode, chapter, state, reviewOf, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates, previewLoader};
+  const api = {mode, chapter, state, reviewOf, noImage, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates, previewLoader};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MaterialView = api;
 })(typeof window === 'object' ? window : {});

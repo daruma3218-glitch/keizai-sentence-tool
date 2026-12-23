@@ -21,7 +21,7 @@ from typing import Callable, Optional
 
 import anthropic
 
-from utils import cached_user_content, claude_query, parse_json_array
+from utils import AIUnavailable, cached_user_content, claude_query, parse_json_array
 
 
 CLAUDE_MODEL = os.environ.get("ROUTER_MODEL", "").strip() or "gpt-6-astra"  # 文脈を踏まえた素材選定
@@ -30,9 +30,24 @@ CLAUDE_MODEL = os.environ.get("ROUTER_MODEL", "").strip() or "gpt-6-astra"  # �
 # 環境変数 EXTRACT_MODEL で変更可（例: EXTRACT_MODEL=claude-sonnet-5 で従来に戻す）。
 EXTRACT_MODEL = os.environ.get("EXTRACT_MODEL", "").strip() or "gpt-6-astra"
 CHUNK_SIZE = 40  # 1 リクエストで分類する文数
-ROUTER_CHUNK_TIMEOUT_SECONDS = 90
+# 2026-12-23: 90→150秒。12月の実測は1束 20〜76秒で、PC が混むと 90秒を超えて別の AI でやり直していた。
+ROUTER_CHUNK_TIMEOUT_SECONDS = 150
 ROUTER_OVERALL_TIMEOUT_SECONDS = 240
-SPEC_EXTRACTION_TIMEOUT_SECONDS = 60
+ROUTER_ROUND_SECONDS = 120  # 並列の1巡の見込み（1束の実測の最大 76秒＋PC の順番待ち）
+# 2026-12-23: 60→180秒。グラフ・地図の数字の抜き出しは、12月の6回のうち5回が60秒で時間切れになり、
+# 別の AI でやり直していた（同じ重さの指示文づくりは中央 68〜96秒・最大 125秒）。
+SPEC_EXTRACTION_TIMEOUT_SECONDS = 180
+FALLBACK_KEY = "fallback"  # AI の答えが使えず、機械の決まりで振り分けた文の印
+
+
+def router_overall_timeout(n_chunks: int, max_workers: int) -> int:
+    """分類全体の時間上限（秒）。並列の巡回数 × 1巡の見込み＋余裕（指示文づくりの prompter_overall_timeout と同じ考え方）。
+
+    2026-12-23: 以前は「1束30秒・最低240秒」で、241文（7束・同時2）の回は 240秒しか待たなかった。
+    """
+    rounds = -(-max(1, n_chunks) // max(1, max_workers))
+    return max(ROUTER_OVERALL_TIMEOUT_SECONDS, rounds * ROUTER_ROUND_SECONDS + 60,
+               2 * ROUTER_CHUNK_TIMEOUT_SECONDS + 60)
 
 VALID_ROUTES = ("web_photo", "realphoto", "map", "diagram", "chart", "illustration", "skip")
 AI_ROUTES = ("realphoto", "map", "diagram", "chart", "illustration")  # AI生成班が担当
@@ -73,6 +88,7 @@ def _fallback_route_for_row(row: dict, reason: str = "ルーター失敗時の�
         "importance": 3 if route != "skip" else 1,
         "entities": [],
         "beat": "new",
+        FALLBACK_KEY: True,
     }
 
 
@@ -260,11 +276,13 @@ def route_all_sentences(
     max_workers: int = 4,
     log: Optional[Callable] = None,
     few_shot: list = None,
+    stats: dict = None,
 ) -> dict:
     """全センテンスを route 分類する。
 
     戻り値: {no: {"route", "reason", "search_query", "topic", "propaganda"}}
     propaganda_mix=True のとき各文に propaganda(bool) が入る。
+    stats を渡すと、AI に頼めなかった（応答なし・時間切れ）文の数を stats["unanswered"] に入れる。
     """
     log = log or (lambda *a, **kw: None)
 
@@ -275,64 +293,84 @@ def route_all_sentences(
 
     routes_by_no: dict = {}
 
+    def accept(results, chunk) -> int:
+        """1束の答えを確かめて取り込む。取り込めた文の数を返す（1つも無ければ、答えが無かったのと同じ）。"""
+        expected = {r["no"] for r in chunk}
+        accepted = 0
+        for item in results or []:
+            if not isinstance(item, dict):
+                continue
+            no = item.get("no")
+            if isinstance(no, str) and no.strip().isdigit():
+                no = int(no)
+            route = item.get("route", "")
+            if no not in expected or route not in VALID_ROUTES:
+                continue
+            routes_by_no[no] = {
+                "route": route,
+                "reason": item.get("reason", ""),
+                "search_query": item.get("search_query", ""),
+                "topic": item.get("topic", ""),
+                "propaganda": bool(item.get("propaganda", False)) if propaganda_mix else False,
+                # v3 Step4
+                "importance": _clamp_importance(item.get("importance")),
+                "entities": _clean_entities(item.get("entities")),
+                "beat": "new" if item.get("beat") == "new" else "continue",
+            }
+            accepted += 1
+        return accepted
+
+    unanswered = set()  # AI に頼めなかった文（応答なし・時間切れ・始まる前に上限）
+    late = {}  # 上限の時に、まだ答えを待っていた束（下の with を抜けるまでに答えが届く）
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_idx = {
             executor.submit(_route_chunk, client, chunk, title, user_instructions, propaganda_mix, few_shot): i
             for i, chunk in enumerate(chunks)
         }
-        chunks_by_idx = {i: chunk for i, chunk in enumerate(chunks)}
         completed = 0
+        seen = set()  # 結果を受け取り終えた束
         try:
-            iterator = as_completed(future_to_idx, timeout=max(ROUTER_OVERALL_TIMEOUT_SECONDS, len(chunks) * 30))
-            for future in iterator:
+            for future in as_completed(future_to_idx, timeout=router_overall_timeout(len(chunks), max_workers)):
                 idx = future_to_idx[future]
+                seen.add(future)
+                completed += 1
                 try:
-                    results = future.result(timeout=1)
-                    if not results:
+                    if not accept(future.result(), chunks[idx]):
                         raise RuntimeError("Claudeルーターが空レスポンス/JSON解析失敗")
-                    for item in results:
-                        if not isinstance(item, dict):
-                            continue
-                        no = item.get("no")
-                        route = item.get("route", "")
-                        if no is None or route not in VALID_ROUTES:
-                            continue
-                        routes_by_no[no] = {
-                            "route": route,
-                            "reason": item.get("reason", ""),
-                            "search_query": item.get("search_query", ""),
-                            "topic": item.get("topic", ""),
-                            "propaganda": bool(item.get("propaganda", False)) if propaganda_mix else False,
-                            # v3 Step4
-                            "importance": _clamp_importance(item.get("importance")),
-                            "entities": _clean_entities(item.get("entities")),
-                            "beat": "new" if item.get("beat") == "new" else "continue",
-                        }
-                    completed += 1
                     log("router", f"チャンク {completed}/{len(chunks)} 分類完了")
                 except Exception as e:
+                    if isinstance(e, AIUnavailable):
+                        unanswered.update(r["no"] for r in chunks[idx])
                     log("warn", f"ルーターチャンク {idx + 1}/{len(chunks)} が失敗/タイムアウト。機械分類で続行します: {str(e)[:120]}")
-                    for row in chunks_by_idx.get(idx, []):
-                        routes_by_no[row["no"]] = _fallback_route_for_row(row)
-                    completed += 1
                     log("router", f"チャンク {completed}/{len(chunks)} 分類完了（フォールバック）")
         except FuturesTimeout:
-            log("warn", "ルーター分類が全体時間上限に達しました。未完了チャンクは機械分類で続行します")
-        finally:
-            for future, idx in future_to_idx.items():
-                if future.done():
-                    continue
-                future.cancel()
-                for row in chunks_by_idx.get(idx, []):
-                    routes_by_no[row["no"]] = _fallback_route_for_row(row, "ルーター全体タイムアウト時の機械分類")
-                completed += 1
-                log("router", f"チャンク {completed}/{len(chunks)} 分類完了（全体タイムアウト）")
+            log("warn", "ルーター分類が全体時間上限に達しました。答えを待っている束だけ受け取り、残りは機械分類で続行します")
+        for future, idx in future_to_idx.items():
+            # 始まっていない束は取り消す。始まっている束は、with を抜ける時にどのみち終わりまで待つので、答えを使う
+            if future not in seen:
+                if future.cancel():
+                    unanswered.update(r["no"] for r in chunks[idx])
+                else:
+                    late[future] = idx
 
-    # フォールバック: 未分類の文は illustration 扱い
+    for future, idx in late.items():
+        try:
+            count = accept(future.result(), chunks[idx])
+        except Exception as e:
+            unanswered.update(r["no"] for r in chunks[idx])
+            log("warn", f"ルーターチャンク {idx + 1}/{len(chunks)} は時間の上限の後も答えがありませんでした: {str(e)[:120]}")
+            continue
+        if count:
+            log("router", f"時間の上限の後に届いた答えを使いました（チャンク {idx + 1}/{len(chunks)}・{count} 文）")
+
+    if stats is not None:
+        stats["unanswered"] = len(unanswered - set(routes_by_no))
+
+    # フォールバック: 未分類の文は、数字・地名などの機械の決まりで振り分ける
     for r in rows:
         no = r["no"]
         if no not in routes_by_no:
-            routes_by_no[no] = _fallback_route_for_row(r, "未分類行の自動フォールバック")
+            routes_by_no[no] = _fallback_route_for_row(r, "AIの答えが無く、機械の決まりで振り分け")
 
     # 集計ログ
     from collections import Counter
@@ -342,6 +380,10 @@ def route_all_sentences(
         prop_count = sum(1 for v in routes_by_no.values() if v.get("propaganda"))
         summary += f"  [プロパガンダ昇格: {prop_count}]"
     log("router", f"分類結果: {summary}")
+    simple = sorted(no for no, v in routes_by_no.items() if v.get(FALLBACK_KEY))
+    if simple:
+        log("warn", f"AIの答えが間に合わず、{len(simple)} 文を機械の決まりで振り分けました: "
+                    + "・".join(f"№{no}" for no in simple[:20]) + (" ほか" if len(simple) > 20 else ""))
 
     return routes_by_no
 

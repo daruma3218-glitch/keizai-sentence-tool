@@ -5,9 +5,10 @@ const vm = require('node:vm');
 const path = require('node:path');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture(saved = []) {
-  const elements = new Map(), calls = [], work = [], resumes = [], notices = [];
-  const storage = new Map([['material.pending.v1.sample', JSON.stringify(saved)]]);
+// reopened：前の画面の localStorage とサーバーの中身を渡すと、画面を閉じて開き直した時になる
+function fixture(saved = [], prepare = () => {}, reopened = null) {
+  const elements = new Map(), calls = [], work = [], resumes = [], notices = [], timers = [], failures = [], windowEvents = {};
+  const storage = reopened?.storage || new Map([['material.pending.v1.sample', JSON.stringify(saved)]]);
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
       value:'', textContent:'', innerHTML:'', hidden:false, disabled:false, open:false,
@@ -16,7 +17,8 @@ function fixture(saved = []) {
       setAttribute() {}, removeAttribute() {}, focus() {},
       showModal() { this.open = true; }, close() { this.open = false; },
       getBoundingClientRect() { return {top:0, bottom:100}; },
-      closest() { return null; }, querySelectorAll() { return []; }, before() {}, append() {}
+      closest(selector) { return selector === '.note-field' ? element(id + '-box') : null; },
+      querySelector(selector) { return selector === '.note-state' ? element(id + '-state') : null; }, querySelectorAll() { return []; }, before() {}, append() {}
     });
     return elements.get(id);
   }
@@ -32,29 +34,42 @@ function fixture(saved = []) {
     scene.actions = actions;
     return scene;
   });
-  let latest = {status:'completed', rows:[1,2,3].map(no => ({no, chapter_index:1, sentence:'Scene ' + no, display:'image'})),
+  let latest = reopened?.latest || {status:'completed', rows:[1,2,3].map(no => ({no, chapter_index:1, sentence:'Scene ' + no, display:'image'})),
     library:{revision:1,selection_revision:1,selections:{},flags:{},display:{},requests:{},
       candidates:{'1':[{id:'one',label:'Original'}],'2':[{id:'two',label:'Original'}]}}};
   const copy = value => JSON.parse(JSON.stringify(value));
+  prepare({latest, storage, element, failures});  // 最初の読み込みより前に用意する物
   const context = vm.createContext({console, FormData, crypto:require('node:crypto').webcrypto,
     URLSearchParams, location:{search:''},
     MaterialComments:{mount:() => ({openScenes:new Map(), label:() => 'コメント', start() {}, selectImage() {}, variant() {}})},
-    setTimeout:() => 0, clearTimeout() {}, requestAnimationFrame:fn => fn(),
-    localStorage:{getItem:key => storage.get(key), setItem:(key,value) => storage.set(key,value)},
-    window:{materialJobId:'sample',scrollY:0,scrollTo() {},addEventListener() {}},
-    document:{getElementById:element,activeElement:null,
+    setTimeout:(fn, ms) => { timers.push({fn, ms}); return timers.length; }, clearTimeout(id) { if (timers[id - 1]) timers[id - 1].fn = null; },
+    requestAnimationFrame:fn => fn(),
+    localStorage:{getItem:key => storage.get(key), setItem:(key,value) => storage.set(key,value), removeItem:key => storage.delete(key)},
+    window:{materialJobId:'sample',scrollY:0,scrollTo() {},addEventListener(name, handler) { (windowEvents[name] ||= []).push(handler); }},
+    MaterialWaiting:require('../static/material_waiting.js'),
+    document:{getElementById:element,activeElement:null,hidden:false,addEventListener() {},querySelector:() => null,
       querySelectorAll(selector) { return selector === '.scene' ? scenes : selector.startsWith('#rows button') ? [...scenes.flatMap(s => s.actions), element('review-next')] : []; }},
     MaterialView:require('../static/material_view.js'), StudioStatus:require('../static/studio_status.js'),
     Studio:{escape:value => String(value ?? ''), notice:(...args) => notices.push(args),
+      willRecover:error => !error.status || [401,408,429,502,503,504].includes(error.status),
       showStorage:status => { element('storage-notice').textContent = status?.message || ''; },
       api:async (url, options = {}) => {
         calls.push({url,options});
+        const failure = failures.find(item => url.endsWith(item.url) && (item.times ?? 1) > 0);
+        if (failure) { failure.times = (failure.times ?? 1) - 1; failure.before?.(latest); throw Object.assign(new Error(failure.message || '失敗'), failure.error); }
         if (url.endsWith('/variant')) return new Promise((resolve,reject) => work.push({resolve,reject,options}));
         if (url.endsWith('/selection')) {
           const body = JSON.parse(options.body);
           latest.library.selection_revision += 1; latest.library.revision += 1;
-          latest.library.display[body.no] = body.action;
+          if (body.action === 'select') { latest.library.selections[body.no] = body.candidate_id; latest.library.display[body.no] = 'image'; }
+          else { latest.library.display[body.no] = body.action; delete latest.library.selections[body.no]; }
         }
+        if (url.endsWith('/edit-note')) {
+          const body = JSON.parse(options.body), notes = latest.library.edit_notes ||= {}, now = notes[body.candidate_id] || '';
+          if (body.note !== now && body.before !== now) throw Object.assign(new Error('ほかの人が書き換えました'), {status:409,code:'edit_note_changed',current:now});
+          notes[body.candidate_id] = body.note; latest.library.revision += 1;
+        }
+        if (url.endsWith('/handoff')) return {ready_for_editing:false,review_comments:{open:0},missing:[],source_job_status:'completed'};
         return copy(latest);
       }},
     StudioOperation:{resume:(id, options) => new Promise((resolve,reject) => resumes.push({id,options,resolve,reject}))}
@@ -65,7 +80,18 @@ function fixture(saved = []) {
     await element('variant-form').events.submit({preventDefault() {}});
     await tick();
   }
-  return {element,submit,work,resumes,calls,notices,storage,get latest() {return latest;},set latest(v) {latest=v;}};
+  // 時間のたった知らせ（最後に予約された ms のもの）を動かす
+  const elapse = ms => timers.filter(timer => timer.fn && timer.ms === ms).at(-1).fn();
+  const sent = path => calls.filter(call => call.url.endsWith(path)).map(call => JSON.parse(call.options.body));
+  function choose(action, no = '1', candidate = 'one') {
+    const button = {dataset:{unsaved:action}}; button.closest = selector => selector === 'button[data-unsaved]' ? button : {dataset:{id:candidate, kind:no}};
+    return button;
+  }
+  function write(text, id = 'one', no = '1') {
+    element('rows').events.input({target:{value:text, dataset:{noteFor:id, no}, classList:{contains:name => name === 'edit-note-input'}}, isComposing:false});
+  }
+  const leaves = () => { let asked = false; windowEvents.beforeunload[0]({preventDefault() { asked = true; }}); return asked; };
+  return {element,submit,work,resumes,calls,notices,storage,timers,failures,elapse,sent,choose,write,leaves,windowEvents,get latest() {return latest;},set latest(v) {latest=v;}};
 }
 
 test('generation leaves review and another scene usable, allows two requests and blocks a duplicate', async () => {
@@ -172,4 +198,397 @@ test('adoption request carries its independent selection revision during backgro
   assert.equal(JSON.parse(request.options.body).selection_revision, 1);
   assert.equal(f.element('1-generate').disabled, true);
   assert.equal(f.element('2-generate').disabled, false);
+});
+
+test('a failed request shows its reason after reload and reopens with the typed instruction', async () => {
+  const f = fixture([], ({latest}) => {
+    latest.failures = {'1':{request_id:'a'.repeat(32),kind:'edit',error:'画像AIが絵を返しませんでした。',instruction:'矢印を赤くする',candidate_id:'one'}};
+  });
+  await tick();
+  assert.match(f.element('1-status').textContent, /絵を返しませんでした/);
+  f.element('review-next').events.click();
+  const again = f.element('review-again');
+  assert.equal(again.hidden, false);
+  const button = {dataset:{action:'retry'}}; button.closest = () => button;
+  again.events.click({target:button});
+  assert.equal(f.element('variant-dialog').open, true);
+  assert.equal(f.element('instruction').value, '矢印を赤くする');
+  assert.equal(f.work.length, 0);  // 押しただけでは作らない（文を直せる）
+});
+
+test('a failure can be dismissed and stays hidden', async () => {
+  const f = fixture([], ({latest}) => {
+    latest.failures = {'1':{request_id:'b'.repeat(32),kind:'generate',error:'混み合っています',instruction:''}};
+  });
+  await tick();
+  f.element('review-next').events.click();
+  const button = {dataset:{action:'dismiss'}}; button.closest = () => button;
+  f.element('review-again').events.click({target:button});
+  assert.equal(f.element('1-status').hidden, true);
+  assert.deepEqual(JSON.parse(f.storage.get('material.failures.hidden.v1.sample')), ['b'.repeat(32)]);
+});
+
+test('closing the dialog without sending keeps the draft for the same scene and operation only', async () => {
+  const f = fixture(); await tick();
+  await f.element('rows').events.click({target:f.element('1-generate')});
+  f.element('instruction').value = '主役を大きく';
+  f.element('variant-dialog').close(); f.element('variant-dialog').events.close();
+  await f.element('rows').events.click({target:f.element('2-generate')});
+  assert.equal(f.element('instruction').value, '');
+  await f.element('rows').events.click({target:f.element('1-generate')});
+  assert.equal(f.element('instruction').value, '主役を大きく');
+});
+
+test('a choice made while another person changed a different scene is saved without a manual retry', async () => {
+  const f = fixture(); await tick();
+  f.element('review-next').events.click();
+  f.failures.push({url:'/selection',error:{status:409},message:'別の操作で更新されています。読み込み直してください',
+    before:latest => { latest.library.selections['2'] = 'two'; latest.library.selection_revision += 1; latest.library.revision += 1; }});
+  await f.element('review-adopt').events.click();
+  const sent = f.calls.filter(call => call.url.endsWith('/selection')).map(call => JSON.parse(call.options.body));
+  assert.deepEqual(sent.map(body => body.selection_revision), [1, 2]);
+  assert.equal(f.latest.library.selections['1'], 'one');
+  assert.match(f.element('review-status').textContent, /採用を保存しました/);
+});
+
+test('a choice on a scene that somebody else changed is not overwritten', async () => {
+  const f = fixture(); await tick();
+  f.element('review-next').events.click();
+  f.failures.push({url:'/selection',error:{status:409},message:'別の操作で更新されています。読み込み直してください',
+    before:latest => { latest.library.display['1'] = 'none'; latest.library.selection_revision += 1; latest.library.revision += 1; }});
+  await f.element('review-adopt').events.click();
+  assert.equal(f.calls.filter(call => call.url.endsWith('/selection')).length, 1);
+  assert.equal(f.latest.library.selections['1'], undefined);
+  assert.match(f.element('review-status').textContent, /先に変わっています/);
+});
+
+test('choices made during an update are kept in order and sent when the studio is back', async () => {
+  const f = fixture(); await tick();
+  f.element('review-next').events.click();
+  f.failures.push({url:'/selection',error:{status:503,code:'deployment_pending'},times:1});
+  await f.element('review-adopt').events.click();
+  assert.equal(f.element('update-state').hidden, false);
+  assert.match(f.element('update-state').textContent, /1件は保存待ち/);
+  assert.match(f.element('1-status').textContent, /保存待ち/);
+  f.element('review-scene-none').events.click();   // 待っている間の変更も、順番どおりに後ろへ
+  await tick();
+  assert.match(f.element('update-state').textContent, /2件は保存待ち/);
+  await f.timers.filter(timer => timer.fn && timer.ms === 10000).at(-1).fn();
+  const sent = f.calls.filter(call => call.url.endsWith('/selection')).map(call => JSON.parse(call.options.body).action);
+  assert.deepEqual(sent, ['select','select','none']);
+  assert.equal(f.element('update-state').hidden, true);
+  assert.match(f.notices.at(-1)[0], /2件を保存しました/);
+});
+
+test('the saved contents stay visible while the studio is being replaced', async () => {
+  const f = fixture([], ({failures}) => failures.push({url:'/sync',error:{status:503,code:'deployment_pending'}}));
+  await tick(); await tick();
+  assert.equal(f.element('update-state').hidden, false);
+  assert.match(f.element('update-state').textContent, /入れ替えています/);
+  assert.match(f.element('adoption-count').textContent, /^0 \/ 3/);
+  await f.timers.filter(timer => timer.fn && timer.ms === 20000).at(-1).fn();
+  await tick(); await tick();
+  assert.equal(f.element('update-state').hidden, true);
+});
+
+test('a batch makes only the chosen empty scenes, two at a time, and stops for a busy studio', async () => {
+  const f = fixture([], ({latest, element}) => {
+    latest.rows = [1,2,3,4,5].map(no => ({no, chapter_index:1, sentence:'Scene ' + no, display:no === 1 ? 'image' : 'none', route:no === 5 ? 'illustration' : 'skip'}));
+    latest.rows.push({no:6, chapter_index:1, sentence:'', display:'none', route:'skip'});
+    latest.library.candidates = {'1':[{id:'one',label:'Original'}]};
+    element('batch-type').options = ['', 'diagram', 'illustration'].map(value => ({value}));
+    element('batch-type').value = '';
+  });
+  await tick(); await tick();
+  const pick = no => f.element('rows').events.change({target:{dataset:{batch:String(no)}, checked:true}});
+  [5,3,2].forEach(pick);
+  f.element('batch-start').events.click();
+  assert.equal(f.element('batch-dialog').open, true);
+  assert.equal(f.work.length, 0);
+  f.element('batch-confirm').events.click();
+  await tick(); await tick();
+  assert.deepEqual(f.work.map(item => item.options.body.get('no')), ['2','3']);
+  assert.equal(f.work[0].options.body.get('target_type'), 'illustration');  // この回で一番多い種類
+  const finish = async no => {
+    const id = f.work.find(item => item.options.body.get('no') === no).options.body.get('request_id');
+    f.latest.library.candidates[no] = [{id:'made-' + no,label:'追加の候補',request_id:id}];
+    f.latest.library.requests[id] = {no,status:'completed'}; f.latest.library.revision += 1;
+    f.work.find(item => item.options.body.get('no') === no).resolve({}); await tick(); await tick();
+  };
+  await finish('2');
+  assert.deepEqual(f.work.map(item => item.options.body.get('no')), ['2','3','5']);
+  assert.equal(f.work[2].options.body.get('target_type'), null);  // 元の種類がある場面は、その種類のまま
+  await finish('3');
+  f.work[2].reject(Object.assign(new Error('混み合っています'), {status:429})); await tick(); await tick();
+  assert.match(f.element('batch-state').textContent, /混み合っています.*残り 1場面/);
+  assert.equal(f.work.length, 3);
+  await f.timers.filter(timer => timer.fn && timer.ms === 60000).at(-1).fn();
+  await tick();
+  assert.equal(f.work.length, 4);
+  f.work.shift(); f.work.shift(); f.work.shift();
+  await finish('5');
+  assert.match(f.element('batch-state').textContent, /3場面できました/);
+  f.element('batch-review').events.click();
+  assert.equal(f.element('preview-dialog').open, true);
+});
+
+test('an unfinished batch waits for the person after a reload instead of spending money', async () => {
+  const f = fixture([], ({storage}) => storage.set('material.batch.v1.sample', JSON.stringify({queue:['3'],done:['2'],failed:[],type:'diagram'})));
+  await tick(); await tick();
+  assert.equal(f.work.length, 0);
+  assert.match(f.element('batch-state').textContent, /途中で止まっています.*残り 1場面/);
+  f.element('batch-continue').events.click();
+  await tick(); await tick();
+  assert.deepEqual(f.work.map(item => [item.options.body.get('no'), item.options.body.get('target_type')]), [['3','diagram']]);
+});
+
+const outage = {status:503, code:'deployment_pending'};
+const adopt = async f => { f.element('review-next').events.click(); await f.element('review-adopt').events.click(); };
+const reopen = f => fixture([], () => {}, {storage:f.storage, latest:f.latest});
+const kept = f => JSON.parse(f.storage.get('material.waiting.v1.sample') || '[]');
+
+test('a choice made during an update survives closing the page and is saved on the next visit', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:outage});
+  await adopt(f);
+  assert.equal(f.leaves(), true);
+  assert.equal(kept(f).length, 1);
+  const next = reopen(f); await tick(); await tick(); await tick();
+  assert.equal(next.latest.library.selections['1'], 'one');
+  assert.deepEqual(kept(next), []);
+  assert.match(next.notices.at(-1)[0], /待っていた変更 1件を保存しました/);
+  assert.equal(next.leaves(), false);
+});
+
+test('a waiting choice never replaces what somebody else chose meanwhile, and stays until the person decides', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:outage});
+  await adopt(f);
+  f.latest.library.display['1'] = 'none'; f.latest.library.selection_revision += 1; f.latest.library.revision += 1;
+  await f.elapse(10000);
+  assert.equal(f.latest.library.selections['1'], undefined);
+  assert.equal(f.sent('/selection').length, 1);  // 送り直していない
+  assert.equal(f.element('unsaved-changes').hidden, false);
+  assert.match(f.element('unsaved-changes').innerHTML, /場面 1：採用.*「Original」.*ほかの操作でこの場面が変わりました/);
+  assert.match(f.element('1-status').textContent, /保存できなかった変更があります/);
+  // 残っている間は書き出せない
+  await f.element('download').events.click({preventDefault() {}});
+  assert.match(f.notices.at(-1)[0], /1件が、まだ保存されていません.*保存するかやめるか/);
+  assert.equal(f.element('export-dialog').open, false);
+  // 開き直しても残っている。「自分の変更を保存する」で、いまの場面から保存する
+  const next = reopen(f); await tick(); await tick();
+  assert.equal(next.element('unsaved-changes').hidden, false);
+  next.element('unsaved-changes').events.click({target:next.choose('save', undefined, kept(next)[0].id)});
+  await tick(); await tick(); await tick();
+  assert.equal(next.latest.library.selections['1'], 'one');
+  assert.equal(next.element('unsaved-changes').hidden, true);
+  await next.element('download').events.click({preventDefault() {}});
+  assert.equal(next.element('export-dialog').open, true);
+});
+
+test('an unsaved change can be dropped, and choosing again in the scene also clears it', async () => {
+  for (const again of [false, true]) {
+    const f = fixture(); await tick();
+    f.failures.push({url:'/selection', error:outage});
+    await adopt(f);
+    f.latest.library.display['1'] = 'none'; f.latest.library.selection_revision += 1; f.latest.library.revision += 1;
+    await f.elapse(10000);
+    assert.equal(kept(f).length, 1);
+    if (again) { f.element('review-scene-none').events.click(); await tick(); }
+    else f.element('unsaved-changes').events.click({target:f.choose('drop', undefined, kept(f)[0].id)});
+    await tick();
+    assert.deepEqual(kept(f), []);
+    assert.equal(f.element('unsaved-changes').hidden, true);
+  }
+});
+
+test('a choice saved without its answer is not sent twice', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:{}, message:'通信できませんでした', before:latest => {
+    latest.library.selections['1'] = 'one'; latest.library.display['1'] = 'image'; latest.library.selection_revision += 1; latest.library.revision += 1;
+  }});
+  await adopt(f);
+  assert.match(f.element('update-state').textContent, /サーバーにつながりません.*1件は保存待ち.*閉じても/);
+  await f.elapse(10000);
+  assert.equal(f.sent('/selection').length, 1);
+  assert.deepEqual(kept(f), []);
+  assert.equal(f.element('update-state').hidden, true);
+});
+
+test('a choice left from an earlier day asks before it is saved', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:outage});
+  await adopt(f);
+  f.storage.set('material.waiting.v1.sample', JSON.stringify(kept(f).map(item => ({...item, at:Date.now() - 2 * 86400000}))));
+  const next = reopen(f); await tick(); await tick();
+  assert.equal(next.sent('/selection').length, 0);
+  assert.match(next.element('unsaved-changes').innerHTML, /前に押したまま、保存できていない変更です/);
+});
+
+test('a failure that keeps coming back is handed to the person instead of blocking the others', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:{status:500}, times:5});
+  await adopt(f);
+  f.element('review-next-scene').events.click(); await f.element('review-adopt').events.click();  // 場面2
+  await f.elapse(10000);
+  for (let i = 0; i < 3; i += 1) await f.elapse(15000);
+  assert.match(f.element('unsaved-changes').innerHTML, /場面 1：採用/);
+  assert.equal(f.latest.library.selections['1'], undefined);
+  assert.equal(f.latest.library.selections['2'], 'two');  // 後ろの変更は保存できている
+  assert.equal(f.element('update-state').hidden, true);
+});
+
+test('an expired page keeps the choice and lets the person reload', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:{status:403}, message:'画面を再読み込みして操作してください'});
+  await adopt(f);
+  assert.match(f.element('update-state').textContent, /画面を再読み込みして操作してください。.*画面を読み込み直すと、続けて保存します/);
+  assert.equal(f.leaves(), false);
+  const next = reopen(f); await tick(); await tick(); await tick();
+  assert.equal(next.latest.library.selections['1'], 'one');
+});
+
+test('undo takes back the last waiting change but not the one being sent', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:outage});
+  await adopt(f);
+  f.element('review-scene-none').events.click(); await tick();
+  assert.equal(kept(f).length, 2);
+  f.element('undo').events.click(); await tick();
+  assert.deepEqual(kept(f).map(item => item.action), ['select']);
+  const sending = f.elapse(10000);
+  f.element('undo').events.click();
+  assert.match(f.notices.at(-1)[0], /いま保存しているところです/);
+  await sending;
+  assert.equal(f.latest.library.selections['1'], 'one');
+});
+
+test('reading again in the background never locks the buttons', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/sync', error:outage});
+  await f.element('refresh').events.click(); await tick();
+  assert.equal(f.element('update-state').hidden, false);
+  const reading = f.elapse(20000);
+  assert.equal(f.element('1-select').disabled, false);
+  await reading;
+  assert.equal(f.element('update-state').hidden, true);
+});
+
+test('the scene after a waiting adoption is the next one, not the same one again', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:outage});
+  f.element('review-next').events.click();
+  await f.element('review-adopt-next').events.click();
+  assert.match(f.element('review-status').textContent, /前の場面の採用は保存待ちです/);
+  await f.element('review-adopt').events.click();
+  assert.deepEqual(kept(f).map(item => [item.no, item.candidate_id]), [['1','one'],['2','two']]);
+});
+
+test('directions rewritten by somebody else are shown side by side, and both can be kept', async () => {
+  const f = fixture([], ({latest}) => { latest.library.edit_notes = {one:'はじめの文'}; }); await tick();
+  f.write('自分の文');
+  f.latest.library.edit_notes.one = 'ほかの人の文'; f.latest.library.revision += 1;
+  await f.elapse(0); await tick();
+  assert.equal(f.latest.library.edit_notes.one, 'ほかの人の文');
+  assert.match(f.element('unsaved-changes').innerHTML, /自分の文<\/b>自分の文.*いまの文<\/b>ほかの人の文/);
+  await f.element('download').events.click({preventDefault() {}});
+  assert.match(f.notices.at(-1)[0], /どちらを残すか選んでください/);
+  f.element('unsaved-changes').events.click({target:f.choose('both', 'note')});
+  await tick(); await tick();
+  assert.equal(f.latest.library.edit_notes.one, 'ほかの人の文\n自分の文');
+  assert.equal(f.element('unsaved-changes').hidden, true);
+  assert.equal(f.storage.has('material.notes.v1.sample'), false);
+});
+
+test('my own directions saved without an answer are not treated as somebody else’s', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/edit-note', error:{}, message:'通信できませんでした', before:latest => { latest.library.edit_notes = {one:'矢印を赤く'}; latest.library.revision += 1; }});
+  f.write('矢印を赤く'); await f.elapse(0);
+  f.write('矢印を赤く、太く'); await f.elapse(0); await tick();
+  assert.equal(f.latest.library.edit_notes.one, '矢印を赤く、太く');
+  assert.equal(f.element('unsaved-changes').hidden !== false, true);
+});
+
+test('directions typed while the studio is away are saved on the next visit', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/edit-note', error:outage});
+  f.write('左の男性を会社員に'); await f.elapse(0);
+  assert.equal(f.leaves(), true);
+  const next = reopen(f); await tick(); await tick(); await tick();
+  assert.equal(next.latest.library.edit_notes.one, '左の男性を会社員に');
+  assert.equal(next.storage.has('material.notes.v1.sample'), false);
+});
+
+test('a page left open does not put back old directions that nobody changed on it', async () => {
+  const f = fixture([], ({latest}) => { latest.library.edit_notes = {one:'前の文'}; }); await tick();
+  f.write('前の文と'); f.write('前の文');  // 打ってから元に戻した
+  f.latest.library.edit_notes.one = '直した文'; f.latest.library.revision += 1;
+  await f.element('refresh').events.click(); await tick();
+  await f.elapse(0); await tick();
+  assert.equal(f.sent('/edit-note').length, 0);
+  assert.equal(f.latest.library.edit_notes.one, '直した文');
+});
+
+test('an instruction that was refused or left half-written is still there after reopening the page', async () => {
+  const f = fixture(); await tick();
+  await f.element('rows').events.click({target:f.element('1-generate')});
+  f.element('instruction').value = '主役を大きく';
+  f.element('variant-dialog').close(); f.element('variant-dialog').events.close();
+  let next = reopen(f); await tick();
+  await next.element('rows').events.click({target:next.element('1-generate')});
+  assert.equal(next.element('instruction').value, '主役を大きく');
+  await next.element('variant-form').events.submit({preventDefault() {}}); await tick();
+  assert.equal(next.storage.has('material.drafts.v1.sample'), false);
+  next.work[0].options.body.set('instruction', '主役を大きく');
+  next.work[0].reject(Object.assign(new Error('スタジオを入れ替えています'), outage)); await tick(); await tick();
+  next = reopen(next); await tick();
+  await next.element('rows').events.click({target:next.element('1-generate')});
+  assert.equal(next.element('instruction').value, '主役を大きく');
+});
+
+test('a run that stopped halfway points to its own restart instead of the batch', async () => {
+  const f = fixture([], ({latest, element, storage}) => {
+    Object.assign(latest, {status:'interrupted', resumable:true});
+    latest.rows.push({no:4, chapter_index:1, sentence:'まだ絵が無い', display:'none', route:'skip'});
+    element('batch-type').options = [{value:'diagram'}]; element('batch-type').value = '';
+    storage.set('material.selection.v1.sample', JSON.stringify({filter:'empty', chapter:'', query:'', reviewStatus:'', no:'', offset:0, y:0}));
+  });
+  await tick(); await tick();
+  assert.equal(f.element('batch-resume').hidden, false);
+  assert.equal(f.element('batch-picking').hidden, true);
+  assert.match(f.element('batch-state').textContent, /途中で止まっています.*残りの生成を再開/);
+});
+
+test('a batch that was stopped does not start again after a busy answer, and a restarted run pauses it', async () => {
+  const prepare = ({latest, element, storage}) => {
+    latest.rows = [1,2,3,4].map(no => ({no, chapter_index:1, sentence:'Scene ' + no, display:'none', route:'diagram'}));
+    latest.library.candidates = {};
+    element('batch-type').options = [{value:'diagram'}]; element('batch-type').value = '';
+    storage.set('material.batch.v1.sample', JSON.stringify({queue:['1','2','3','4'],done:[],failed:[],type:''}));
+  };
+  const f = fixture([], prepare); await tick(); await tick();
+  f.element('batch-continue').events.click(); await tick(); await tick();
+  assert.equal(f.work.length, 2);
+  f.element('batch-stop').events.click();
+  f.work[0].reject(Object.assign(new Error('混み合っています'), {status:429})); await tick(); await tick();
+  assert.equal(f.timers.some(timer => timer.fn && timer.ms === 60000), false);
+  assert.equal(f.work.length, 2);
+  const g = fixture([], prepare); await tick(); await tick();
+  g.latest.status = 'running';
+  g.element('batch-continue').events.click(); await tick(); await tick();
+  assert.equal(g.work.length, 0);
+  assert.match(g.element('batch-state').textContent, /最初の生成が動いているため、止めました.*残り 4場面/);
+});
+
+test('a batch never draws a scene that somebody else already made', async () => {
+  const f = fixture([], ({latest, storage, element}) => {
+    latest.rows = [1,2].map(no => ({no, chapter_index:1, sentence:'Scene ' + no, display:'none', route:'diagram'}));
+    latest.library.candidates = {};
+    element('batch-type').options = [{value:'diagram'}]; element('batch-type').value = '';
+    storage.set('material.batch.v1.sample', JSON.stringify({queue:['1','2'],done:[],failed:[],type:''}));
+  });
+  await tick(); await tick();
+  f.latest.library.candidates['1'] = [{id:'theirs',label:'ほかの人の絵'}]; f.latest.library.revision += 1;
+  f.element('batch-continue').events.click(); await tick(); await tick();
+  assert.deepEqual(f.work.map(item => item.options.body.get('no')), ['2']);
 });

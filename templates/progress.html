@@ -30,10 +30,14 @@
     .sentence-cell { max-width: 480px; word-break: break-word; line-height: 1.5; }
     .chapter-cell, .block-cell { vertical-align: top; font-weight: 600; color: #075985; }
     .editor-field { width: 100%; border: 1px solid #d1d5db; border-radius: 0.5rem; padding: 0.5rem 0.65rem; font-size: 12px; line-height: 1.45; background: #fff; }
+    /* 生成中の回は、1枚だけの作り直しができない（サーバーも断る）。生成が終わるとボタンが出る */
+    .while-generating { display: none; }
+    body[data-generating="true"] .while-generating { display: inline; }
+    body[data-generating="true"] :is(.regen-btn, .chart-variant button, .web-pick-btn, #regenIssuesBtn, #modalRegenBtn) { display: none; }
     .editor-field:focus { outline: none; border-color: #0891b2; box-shadow: 0 0 0 2px rgba(8,145,178,0.15); }
   </style>
-  <link rel="stylesheet" href="{{ url_for('static', filename='studio_status.css') }}">
-  <script src="{{ url_for('static', filename='studio_status.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio_status.css', v='20261223') }}">
+  <script src="{{ url_for('static', filename='studio_status.js', v='20261223') }}"></script>
   <script src="{{ url_for('static', filename='studio_operation.js') }}"></script>
 {% include '_studio_icons.html' %}
 </head>
@@ -164,6 +168,7 @@
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <span id="activeFilterLabel" class="text-xs text-gray-400"></span>
+              <span class="while-generating text-xs text-gray-500">1枚ごとの作り直しは、生成が終わると使えます。</span>
               <button id="regenIssuesBtn" onclick="regenerateVisibleIssues()" class="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 text-xs font-medium hover:bg-rose-100">表示中の失敗・要確認を作り直す</button>
             </div>
           </div>
@@ -233,7 +238,7 @@
         <div id="diagramEditor" class="lg:col-span-2 bg-white rounded-xl border border-gray-200 p-4 text-xs hidden">
           <div class="flex items-center justify-between gap-2 mb-3">
             <h3 class="text-sm font-semibold text-gray-900">図解設計を編集</h3>
-            <button onclick="regenerateModalDiagram(event)" class="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700">この設計で再生成</button>
+            <button id="modalRegenBtn" onclick="regenerateModalDiagram(event)" class="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700">この設計で再生成</button>
           </div>
           <label class="block mb-2">
             <span class="block text-[10px] font-semibold text-gray-500 mb-1">型</span>
@@ -368,18 +373,26 @@
       } catch (e) { alert('入れ替えに失敗しました'); }
     }
 
+    // 一覧には縮小版を出す（原寸は1枚1〜2MB。押すと原寸で開く）。縮小版が出せない時は原寸に切り替える
+    function thumbImg(filename, attrs = '') {
+      const path = encodeURIComponent(filename), stamp = '?t=' + Date.now();
+      return '<img src="/materials/progress-image/' + JOB_ID + '/' + path + stamp + '" class="thumb-img pop-in" alt="" loading="lazy" ' +
+        attrs + ' onerror="this.onerror=null;this.src=\'/results/' + JOB_ID + '/images/' + path + stamp + '\'">';
+    }
+
     function thumbCellHtml(row) {
       const status = row.status || 'pending', filename = row.filename;
       const view = StudioStatus.row(status, rowHasIssue(row));
       const label = '<span class="row-state-label">' + StudioStatus.html(view) + '</span>';
       if (status === 'ok' && filename) {
-        return label + '<img src="/results/' + JOB_ID + '/images/' + filename + '?t=' + Date.now() + '" class="thumb-img pop-in" onclick="openModal(' + row.no + ')" alt="" loading="lazy">' + chartVariantHtml(row) + '<br>' + regenBtn(row.no, row.route || '');
+        return label + thumbImg(filename, 'onclick="openModal(' + row.no + ')"') + chartVariantHtml(row) + '<br>' + regenBtn(row.no, row.route || '');
       }
       if (status === 'generating') {
         return '<div class="status-preview" data-tone="working"><span class="state-spinner" aria-hidden="true"></span><span>生成中</span></div>';
       }
       if (status === 'failed') {
-        return '<div class="status-preview" data-tone="error" title="' + escapeHtml(row.error || '生成失敗') + '">× 生成失敗</div>' + regenBtn(row.no, row.route || '');
+        return '<div class="status-preview" data-tone="error" title="' + escapeHtml(row.error || '生成失敗') + '">× 生成失敗</div>' +
+          (row.error ? '<p class="fail-reason">' + escapeHtml(row.error) + '</p>' : '') + regenBtn(row.no, row.route || '');
       }
       if (lastJobStatus !== 'running' && lastJobStatus !== 'queued' &&
           (['skipped', 'thinned', 'skipped_limit', 'hold', 'none'].includes(status) || row.route === 'skip' || ['hold', 'none'].includes(row.display))) {
@@ -396,14 +409,13 @@
       const sourceType = row.web_source_type || '';
       if (!src) return `<div class="text-gray-300 text-[10px] text-center">―</div>`;
       // ローカル DL 画像があればそれを優先（確実に表示・ZIP同梱）、なければリモートサムネ
-      const imgSrc = local ? `/results/${JOB_ID}/images/${local}?t=${Date.now()}` : (thumb ? escapeHtml(thumb) : '');
-      const thumbHtml = imgSrc
-        ? `<img src="${imgSrc}" class="thumb-img pop-in" alt="" loading="lazy" onerror="this.style.display='none'">`
+      const thumbHtml = local ? thumbImg(local) : thumb
+        ? `<img src="${escapeHtml(thumb)}" class="thumb-img pop-in" alt="" loading="lazy" onerror="this.style.display='none'">`
         : `<div class="w-20 h-[45px] bg-purple-50 rounded flex items-center justify-center mx-auto"><svg class="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244"/></svg></div>`;
       // 差し替え候補が2件以上あれば「候補から選ぶ」ボタンを出す
       const cands = row.web_candidates || [];
       const pickBtn = cands.length >= 2
-        ? `<button onclick='openWebCandidates(${row.no}, event)' class="mt-0.5 text-[10px] text-purple-500 hover:text-purple-700 hover:underline" title="検索でヒットした他ページの画像から選び直す">🖼 候補(${cands.length})</button>`
+        ? `<button onclick='openWebCandidates(${row.no}, event)' class="web-pick-btn mt-0.5 text-[10px] text-purple-500 hover:text-purple-700 hover:underline" title="検索でヒットした他ページの画像から選び直す">🖼 候補(${cands.length})</button>`
         : '';
       return `
         <a href="${escapeHtml(src)}" target="_blank" rel="noopener" class="block hover:opacity-80" title="${escapeHtml(topic)}: ${escapeHtml(src)}">
@@ -688,9 +700,11 @@
         : row.verify_fixed
           ? `<div class="mt-0.5 text-[9px] text-emerald-600 leading-tight">検証修正済み</div>`
         : '';
+      const simpleHtml = row.prompt_fallback && row.filename
+        ? `<div class="mt-0.5 text-[9px] status-text leading-tight" data-tone="attention" title="AIの指示文が間に合わず、簡易の指示で描いた絵です。「再生成」を押すと、指示文から作り直します。">簡易の指示で作画</div>` : '';
       // ルート違いフィードバック（次回以降のルーター学習に反映）
       const fb = `<br><button onclick='reportRouteError(${row.no}, event)' class="mt-0.5 text-[9px] text-gray-400 hover:text-rose-500 hover:underline" title="このルート判定が違う場合に正しいルートを教えると、次回以降のルーターが学習します">✎ ルート違い</button>`;
-      return badge + verifyHtml + fb;
+      return badge + verifyHtml + simpleHtml + fb;
     }
 
     function updateSummary(rows) {
@@ -706,7 +720,9 @@
       const notice = document.getElementById('generationReview');
       notice.hidden = lastJobStatus !== 'completed' || failed + attention === 0;
       notice.dataset.tone = failed ? 'error' : 'attention';
-      document.getElementById('generationReviewText').textContent = '生成処理は完了しました。失敗 ' + failed + ' 件・要確認 ' + attention + ' 件の素材を確認してください。';
+      const simple = rows.filter(row => row.prompt_fallback && row.filename).length;
+      document.getElementById('generationReviewText').textContent = '生成処理は完了しました。失敗 ' + failed + ' 件・要確認 ' + attention + ' 件の素材を確認してください。' +
+        (simple ? '（うち ' + simple + ' 枚は、AIの指示文が間に合わず簡易の指示で描いた絵です。「再生成」を押すと、指示文から作り直します）' : '');
       document.querySelectorAll('[data-summary-filter]').forEach(button => {
         const key = button.dataset.summaryFilter;
         const count = key === 'all' ? rows.length : counts[key];
@@ -715,11 +731,14 @@
       if (!initialFilterChosen && rows.length && lastJobStatus === 'completed') setRowFilter(failed + attention ? 'issues' : 'all');
       document.getElementById('progress-next-action').textContent = lastJobStatus === 'completed'
         ? (failed + attention ? '次は、確認が必要な ' + (failed + attention) + ' 場面を見直し、使う候補を採用します。' : '生成が終わりました。次は、候補を比較して動画に使う素材を採用します。')
+        : restarting === 'soon' ? 'サーバーの再起動で止まりました。1〜2分ほどで、続きを自動で始めます。このままお待ちください。'
         : ['error','failed','interrupted','cancelled'].includes(lastJobStatus) ? '生成は途中で止まりました。下の「残りの生成を再開」で続きを作れます。' : '素材を生成しています。完成した画像から確認できます。';
       document.getElementById('jobOverview').dataset.tone = lastJobStatus === 'completed' && failed + attention ? 'attention' : StudioStatus.describe(lastJobStatus).tone;
       updateChapterCards(rows);
     }
 
+    // 再起動で止まった回：''＝違う／'soon'＝まもなく自動で続きが始まる／'waiting'＝人が再開を押すのを待っている
+    let restarting = '';
     let connectionFailures = 0;
     function connectionProblem(status) {
       const box = document.getElementById('connectionNotice');
@@ -774,6 +793,8 @@
         document.getElementById('resumeBox').classList.toggle('hidden', !['error','failed','interrupted','cancelled'].includes(state.status));
         document.getElementById('cancelBox').classList.toggle('hidden', !['running','queued'].includes(state.status));
         lastJobStatus = state.status || 'unknown';
+        restarting = state.status !== 'interrupted' ? '' : state.resuming_soon ? 'soon' : 'waiting';
+        document.body.dataset.generating = String(['running','queued'].includes(state.status));
         els.jobMessage.textContent = state.message || '...';
         els.overallBar.style.width = `${state.percent || 0}%`;
         els.overallPercent.textContent = `${state.percent || 0}%`;
@@ -811,14 +832,20 @@
             }
           } catch (e) {}
         }
-        if (['error','failed','interrupted','cancelled'].includes(state.status)) stopped = true;
+        // 再起動で止まった回（interrupted）は、自動か人の操作で続きが始まる。始まったら表示も動くように、ゆっくり見続ける
+        if (['error','failed','cancelled'].includes(state.status)) stopped = true;
       } catch (e) { connectionProblem(-1); console.error('status error', e); }
     }
 
-    async function pollRows() {
+    let rowsVersion = '';
+    // onlyIfChanged=true（数秒ごとの自動更新）の時は、記録が同じなら表をそのままにする
+    async function pollRows(onlyIfChanged = false) {
       try {
-        const res = await fetch(`/api/rows/${JOB_ID}`);
+        const res = await fetch(`/api/rows/${JOB_ID}`, {cache: 'no-cache'});
         if (!res.ok) return;
+        const version = res.headers.get('ETag') || '';
+        if (onlyIfChanged && version && version === rowsVersion) return;
+        rowsVersion = version;
         const data = await res.json();
         const rows = data.rows || [];
         if (rows.length > 0) {
@@ -975,7 +1002,7 @@
         }
         if (cell) {
           const newRoute = data.route || forceRoute || tr.getAttribute('data-route') || '';
-          cell.innerHTML = `<img src="/results/${JOB_ID}/images/${data.filename}?t=${data.ts}${Date.now()}" class="thumb-img pop-in" onclick='openModal(${no})' alt="" loading="lazy"><br>${regenBtn(no, newRoute)}`;
+          cell.innerHTML = `${thumbImg(data.filename, `onclick="openModal(${no})"`)}<br>${regenBtn(no, newRoute)}`;
         }
         tr.setAttribute('data-filename', data.filename);
         tr.setAttribute('data-status', 'ok');
@@ -1032,7 +1059,7 @@
           return { ok: false, error: msg };
         }
         if (cell) {
-          cell.innerHTML = `<img src="/results/${JOB_ID}/images/${data.filename}?t=${data.ts}${Date.now()}" class="thumb-img pop-in" onclick='openModal(${no})' alt="" loading="lazy"><br><button onclick='regenerateScene(${no}, event)' class="mt-1 text-[10px] text-cyan-600 hover:underline">🔄 再生成</button>`;
+          cell.innerHTML = `${thumbImg(data.filename, `onclick="openModal(${no})"`)}<br>${regenBtn(no)}`;
         }
         tr.setAttribute('data-filename', data.filename);
         tr.setAttribute('data-status', 'ok');
@@ -1057,26 +1084,36 @@
         return;
       }
       const label = chapterFilter !== null ? `章 ${chapterFilter} の` : '表示中の';
-      if (!confirm(`${label}失敗・要確認 ${targets.length} 件を順番に作り直します。今の画像は採用画面の候補に残ります。`)) return;
+      if (!confirm(`${label}失敗・要確認 ${targets.length} 件を、2枚ずつ順番に作り直します。終わるまで、この画面は開いたままにしてください。今の画像は採用画面の候補に残ります。`)) return;
       if (els.regenIssuesBtn) {
         els.regenIssuesBtn.disabled = true;
-        els.regenIssuesBtn.textContent = `再生成中 0/${targets.length}`;
+        els.regenIssuesBtn.textContent = `作り直し中 0/${targets.length}`;
       }
       let ok = 0;
       let ng = 0;
-      for (let i = 0; i < targets.length; i++) {
-        if (els.regenIssuesBtn) els.regenIssuesBtn.textContent = `再生成中 ${i + 1}/${targets.length}`;
-        const result = await regenerateOneNoPrompt(targets[i]);
-        if (result.ok) ok += 1;
-        else ng += 1;
-        applyRowFilters();
-      }
+      let next = 0;
+      const reasons = new Map();
+      // 2枚ずつ並べて進める（サーバーの枠4つのうち2つ。ほかの人の手直しを待たせない）。以前は1枚ずつだった
+      const work = async () => {
+        while (next < targets.length) {
+          const no = targets[next++];
+          const result = await regenerateOneNoPrompt(no);
+          if (result.ok) ok += 1;
+          else {
+            ng += 1;
+            reasons.set(result.error, [...(reasons.get(result.error) || []), no]);
+          }
+          if (els.regenIssuesBtn) els.regenIssuesBtn.textContent = `作り直し中 ${ok + ng}/${targets.length}`;
+          applyRowFilters();
+        }
+      };
+      await Promise.all([work(), work()]);
       if (els.regenIssuesBtn) {
         els.regenIssuesBtn.disabled = false;
         els.regenIssuesBtn.textContent = '表示中の失敗・要確認を作り直す';
       }
       await pollRows();
-      alert(`再生成完了: 成功 ${ok} 件 / 失敗 ${ng} 件`);
+      alert(`作り直しが終わりました。できた ${ok} 件${ng ? `・できなかった ${ng} 件\n` + [...reasons].map(([text, nos]) => `№${nos.join('・')}：${text}`).join('\n') : ''}`);
     }
 
     // ===== Web写真: 候補から選び直す =====
@@ -1252,14 +1289,19 @@
     }
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
+    // 見ている間は2秒ごと。別のタブを見ている間は20秒ごと（題名は更新され、戻るとすぐ新しくなる）
+    let tickTimer = 0;
     async function tick() {
-      await Promise.all([pollStatus(), pollRows(), pollLogs()]);
+      clearTimeout(tickTimer);
+      await Promise.all([pollStatus(), pollRows(true), pollLogs()]);
+      clearTimeout(tickTimer);
       if (!stopped) {
-        setTimeout(tick, 1500);
+        tickTimer = setTimeout(tick, restarting ? (document.hidden ? 60000 : 15000) : document.hidden ? 20000 : 2000);
       } else {
         setTimeout(async () => { await Promise.all([pollRows(), pollLogs()]); }, 1500);
       }
     }
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !stopped) tick(); });
     setRowFilter('all', true);
     tick();
   </script>

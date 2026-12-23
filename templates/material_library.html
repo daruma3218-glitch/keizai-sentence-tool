@@ -4,7 +4,8 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='material_photo.css', v='20261217') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='material_text.css', v='20261222') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='material_citations.css', v='20261222') }}">
-{% if channel.id == 'economy' %}<link rel="stylesheet" href="{{ url_for('static', filename='material_regions.css', v='20261124') }}">{% endif %}
+{% if region_edit_enabled %}<link rel="stylesheet" href="{{ url_for('static', filename='material_regions.css', v='20261124') }}">{% endif %}
+<link rel="stylesheet" href="{{ url_for('static', filename='material_batch.css', v='20261223') }}">
 {% endblock %}
 {% block content %}
 <section class="library-heading">
@@ -16,7 +17,7 @@
   <div class="summary-bar"><div class="library-task-heading"><img src="/static/brand/sozai-choose-v1.png" width="56" height="56" alt=""><div><span class="next-kicker">画像を見比べて選ぶ</span><strong id="adoption-count">読込中…</strong><span id="job-status" class="subtle"></span><p id="next-action" class="hint" role="status"></p></div></div><div class="actions"><button class="button dark compact" id="review-next">次の未採用を確認</button><a class="button compact" id="download" href="/materials/jobs/{{ job_id }}/download">採用素材を書き出す</a></div></div>
   <progress id="adoption-progress" class="adoption-progress" value="0" max="1" aria-label="素材を採用した場面の割合"></progress>
   <div class="library-controls">
-    <nav class="filters selection-filters" aria-label="素材の絞り込み"><button data-filter="all" data-tone="neutral" class="active" aria-pressed="true">すべて</button><button data-filter="pending" data-tone="queued" aria-pressed="false">未採用</button><button data-filter="selected" data-tone="done" aria-pressed="false">採用済み</button><button data-filter="flagged" data-tone="attention" aria-pressed="false">要修正</button><button data-filter="comments" data-tone="attention" aria-pressed="false">未対応コメント</button></nav>
+    <nav class="filters selection-filters" aria-label="素材の絞り込み"><button data-filter="all" data-tone="neutral" class="active" aria-pressed="true">すべて</button><button data-filter="pending" data-tone="queued" aria-pressed="false">未採用</button><button data-filter="selected" data-tone="done" aria-pressed="false">採用済み</button><button data-filter="flagged" data-tone="attention" aria-pressed="false">要修正</button><button data-filter="empty" data-tone="queued" aria-pressed="false" hidden>絵がまだ無い</button><button data-filter="comments" data-tone="attention" aria-pressed="false">未対応コメント</button></nav>
     <label class="review-filter" for="review-status-filter">状態（G列）<select id="review-status-filter"><option value="">すべて</option></select></label>
     <select id="chapter-filter" aria-label="章"><option value="">すべての章</option></select><input id="search" type="search" placeholder="原稿から検索" aria-label="原稿から検索">
   </div>
@@ -47,7 +48,24 @@
 <p id="export-state" class="hint export-status" role="status"></p>
 <details class="review-export-details"><summary>コメント用の一覧を書き出す <span>Googleシート・CSV</span></summary>{% include '_material_review_export.html' %}</details>
 <details class="selection-help"><summary>保存・書き出しについて</summary><p class="hint">一覧には軽量な画像を表示します。原寸で保存するときは、画像を拡大して「この画像を保存」を押してください。採用・要修正は保存されます。章と表示位置は、このブラウザで続きから開けます。ダウンロードは絞り込みに関係なく全体が対象です。書き出しの比較は、この画面で作成したZIPが対象です。従来画面からのダウンロードは照合の対象外です。</p></details>
+<p id="update-state" class="operation-status" data-tone="attention" role="status" hidden></p>
 <p id="operation-state" class="operation-status" data-tone="working" hidden></p>
+<section id="unsaved-changes" class="unsaved-changes" aria-label="保存できなかった変更" hidden></section>
+<section id="batch-bar" class="batch-bar" aria-label="絵がまだ無い場面をまとめて作る" hidden>
+  <div><strong>まとめて作る</strong><p id="batch-state" role="status"></p></div>
+  <div class="actions">
+    <span id="batch-picking" class="batch-picking">
+      <button type="button" id="batch-all" class="button compact">表示中の場面を選ぶ・外す</button>
+      <label for="batch-type">種類</label><select id="batch-type"><option value="">場面に合わせる</option><option value="diagram">図解</option><option value="illustration">イラスト</option>{% if realphoto_enabled %}<option value="realphoto">実写風</option>{% endif %}</select>
+      <button type="button" id="batch-start" class="button dark compact" disabled>選んだ場面を作る…</button>
+    </span>
+    <a id="batch-resume" class="button compact" href="/progress/{{ job_id }}" hidden>残りの生成を再開する画面へ</a>
+    <button type="button" id="batch-review" class="button dark compact" hidden>できた候補を順に見る</button>
+    <button type="button" id="batch-continue" class="button compact" hidden>続きを作る</button>
+    <button type="button" id="batch-stop" class="button compact" hidden>残りをやめる</button>
+    <button type="button" id="batch-close" class="text-button" hidden>閉じる</button>
+  </div>
+</section>
 <nav id="chapter-tabs" class="chapter-tabs" aria-label="章ごとに表示" hidden></nav>
 <div id="scene-return" hidden><span class="hint" id="scene-count"></span><button type="button" id="to-filters">番号・絞り込み ↑</button></div>
 <section id="rows" aria-label="原稿と候補"><p class="empty">素材を読み込んでいます。</p></section>
@@ -68,7 +86,7 @@
       <input id="image-file" type="file" accept="image/png,image/jpeg,image/webp">
       <p class="hint">PNG・JPEG・WebP。加工・動画利用の許可がある素材を選んでください。</p>
     </div>
-    {% if channel.id == 'economy' %}
+    {% if region_edit_enabled %}
     <div id="edit-scope-tools" hidden>
       <fieldset class="edit-modes"><legend>修正範囲</legend>
         <label><input type="radio" name="edit-scope" value="whole" checked><span>画像全体</span></label>
@@ -82,10 +100,10 @@
     </div>
     {% endif %}
     <div class="region-stage"><img id="variant-preview" class="variant-preview" alt="修正する元画像" draggable="false" hidden>
-    {% if channel.id == 'economy' %}
+    {% if region_edit_enabled %}
       <svg id="region-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="group" tabindex="0" aria-label="画像の修正範囲" aria-describedby="region-help region-keys" hidden></svg>
     {% endif %}</div>
-    {% if channel.id == 'economy' %}
+    {% if region_edit_enabled %}
     <div id="region-instructions" hidden>
       <p id="region-help" class="hint"></p>
       <details class="region-key-help"><summary>キーボードで囲む</summary><p id="region-keys">画像にフォーカスし、矢印キーで十字を移動します。Enterで四角の始点と終点を指定します。Shiftを押しながら移動すると大きく動きます。</p></details>
@@ -111,8 +129,9 @@
     </div>
     <label id="instruction-label" for="instruction">どんな案にするか</label><textarea id="instruction" rows="3" maxlength="2000" placeholder="例：主役を大きく、余白を減らして"></textarea>
     <button class="text-button" type="button" id="photo-example" hidden>指示例を入れる</button>
+    {% if region_edit_enabled %}<button type="button" class="text-button" id="region-delete" hidden>「囲んだ部分を消す」と入力</button>{% endif %}
+    <div id="edit-first-field" class="edit-first" hidden><label><input type="checkbox" id="edit-first"><span>最初の版から、まとめて直す（色のずれを防ぐ）</span></label><p id="edit-first-help" class="hint"></p></div>
     {% if channel.id == 'economy' %}
-    <button type="button" class="text-button" id="region-delete" hidden>「囲んだ部分を消す」と入力</button>
     <div id="edit-person-field" hidden><label for="edit-person">人物の見本</label><select id="edit-person"><option value="auto">指示から自動で選ぶ</option><option value="ordinary">一般の人物（会社員・お客さんなど）</option><option value="professor">新居先生本人</option></select></div>
     {% endif %}
     <div id="count-field"><label for="variant-count">生成する候補数</label><select id="variant-count"><option value="1">1案</option><option value="2">2案を比較する</option></select></div>
@@ -138,7 +157,7 @@
     <div id="review-reference" class="review-pane"><label for="review-reference-id">比較する候補</label><select id="review-reference-id"></select><img id="review-reference-image" alt="比較する候補の拡大表示"><button id="review-use-reference" type="button" class="button review-use-reference">この候補を選ぶ →</button></div>
     <div class="review-pane review-choice"><div class="review-image-tools"><label id="review-candidate-label" for="review-candidate-id">採用する候補</label><select id="review-candidate-id"></select><a id="review-download" class="text-button" href="" download hidden>この画像を保存 ↓</a><button type="button" id="comment-script-toggle" class="text-button" aria-expanded="false" aria-controls="comment-script" hidden>原稿<span aria-hidden="true">⌄</span></button></div><img id="preview-image" alt="表示中の候補画像"><p id="comment-script" hidden></p><p id="review-chosen" class="hint"></p><div id="review-check" class="candidate-review" role="status" hidden></div>
       {% if channel.id == 'russia' %}<a class="hint" id="review-web-source" href="#" target="_blank" rel="noopener noreferrer" hidden>出典を確認 ↗</a>{% endif %}
-      {% if channel.id == 'economy' %}<button type="button" id="review-mark" class="button compact">囲んで直す</button>{% endif %}
+      {% if region_edit_enabled %}<button type="button" id="review-mark" class="button compact">囲んで直す</button>{% endif %}
       <!-- 直す・種類を変えて作り直す（ロシアで始め、2026-12-09 から全チャンネル） -->
       <div id="review-image-actions" hidden>
         <div class="quick-image-buttons" role="group" aria-label="表示中の候補を直す">
@@ -159,6 +178,7 @@
       <!-- 拡大画面から候補を足す（2026-12-09・全チャンネル。図解スタジオの拡大画面と同じ使い方）。候補が無い場面では「表示できる候補がありません」の欄へ移す -->
       <div id="review-scene-tools" class="review-scene-tools" hidden>
         <p id="review-operation" class="hint" role="status" hidden></p>
+        <span id="review-again" class="scene-again" hidden><button type="button" data-action="retry">同じ内容でもう一度</button><button type="button" data-action="dismiss" aria-label="この知らせを閉じる">閉じる</button></span>
         <p class="hint">この場面に候補を足す（元の候補と採用は残ります）</p>
         <div class="quick-image-buttons" role="group" aria-label="この場面の候補を直す・足す">
           <button type="button" class="button compact" data-variant="generate">候補を生成<small>画像1枚分〜</small></button>
@@ -233,16 +253,18 @@
   <div class="text-foot"><p id="text-hint" class="hint" role="status"></p><button type="button" class="button" id="text-compare">押している間、元の画像</button><button type="button" class="button" id="text-save" disabled>候補に足す</button><button type="button" class="button dark" id="text-save-adopt" disabled>保存して採用する</button></div>
 </dialog>
 <dialog id="flag-dialog" aria-labelledby="flag-title"><form id="flag-form"><div class="dialog-heading"><h2 id="flag-title">要修正のメモ</h2><button class="icon-button" type="button" data-close="flag-dialog" aria-label="閉じる">×</button></div><label for="flag-note">確認・修正したい内容</label><textarea id="flag-note" maxlength="500" rows="3" required placeholder="例：画面内の文字を確認する"></textarea><p class="hint">採用や手直しをしても、このメモは残ります。確認後に自分で解除してください。</p><div class="actions"><button class="button" type="button" id="clear-flag">要修正を解除</button><button class="button dark" type="submit">メモを保存</button></div></form></dialog>
+<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="dialog-heading"><h2 id="batch-title">選んだ場面の絵をまとめて作ります</h2><button type="button" class="icon-button" data-close="batch-dialog" aria-label="閉じる">×</button></div><p>1場面に1枚ずつ、2場面ずつ順番に作ります。<span id="batch-minutes"></span>かかります。終わるまで、この画面は開いたままにしてください。</p><p class="hint">枚数分の画像の料金がかかります。自動の見直しで描き直した場面は、1枚分が追加になります。できた絵は候補に入るだけで、採用はご自分で選べます。</p><div class="actions"><button type="button" class="button" data-close="batch-dialog">やめる</button><button type="button" class="button dark" id="batch-confirm">作る</button></div></dialog>
 <dialog id="export-dialog" aria-labelledby="export-title"><div class="dialog-heading"><h2 id="export-title">途中の採用素材を書き出します</h2><button class="icon-button" data-close="export-dialog" aria-label="閉じる">×</button></div><p id="export-warning"></p><p class="hint">採用画像と、各場面の編集指示を書き出します。要修正の採用画像も含まれます。素材の準備完了・動画の最終承認にはなりません。</p><div class="actions"><button class="button" data-close="export-dialog" type="button">確認を続ける</button><button class="button dark" id="export-confirm" type="button">途中版として書き出す</button></div></dialog>
 {% endblock %}
 {% block scripts %}
 <script>window.materialJobId = {{ job_id | tojson }}; window.materialChannelId = {{ channel.id | tojson }};</script>
-<script src="{{ url_for('static', filename='material_view.js', v='20261222c') }}"></script>
+<script src="{{ url_for('static', filename='material_view.js', v='20261223') }}"></script>
 <script src="{{ url_for('static', filename='material_comments.js', v='20261222c') }}"></script>
-{% if channel.id == 'economy' %}<script src="{{ url_for('static', filename='material_regions.js', v='20261124') }}"></script>{% endif %}
+{% if region_edit_enabled %}<script src="{{ url_for('static', filename='material_regions.js', v='20261223') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='material_photo.js', v='20261222c') }}"></script>
 <script src="{{ url_for('static', filename='material_text.js', v='20261222') }}"></script>
 <script src="{{ url_for('static', filename='material_citations.js', v='20261222') }}"></script>
-<script src="{{ url_for('static', filename='material_library.js', v='20261222c') }}"></script>
+<script src="{{ url_for('static', filename='material_waiting.js', v='20261223') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261223') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

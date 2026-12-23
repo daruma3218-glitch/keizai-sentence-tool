@@ -99,7 +99,7 @@ def test_black_variant_reports_the_reason_and_keeps_the_adoption(studio, monkeyp
     monkeypatch.setattr(generator, "run_parallel_generation", lambda **_: [
         {"success":False, "filename":None, "error":russia_materials.BLACK_BACKGROUND_MESSAGE}])
     response = post(client, headers, job, original, "dark-background", "generate", target_type="diagram")
-    assert response.status_code == 409 and response.json["error"] == russia_materials.BLACK_BACKGROUND_MESSAGE
+    assert response.status_code == 409 and response.json["error"].startswith(russia_materials.BLACK_BACKGROUND_MESSAGE)
     after = store.load_library(job)
     assert after["requests"]["dark-background"]["status"] == "failed"
     assert before["candidates"] == after["candidates"] and before["selections"] == after["selections"]

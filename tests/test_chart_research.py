@@ -86,8 +86,11 @@ def test_source_note_drops_link_markup_and_urls():
 def test_prompter_time_limit_grows_with_parallel_rounds():
     from prompter import prompter_overall_timeout
     # 1巡（短い回）でも、1バッチの ASTRA の時間切れ→Claude のやり直し（180秒×2）を待つ（2026-09-28）
-    assert prompter_overall_timeout(5, 6) == 2 * 180 + 60
-    assert prompter_overall_timeout(15, 6) == 3 * 200 + 60  # 9/27 ルノアールの回（3巡）
+    assert prompter_overall_timeout(3, 6) == 2 * 180 + 60
+    # 6並列で頼んでも、PC のワーカーが進めるのは同時3本。巡回数は3本で数える（2026-12-23）
+    assert prompter_overall_timeout(5, 6) == 2 * 200 + 60
+    assert prompter_overall_timeout(15, 6) == 5 * 200 + 60
+    assert prompter_overall_timeout(15, 2) == 8 * 200 + 60
 
 
 def test_sources_in_other_field_names_are_accepted():

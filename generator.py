@@ -1322,6 +1322,11 @@ class ParallelImageGenerator:
         async with semaphore:
             if job_control.requested(output_dir.parent):
                 return {"index": idx, "filename": None, "success": False, "error": "中止しました", "cancelled": True}
+            from material_store import storage_status
+            if storage_status(output_dir)["level"] == "full":
+                # 描いても保存できず、画像の料金だけがかかる。残りは始めない（2026-12-23）
+                self.progress_callback({"index": idx, "status": "failed", "error": STORAGE_FULL, "provider": self.provider})
+                return {"index": idx, "filename": None, "success": False, "error": STORAGE_FULL}
             self.progress_callback({
                 "index": idx,
                 "status": "generating",
@@ -1432,7 +1437,10 @@ class ParallelImageGenerator:
             if self.suasi_artwork:
                 full_prompt = BOARD_INSTRUCTION + "\n\n" + full_prompt + "\n\n" + BOARD_INSTRUCTION
 
-            loop = asyncio.get_running_loop()
+            result = {"index": idx, "filename": None, "section": section, "excerpt": excerpt, "keypoint": keypoint,
+                      "allowed_terms": allowed_terms, "type": prompt_type, "prompt": prompt_text,
+                      "provider": self.provider, "success": False, "error": ""}
+            finish = functools.partial(self._finish_image, output_path, prompt_type, pose if suasi_presenter else None)
 
             try:
                 # 専用 executor + asyncio.wait_for で、1 枚が固まっても
@@ -1440,38 +1448,22 @@ class ParallelImageGenerator:
                 dispatch = self._dispatch_sync_generate
                 if full_photo:
                     dispatch = functools.partial(dispatch, full_photo=True)
-                success, error = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        self._executor,
-                        dispatch,
-                        full_prompt,
-                        output_path,
-                        use_reference,
-                        ref_override,
-                        ref_mime_override,
-                    ),
-                    timeout=self.hard_timeout_sec,
-                )
+                drawing = self._executor.submit(dispatch, full_prompt, output_path, use_reference,
+                                                ref_override, ref_mime_override)
+                self._unfinished[idx] = (drawing, finish, result)
+                success, error = await asyncio.wait_for(asyncio.wrap_future(drawing), timeout=self.hard_timeout_sec)
+                self._unfinished.pop(idx, None)
             except asyncio.TimeoutError:
+                # 通信は裏で続いている。描き終わったら generate_all が使う（_take_late_images）
                 success, error = False, f"timeout (> {self.hard_timeout_sec}s)"
             except Exception as e:
+                self._unfinished.pop(idx, None)
                 success, error = False, str(e)[:200]
 
             presenter_recipe = None
-            if success and suasi_presenter:
-                try:
-                    with image_slot():
-                        presenter_recipe = compose_presenter(output_path, self.suasi_artworks[pose["pose_id"]],
-                                                             pose["pose_id"], pose["reason"])
-                except Exception as exc:
-                    success, error = False, f"すあし社長の原画配置に失敗: {str(exc)[:150]}"
-
-            # v3 Step5: realphoto は「イメージ」を焼き込む（報道映像との誤認防止）
-            if success and prompt_type == "realphoto" and self.realphoto_watermark:
-                try:
-                    await loop.run_in_executor(self._executor, add_image_caption, output_path)
-                except Exception:
-                    pass
+            if success:
+                error, presenter_recipe = await asyncio.get_running_loop().run_in_executor(self._executor, finish)
+                success = not error
 
             # v3 Step6: canonical は完成画像を後続(follower)の参照用に確保し、待機を解除する。
             # 失敗時も必ず解除して follower を無限待機させない（参照なしで進む）。nanobanana のみ。
@@ -1501,19 +1493,7 @@ class ParallelImageGenerator:
                 except Exception:
                     pass
 
-            result = {
-                "index": idx,
-                "filename": filename if success else None,
-                "section": section,
-                "excerpt": excerpt,
-                "keypoint": keypoint,
-                "allowed_terms": allowed_terms,
-                "type": prompt_type,
-                "prompt": prompt_text,
-                "provider": self.provider,
-                "success": success,
-                "error": error if not success else "",
-            }
+            result.update(filename=filename if success else None, success=success, error=error if not success else "")
             if presenter_recipe:
                 result["presenter"] = presenter_recipe
 
@@ -1533,6 +1513,42 @@ class ParallelImageGenerator:
 
             return result
 
+    def _finish_image(self, output_path, prompt_type, pose):
+        """描けた絵の仕上げ。すあし社長の原画を置き、実写風には「イメージ」を焼き込む（報道映像との誤認防止）。
+
+        戻り値は (失敗の文, 原画の置き方の記録)。
+        """
+        recipe = None
+        if pose:
+            try:
+                with image_slot():
+                    recipe = compose_presenter(output_path, self.suasi_artworks[pose["pose_id"]],
+                                               pose["pose_id"], pose["reason"])
+            except Exception as exc:
+                return f"すあし社長の原画配置に失敗: {str(exc)[:150]}", None
+        if prompt_type == "realphoto" and self.realphoto_watermark:
+            try:
+                add_image_caption(output_path)
+            except Exception:
+                pass
+        return "", recipe
+
+    def _take_late_images(self) -> dict:
+        """時間の上限を過ぎてから描き終わった絵。{場面の番号: 結果}（2026-12-23）。
+
+        上限を過ぎても通信は止められず、絵は届いて保存され、料金もかかる。以前は失敗のままにして、
+        同じ絵をもう一度、料金を払って描いていた。executor の shutdown(wait=True) の後に呼ぶ。
+        """
+        found = {}
+        for idx, (drawing, finish, result) in self._unfinished.items():
+            if drawing.cancelled() or drawing.exception() is not None or not drawing.result()[0]:
+                continue
+            error, recipe = finish()
+            found[idx] = {**result, "filename": None if error else f"{idx}.png", "success": not error, "error": error,
+                          **({"presenter": recipe} if recipe else {})}
+        self._unfinished = {}
+        return found
+
     async def generate_all(self, prompts: list, output_dir: Path) -> list:
         """全プロンプトを並列生成"""
         from concurrent.futures import ThreadPoolExecutor
@@ -1540,6 +1556,7 @@ class ParallelImageGenerator:
         self._completed = 0
         self._failed = 0
         self._total = len(prompts)
+        self._unfinished = {}  # 場面の番号 → (描いている作業, 仕上げ, 結果のひな形)。時間内に終われば外す
 
         # asyncio オブジェクトは running loop の中で生成する
         self._counter_lock = asyncio.Lock()
@@ -1583,11 +1600,22 @@ class ParallelImageGenerator:
                 except Exception:
                     pass
 
+        late = self._take_late_images()
+
         # 入力順に正規化。未完了はキャンセルして「失敗」確定（行の🌀を必ず消す）。
         results = []
         for i, t in enumerate(tasks):
             idx = prompts[i].get("index", i + 1) if i < len(prompts) else i + 1
-            if t in done:
+            if idx in late:
+                r = late[idx]
+                self._failed += (0 if r["success"] else 1) - (1 if t in done else 0)  # 時間切れの時に「失敗」と数えた分を直す
+                self._completed += r["success"]
+                t.cancel()
+                self.progress_callback({**{k: r[k] for k in ("index", "section", "keypoint", "excerpt", "filename", "error", "provider")},
+                                        "status": "ok" if r["success"] else "failed", "completed_total": self._completed,
+                                        "failed_total": self._failed, "grand_total": self._total})
+                results.append(r)
+            elif t in done:
                 try:
                     r = t.result()
                     results.append(r if isinstance(r, dict) else {

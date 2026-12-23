@@ -92,3 +92,9 @@ test('ready-looking adoption counts do not hide unresolved flags, missing candid
   library.flags = {};
   assert.deepEqual(view.remaining(scenes, library).map(r => r.no), [1,4,6,7]);
 });
+test('images drawn from a simple fallback instruction are listed for review until they are redrawn', () => {
+  const row = {no:1, route:'illustration', status:'ok', filename:'1.png', prompt_fallback:true};
+  assert.equal(status.hasIssue(row, 'completed'), true);
+  assert.equal(status.hasIssue({...row, prompt_fallback:false}, 'completed'), false);
+  assert.equal(status.hasIssue({...row, filename:null, status:'pending'}, 'running'), false);
+});

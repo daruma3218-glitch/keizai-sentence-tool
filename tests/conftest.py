@@ -1,5 +1,18 @@
 """テスト共通の設定。"""
+from pathlib import Path
+import sys
+
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from offline import AI_CALLS_BLOCKED  # noqa: E402  読み込んだ時点で、本物の AI と Chatwork を止める
+
+
+def pytest_terminal_summary(terminalreporter):
+    if AI_CALLS_BLOCKED:
+        terminalreporter.write_line(f"本物の AI を呼ぼうとした試験（止めました）: {len(AI_CALLS_BLOCKED)} 回")
+        for test, where in AI_CALLS_BLOCKED:
+            terminalreporter.write_line(f"[ai-blocked] {test} :: {where}")
 
 
 @pytest.fixture(autouse=True)

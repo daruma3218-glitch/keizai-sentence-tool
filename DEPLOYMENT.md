@@ -18,7 +18,7 @@ Render のビルドでも同じテストを実行する。API生成やCLI呼び�
 - Build: `pip install -r requirements.txt pytest==8.4.2 && python scripts/check_production.py`
 - Pre-deploy: `python deploy_guard.py`
 - Start: `gunicorn 'migration_entry:create_app()' --bind 0.0.0.0:$PORT --timeout 600 --workers 1 --threads 8 --worker-tmp-dir /dev/shm`
-- Python: 3.14.3、Starter、既存の10GBディスク `/data`、`DATA_DIR=/data`
+- Python: 3.14.3（GitHub の自動の確認も 3.14 で動かす。確認用の枝へ push すると、本番に触れずに同じ試験を回せる）、Starter、既存の10GBディスク `/data`、`DATA_DIR=/data`
 - `MIGRATION_ACCESS=active`、既存の `APP_PASSWORD` / `SECRET_KEY` / API設定を保持する。
 - `RENDER_DEPLOY_HOOK`: このサービス自身の既存 Deploy Hook URL を Render の非公開環境変数に保存する。
   GitHub やPCには保存しない。**ref パラメータを付けない**。特定コミット用Hookは自動配置を無効にするため。
@@ -56,6 +56,9 @@ Deploys の Trigger が `Deploy Hook` になる。起動時に `[deploy-watch] W
 
 1. テストを通ったビルドだけが、既存SECRET_KEYで署名した停止準備リクエストを現在のサーバーに送る。
 2. 新規生成・再生成・その他の変更受付を一時停止。閲覧・ログイン・ダウンロードは継続できる。
+   待っている間（phase が `waiting`）は、採用・編集の指示・コメント・書き出しなどの短い保存（`SHORT_SAVES`）と、
+   一括生成が続いている間の1枚の候補づくり（`ONE_IMAGE`）を受ける（2026-12-23〜。以前は長いと約40分、採用もできなかった）。
+   入れ替えの直前（`sealed`）からは全部断る。画面は採用と編集の指示を預かり、新しい版が動いたら自動で保存する。
 3. 実行中の変更リクエスト、背景の生成処理、queued/runningのジョブがなくなるまで待つ。
 4. 既に完了していれば即配置。まだ実行中なら、この配置試行は**保留のため失敗表示**で終了する
    （Auto-Deploy を切った後は、Manual Deploy・環境変数の変更などでだけ起こる）。
@@ -71,6 +74,8 @@ Deploys の Trigger が `Deploy Hook` になる。起動時に `[deploy-watch] W
 受けた時（2026-10-14・`studio_operations.py`）は、受け付けの応答の後も、裏の処理が結果を保存して
 一覧から外れるまで「実行中」と扱う（`deploy_guard.jobs_busy_for` が `studio_operations.running_count()` を見る）。
 再起動で止まった操作は、起動時と問い合わせの時に「中断」とし、作り直しの行・別案の受付を失敗に戻す（自動で作り直さない）。
+再起動で止まった**一括生成**だけは、起動の約1分後に続きから1度だけ自動で再開する（`restart_followup.py`・2026-12-23〜。
+できている画像は作り直さない。止めるには環境変数 `AUTO_RESUME_INTERRUPTED=0`）。
 この仕組みは**1 worker**専用。workersやインスタンス数を増やす際は共有ロックへ変更が必要。
 
 ### 素材候補の操作結果（2026-12-20）

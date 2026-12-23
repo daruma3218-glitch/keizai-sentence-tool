@@ -18,6 +18,9 @@ from typing import Optional
 
 import anthropic
 
+# AI（サブスクの CLI）に頼めなかった時の例外。答えの中身が使えない時（JSON の崩れなど）とは分けて扱う
+AIUnavailable = _subscription.SubscriptionUnavailable
+
 # rows_progress.json への書き込みを直列化する共有ロック。
 # パイプラインスレッド（_dump_snapshot）と Flask リクエストスレッド（再生成の
 # _update_regen_snapshot）が同じファイルを read-modify-write するため、
@@ -222,6 +225,30 @@ def parse_json_object(text: str) -> dict:
             continue
 
     return {}
+
+
+def decode_text(raw: bytes):
+    """原稿ファイル（.txt・.json）の文字。読めなければ None（2026-12-23）。
+
+    以前は UTF-8 で読めない文字を黙って捨てていて、Windows のメモ帳で古い形式で保存した原稿は、
+    日本語がほとんど消えたまま生成が始まることがあった。
+    """
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        order = ("utf-16",)
+    else:
+        order = ("utf-8-sig",)
+    for name in order:
+        try:
+            return raw.decode(name)
+        except UnicodeDecodeError:
+            pass
+    loose = raw.decode("utf-8", errors="ignore")
+    if len(raw) - len(loose.encode("utf-8")) <= len(raw) // 200:
+        return loose  # ごく一部だけ壊れた UTF-8。今までどおり、その文字だけを除く
+    try:
+        return raw.decode("cp932")
+    except UnicodeDecodeError:
+        return None
 
 
 def load_json(path: Path, default=None):

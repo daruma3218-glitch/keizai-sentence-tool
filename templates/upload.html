@@ -827,9 +827,20 @@
         btn.disabled = true;
         btn.textContent = '削除中';
         try {
-          const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data.ok) throw new Error(data.error || '削除に失敗しました');
+          const remove = async sure => {
+            const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}${sure ? '?confirm=work' : ''}`, { method: 'DELETE' });
+            return {ok: res.ok, data: await res.json().catch(() => ({}))};
+          };
+          let {ok, data} = await remove(false);
+          if (data.needs_confirm) {
+            if (!confirm(`${data.error}\n\n削除すると、元に戻せません。本当に削除しますか？`)) {
+              btn.disabled = false;
+              btn.textContent = '削除';
+              return;
+            }
+            ({ok, data} = await remove(true));
+          }
+          if (!ok || !data.ok) throw new Error(data.error || '削除に失敗しました');
           btn.closest('.group')?.remove();
         } catch (err) {
           alert(err.message || '削除に失敗しました');
@@ -875,6 +886,10 @@
     document.getElementById('channelSelect').addEventListener('change', updateRestoreInstructions);
     updateRestoreInstructions();
 
+    // 通信が切れた後に同じ内容のまま押し直しても、同じ回が2つできないようにする番号（内容を変えたら付け直す）
+    let startKey = '';
+    ['input', 'change'].forEach(name => form.addEventListener(name, () => { startKey = ''; }));
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!maxDiagramsInput.disabled && !syncCountFromInput()) {
@@ -885,6 +900,8 @@
       submitBtn.disabled = true;
       submitText.textContent = '送信中...';
       const formData = new FormData(form);
+      startKey = startKey || (window.crypto?.randomUUID ? crypto.randomUUID() : 's' + Date.now() + Math.random().toString(36).slice(2));
+      formData.set('start_key', startKey);
       try {
         const res = await fetch('/start', { method: 'POST', body: formData });
         const data = await res.json();
@@ -904,7 +921,7 @@
         }
         window.location.href = data.redirect;
       } catch (err) {
-        errorBox.textContent = '通信エラー: ' + err.message;
+        errorBox.textContent = '通信が切れて、始まったかを確かめられませんでした。このままもう一度押してください（すでに始まっていれば、その回を開きます）。';
         errorBox.classList.remove('hidden');
         submitBtn.disabled = false;
         submitText.textContent = '③ 素材をまとめて作る';

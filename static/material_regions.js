@@ -5,6 +5,7 @@ window.MaterialRegions = function (onChange) {
   const scope = byId('edit-scope-tools'), overlay = byId('region-overlay');
   const image = byId('variant-preview'), tool = byId('region-tool');
   const instruction = byId('instruction'), feedback = byId('region-feedback');
+  const person = byId('edit-person'), personField = byId('edit-person-field');  // カラクリだけの欄
   const mode = value => scope.querySelector('input[value="' + value + '"]');
   const limit = 8, scale = 1000;
   const deleteText = '囲んだ部分を消し、周囲に合わせて背景を補ってください。';
@@ -155,18 +156,20 @@ window.MaterialRegions = function (onChange) {
 
   return {
     valid,
-    reset(active, selectRegion = false) {
+    reset(active, selectRegion = false, saved = []) {
       enabled = active;
-      cancelStroke(); polygons = []; cursor = [500,500]; feedback.textContent = '';
-      mode(selectRegion ? 'regions' : 'whole').checked = true; tool.value = 'lasso'; byId('edit-person').value = 'auto';
-      scope.hidden = byId('edit-person-field').hidden = !enabled;
+      cancelStroke(); polygons = (saved || []).slice(0, limit); cursor = [500,500]; feedback.textContent = '';
+      mode(selectRegion ? 'regions' : 'whole').checked = true; tool.value = 'lasso';
+      if (person) person.value = 'auto';
+      scope.hidden = !enabled;
+      if (personField) personField.hidden = !enabled;
       byId('variant-dialog').classList.toggle('image-editor', enabled);
       update();
     },
     append(body) {
       if (!enabled) return true;
       if (!valid()) { feedback.textContent = '修正したい部分を囲んでください。'; return false; }
-      body.append('edit_person', byId('edit-person').value);
+      if (person) body.append('edit_person', person.value);
       if (local()) { body.append('edit_scope', 'regions'); body.append('regions', JSON.stringify(polygons)); }
       return true;
     }

@@ -134,6 +134,8 @@ def test_local_development_without_cloudflare_keeps_password_login(client, monke
     {"Origin": "https://outside.example"},
     {"Origin": "https://other.apprendre.jp"},
     {"Origin": "null"},
+    {"Origin": "null", "Sec-Fetch-Site": "same-site"},
+    {"Origin": "null", "Sec-Fetch-Site": "cross-site"},
     {"Origin": CANONICAL.replace("https:", "http:")},
     {"Origin": CANONICAL + ":444"},
     {"Origin": CANONICAL + ":0"},
@@ -158,6 +160,7 @@ def test_foreign_browser_cannot_start_work_with_valid_login(client, monkeypatch,
 
 @pytest.mark.parametrize("extra", [
     {"Origin": CANONICAL, "Sec-Fetch-Site": "same-origin"},
+    {"Origin": "null", "Sec-Fetch-Site": "same-origin"},  # 送信元を隠すブラウザー（2026-12-23）
     {"Origin": CANONICAL + ":443"},
     {"Sec-Fetch-Site": "same-origin"},
     {},

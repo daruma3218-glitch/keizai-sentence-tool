@@ -250,3 +250,24 @@ def test_library_page_writes_notes_in_place_without_a_dialog(sample):
     assert 'id="note-dialog"' not in page
     script = (Path(__file__).resolve().parents[1] / "static" / "material_library.js").read_text(encoding="utf-8")
     assert "/edit-note" in script and "edit-note-input" in script and "keepalive" in script
+
+
+def test_a_note_written_by_someone_else_meanwhile_is_not_replaced(sample):
+    """保存待ちの指示を自動で送り直す間に、ほかの人が同じ欄を書いていたら、消さずに両方を見せる（2026-12-23）。"""
+    d, client, first, *_ = sample
+
+    def send(note, before=None, **extra):
+        body = {"no": 1, "candidate_id": first, "note": note, **extra}
+        if before is not None:
+            body["before"] = before
+        return client.post(URL, json=body, headers=HEADERS)
+    assert send("ゆっくり拡大", "").status_code == 200
+    refused = send("左へ動かす", "")  # 書き始めた時は空だった
+    assert refused.status_code == 409 and refused.get_json()["code"] == "edit_note_changed"
+    assert refused.get_json()["current"] == "ゆっくり拡大" and store.load_library(d)["edit_notes"][first] == "ゆっくり拡大"
+    assert send("ゆっくり拡大", "").status_code == 200  # 同じ文なら、二重に送っても断らない
+    assert send("左へ動かす", " ゆっくり拡大\r\n").status_code == 200  # 前後の空白と改行の違いは同じ文とみなす
+    assert send("前の画面から", None).status_code == 200  # 開いたままの古い画面は今までどおり
+    scene = {"no": 2, "scope": "scene", "note": "動画を使う", "before": "別の文"}
+    assert client.post(URL, json=scene, headers=HEADERS).status_code == 409
+    assert client.post(URL, json={**scene, "before": ""}, headers=HEADERS).status_code == 200

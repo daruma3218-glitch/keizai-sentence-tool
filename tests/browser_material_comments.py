@@ -17,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import offline  # noqa: F401  本物の AI と Chatwork を止める
 import material_store as store
 
 

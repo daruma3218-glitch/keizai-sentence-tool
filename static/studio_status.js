@@ -41,6 +41,7 @@
   function hasIssue(item, jobStatus) {
     const status = item.status || 'pending', route = item.route || '';
     if (status === 'failed' || (item.error || '').trim() || item.verify_issue || item.web_duplicate_skipped) return true;
+    if (item.prompt_fallback && item.filename) return true;  // AI の指示文が間に合わず、簡易の指示で描いた絵
     if (!isImageCandidate(item)) return false;
     if (status === 'ok' && !item.filename && route !== 'web_photo') return true;
     if (jobStatus === 'completed' && !item.filename && route !== 'web_photo' && !['skipped','thinned','skipped_limit'].includes(status)) return true;

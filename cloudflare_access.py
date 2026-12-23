@@ -64,6 +64,10 @@ def _foreign_browser_write(canonical_url: str) -> bool:
     if site == "cross-site":
         return True
     origin = request.headers.get("Origin")
+    if origin == "null" and site == "same-origin":
+        # 設定や拡張機能で送信元を隠すブラウザーがある（12/23 に原稿スタジオで先生の送信が3回断られた）。
+        # Sec-Fetch-Site はブラウザーだけが付けられ、ほかのサイトのページからは同じ値にできない。
+        return False
     if origin is not None:
         expected = _origin(canonical_url.rstrip("/"))
         return expected is None or _origin(origin) != expected
@@ -84,7 +88,11 @@ def enforce_studio_access(canonical_url: str, *, health_paths=()):
         return None
     if verified_email(request.headers):
         if _foreign_browser_write(canonical_url):
-            response = jsonify(error="正規の画面を開き直して操作してください。")
+            print("[access] refused write path={} origin={!r} site={!r}".format(
+                request.path, (request.headers.get("Origin") or "")[:120],
+                (request.headers.get("Sec-Fetch-Site") or "")[:20]), flush=True)
+            response = jsonify(error="送信元を確かめられなかったため、保存していません。画面を読み込み直して、もう一度お試しください。"
+                                     "続けて出る時は、別のブラウザーで開くか、管理者にお知らせください。")
             response.status_code = 403
             response.headers["Cache-Control"] = "no-store"
             return response

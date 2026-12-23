@@ -16,11 +16,13 @@ import sys
 import shutil
 import threading
 import zipfile
+from collections import Counter, OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
 from flask import (
+    Response,
     Flask,
     jsonify,
     make_response,
@@ -33,11 +35,12 @@ from flask import (
     url_for,
 )
 
-from utils import load_env, load_json, SNAPSHOT_IO_LOCK
+from utils import decode_text, load_env, load_json, SNAPSHOT_IO_LOCK
 from safe_paths import job_directory, contained_path
 from safe_images import open_image
 from PIL import __version__ as PILLOW_VERSION
 import cloudflare_access
+import image_errors
 import material_store
 import channel_diagrams
 from russia_materials import BLACK_BACKGROUND_MESSAGE
@@ -429,6 +432,34 @@ _QUEUE_LOCK = threading.Lock()
 _QUEUE: list = []            # 順番待ちの job_id（先頭が次）
 _RUNNING = {"job_id": None}  # いま作っている job_id
 _RESUME_LOCK = threading.Lock()
+_REDRAWING = Counter()       # 1枚だけ直している回 → 直している枚数（_RESUME_LOCK で守る）
+
+
+def _being_redrawn(job_id: str) -> bool:
+    with _RESUME_LOCK:
+        return _REDRAWING[job_id] > 0
+
+
+def _one_picture(view):
+    """1枚の直し。生成中・順番待ちの回は断り、直している間はその回の再開を始めさせない（2026-12-23）。
+
+    生成の本体は、始めた時の記録（rows_progress.json）を手元に持って書き続ける。重なると同じ場面を2度描き、
+    指示を入れて直した絵と記録が、後から上書きされて消えることがあった。
+    """
+    @functools.wraps(view)
+    def guarded(job_id, *args, **kwargs):
+        with _RESUME_LOCK:
+            if _job_busy(job_id):
+                return _busy_reply()
+            _REDRAWING[job_id] += 1
+        try:
+            return view(job_id, *args, **kwargs)
+        finally:
+            with _RESUME_LOCK:
+                _REDRAWING[job_id] -= 1
+                if _REDRAWING[job_id] <= 0:
+                    del _REDRAWING[job_id]
+    return guarded
 
 
 def generation_board() -> dict:
@@ -500,6 +531,9 @@ def _run_pipeline_thread(job_id: str, *args, **kwargs):
         with _QUEUE_LOCK:
             if job_id in _QUEUE:
                 _QUEUE.remove(job_id)
+        # 「順番待ち」のまま残すと、二度と始まらないのに再開もできない（2026-12-23）
+        _set_job_state(job_id, status="interrupted", percent=0,
+                       message="順番待ちの途中で止まりました。「残りの生成を再開」から続けられます。")
         raise
     with _QUEUE_LOCK:
         _QUEUE.remove(job_id)
@@ -528,7 +562,7 @@ def _run_pipeline_thread(job_id: str, *args, **kwargs):
 # 回が終わったら、そのチャンネルの Chatwork の部屋（channels.json の chatwork_room_id）へ知らせる。
 # 送信用の鍵は Render の環境変数 CHATWORK_BOT_API_TOKEN（原稿スタジオと同じボット）、無ければ CHATWORK_API_TOKEN。
 # どちらも無ければ知らせず、ログに1行残す（2026-11-20：鍵が無くて黙って送らず、一度も届いていなかった）。
-PUBLIC_BASE_URL = os.environ.get("SENTENCE_PUBLIC_URL", "https://sentence.apprendre.jp").rstrip("/")
+PUBLIC_BASE_URL = os.environ.get("SENTENCE_PUBLIC_URL", "https://sozai.apprendre.jp").rstrip("/")
 
 
 def _job_done_message(job_id: str, state: dict, rows: list, next_job: Optional[dict]) -> str:
@@ -537,12 +571,17 @@ def _job_done_message(job_id: str, state: dict, rows: list, next_job: Optional[d
     url = f"{PUBLIC_BASE_URL}/progress/{job_id}"
     if state.get("status") == "completed":
         flagged = sum(1 for r in rows if r.get("verify_issue"))
+        failed, simple = state.get("failed") or 0, state.get("simple_prompts") or 0
         body = (f"[info][title]🤖 素材スタジオ：「{title}」ができました{creator}[/title]"
                 f"画像 {state.get('generated', 0)} 枚（全 {state.get('total_sentences', 0)} 文）"
-                + (f"・要確認⚠ {flagged} 枚" if flagged else "") + f"\n{url}")
+                + (f"・要確認⚠ {flagged} 枚" if flagged else "")
+                + (f"・描けなかった {failed} 枚" if failed else "")
+                + "".join(f"\n描けなかった理由：{text}" for text in (image_errors.reasons(rows) if failed else []))
+                + (f"\nAIの指示文が間に合わず、簡易の指示で描いた絵が {simple} 枚あります。" if simple else "")
+                + f"\n{url}")
     else:
         body = (f"[info][title]🤖 素材スタジオ：「{title}」が途中で止まりました{creator}[/title]"
-                f"{str(state.get('message') or '')[:120]}\n画面の「再開」から続きを作れます。\n{url}")
+                f"{str(state.get('message') or '')[:120]}\n画面の「残りの生成を再開」から続きを作れます。\n{url}")
     if next_job:
         who = f"（{next_job['creator']}さん）" if next_job.get("creator") else ""
         body += f"\n続けて順番待ちの「{next_job['title']}」{who}を始めます。"
@@ -554,18 +593,27 @@ def _notice_token() -> str:
             or os.environ.get("CHATWORK_API_TOKEN", "").strip())
 
 
-def _notify_job_done(job_id: str, next_job: Optional[dict] = None) -> bool:
-    token = _notice_token()
-    state = _get_job_state(job_id)
+def _notice_room(state: dict) -> str:
+    """その回のチャンネルの Chatwork の部屋（channels.json の chatwork_room_id）。無ければ空文字。"""
     room = str((get_channel(state.get("channel_id", "")).get("defaults") or {}).get("chatwork_room_id") or "")
+    return room if room.isdigit() else ""
+
+
+def _notify_job_done(job_id: str, next_job: Optional[dict] = None) -> bool:
+    state = _get_job_state(job_id)
     if state.get("status") not in ("completed", "error"):
         return False
-    if not token or not room.isdigit():
-        why = "送信の鍵（CHATWORK_BOT_API_TOKEN）が無い" if not token else "チャンネルに Chatwork の部屋が無い"
-        print(f"  [notify] {why}ため、完了の知らせを送りませんでした（{job_id}）", flush=True)
-        return False
     rows = load_json(OUTPUT_DIR / job_id / "rows_progress.json", {"rows": []}).get("rows", [])
-    body = _job_done_message(job_id, state, rows, next_job)
+    return _post_notice(_notice_room(state), _job_done_message(job_id, state, rows, next_job), job_id)
+
+
+def _post_notice(room: str, body: str, about: str) -> bool:
+    """Chatwork の部屋へ1通送る。鍵か部屋が無い時は、理由をログに残して False（通信の失敗は例外のまま返す）。"""
+    token = _notice_token()
+    if not token or not room:
+        why = "送信の鍵（CHATWORK_BOT_API_TOKEN）が無い" if not token else "チャンネルに Chatwork の部屋が無い"
+        print(f"  [notify] {why}ため、知らせを送りませんでした（{about}）", flush=True)
+        return False
     import urllib.parse
     import urllib.request
     req = urllib.request.Request(
@@ -574,6 +622,7 @@ def _notify_job_done(job_id: str, next_job: Optional[dict] = None) -> bool:
         headers={"X-ChatWorkToken": token}, method="POST")
     with urllib.request.urlopen(req, timeout=15) as res:
         return 200 <= res.status < 300
+
 
 def _set_job_card(job_id: str) -> None:
     """案件（Trello カード）を、このジョブの AI 呼び出しの記録に付ける。
@@ -611,7 +660,7 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
         from utils import set_subsk_channel
         set_subsk_channel(channel_id)
         _set_job_card(job_id)
-        _set_job_state(job_id, status="running", phase=0,
+        _set_job_state(job_id, status="running", phase=0, cancel_requested_at="",
                        message="再開しています..." if resume else "開始しています...", percent=0)
         _add_log(job_id, "system",
                  ("ジョブを再開します（完了済みの成果物は再利用）: " if resume else "ジョブ ") +
@@ -705,7 +754,10 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             message = f"図解完了　保存 {manifest['images_saved']} / 予定 {manifest['images_planned']} 枚"
         else:
             manifest = pipeline.run()
-            message = f"完了: 生成 {manifest['generated']} / 全 {manifest['total_sentences']} 文"
+            simple = manifest.get("simple_prompts", 0)
+            message = (f"完了: 生成 {manifest['generated']} / 全 {manifest['total_sentences']} 文"
+                       + (f"・描けなかった {manifest['failed']} 枚" if manifest.get("failed") else "")
+                       + (f"・簡易の指示で描いた絵 {simple} 枚" if simple else ""))
         _set_job_state(
             job_id,
             status="completed",
@@ -715,6 +767,7 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             title=manifest.get("title", ""),
             generated=manifest.get("generated", 0),
             failed=manifest.get("failed", 0),
+            simple_prompts=manifest.get("simple_prompts", 0),
             total_sentences=manifest.get("total_sentences", 0),
         )
         _add_log(job_id, "system",
@@ -743,7 +796,7 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
                 material_store.save(rows_path, snap, indent=None)
         except Exception:
             pass
-        _set_job_state(job_id, status="error", message=str(e)[:200], percent=0)
+        _set_job_state(job_id, status="error", message=image_errors.run_message(e), percent=0)
         _add_log(job_id, "error", "パイプライン実行エラー", str(e)[:300])
 
 
@@ -1016,6 +1069,8 @@ def api_scene_fix():
     sentence = (request.form.get("sentence") or "").strip()
     if len(sentence) < 3:
         return jsonify({"ok": False, "error": "センテンスを入力してください"}), 400
+    if refused := _no_room():
+        return refused
     route = (request.form.get("route") or "diagram").strip()
     if route not in ("diagram", "realphoto", "illustration"):
         return jsonify({"ok": False, "error": "画像タイプが不正です"}), 400
@@ -1131,7 +1186,8 @@ def api_scene_fix():
                 style_lock_text=style_lock_text,
             )
     except Exception as e:
-        return jsonify({"ok": False, "error": f"生成に失敗しました: {str(e)[:180]}"}), 500
+        logging.warning("Scene fix failed: %s", str(e)[:300])
+        return jsonify({"ok": False, "error": image_errors.plain(e)}), 500
 
     variants = []
     for r in results:
@@ -1141,7 +1197,7 @@ def api_scene_fix():
             "ok": bool(r.get("success")),
             "filename": filename,
             "url": f"/results/{job_id}/images/{filename}" if filename else "",
-            "error": r.get("error", ""),
+            "error": image_errors.plain(r["error"]) if r.get("error") else "",
             "provider": r.get("provider", provider),
             "variant_hint": _scene_fix_variant_hint(route, int(r.get("index") or 1)),
         })
@@ -1224,8 +1280,16 @@ def api_scene_fix_revise(job_id):
         openai_quality = "medium"
     openai_model = resolve_openai_image_model(manifest.get("openai_model"), defaults.get("openai_image_model"))
 
-    revisions = manifest.get("revisions", [])
-    revision_no = 1 + sum(1 for r in revisions if int(r.get("source_index") or 0) == source_index)
+    if refused := _no_room():
+        return refused
+    with material_store.LOCK:
+        # 版の番号を先に取る。描いている間に、ほかの案の修正や採用が保存されてもよいように（2026-12-23）
+        taken = material_store.read(manifest_path, {})  # 読めない時は止まる（空のまま保存すると、案の一覧が消える）
+        numbers = taken.setdefault("revision_numbers", {})
+        revision_no = 1 + max(int(numbers.get(str(source_index)) or 0),
+                              sum(1 for r in taken.get("revisions", []) if int(r.get("source_index") or 0) == source_index))
+        numbers[str(source_index)] = revision_no
+        material_store.save(manifest_path, taken)
     revised_index = f"{source_index}_rev{revision_no}"
     sentence = manifest.get("sentence", "")
     base_extra = manifest.get("extra_instruction", "")
@@ -1282,11 +1346,12 @@ def api_scene_fix_revise(job_id):
             style_lock_text=style_lock_text,
         )
     except Exception as e:
-        return jsonify({"ok": False, "error": f"再修正に失敗しました: {str(e)[:180]}"}), 500
+        logging.warning("Scene fix revision failed: %s", str(e)[:300])
+        return jsonify({"ok": False, "error": image_errors.plain(e)}), 500
 
     r = results[0] if results else {}
     if not r.get("success") or not r.get("filename"):
-        return jsonify({"ok": False, "error": r.get("error", "再修正に失敗しました")}), 500
+        return jsonify({"ok": False, "error": image_errors.plain(r.get("error"))}), 500
 
     revised = {
         "source_index": source_index,
@@ -1298,16 +1363,31 @@ def api_scene_fix_revise(job_id):
         "provider": r.get("provider", provider),
         "created_at": datetime.now().isoformat(),
     }
-    revisions.append(revised)
-    manifest["revisions"] = revisions
-    variant["previous_filename"] = variant.get("filename", "")
-    variant["filename"] = revised["filename"]
-    variant["url"] = revised["url"]
-    variant["revision_no"] = revision_no
-    variant["revised_at"] = revised["created_at"]
-    material_store.save(manifest_path, manifest)
+    with material_store.LOCK:
+        # 描く前に読んだ記録ごと保存すると、その間に終わった別の案の修正と採用が消える。読み直して、この案だけを替える
+        manifest = load_json(manifest_path, manifest)
+        variant = next(v for v in manifest["variants"] if int(v.get("index") or 0) == source_index)
+        manifest.setdefault("revisions", []).append(revised)
+        variant["previous_filename"] = variant.get("filename", "")
+        variant["filename"] = revised["filename"]
+        variant["url"] = revised["url"]
+        variant["revision_no"] = revision_no
+        variant["revised_at"] = revised["created_at"]
+        material_store.save(manifest_path, manifest)
 
     return jsonify({"ok": True, "job_id": job_id, "variant": variant, "revision": revised})
+
+
+@app.route("/api/scene-fix/<job_id>")
+@login_required
+def api_scene_fix_saved(job_id):
+    """前に作った案。画面を閉じた・更新した後も、続きから直せる（2026-12-23）。"""
+    job_dir = _safe_job_dir(job_id)
+    manifest = load_json(job_dir / "manifest.json", {}) if job_dir else {}
+    if manifest.get("tool") != "scene_fix":
+        return jsonify({"ok": False, "error": "前に作った案が見つかりません。"}), 404
+    return jsonify({"ok": True, **{k: manifest.get(k) for k in (
+        "job_id", "channel_id", "route", "fix_mode", "sentence", "extra_instruction", "variants", "selected_variant", "created_at")}})
 
 
 @app.route("/api/scene-fix/<job_id>/select", methods=["POST"])
@@ -1317,24 +1397,25 @@ def api_scene_fix_select(job_id):
     job_dir = _safe_job_dir(job_id)
     if not job_dir or not job_dir.exists():
         return jsonify({"ok": False, "error": "ジョブが見つかりません"}), 404
-    manifest = load_json(job_dir / "manifest.json", {})
     try:
         index = int(request.form.get("index") or 0)
     except ValueError:
         index = 0
-    variant = next((v for v in manifest.get("variants", []) if int(v.get("index") or 0) == index), None)
-    if not variant or not variant.get("ok"):
-        return jsonify({"ok": False, "error": "採用できる案が見つかりません"}), 400
-    selected = {
-        "job_id": job_id,
-        "selected_index": index,
-        "filename": variant.get("filename", ""),
-        "url": variant.get("url", ""),
-        "selected_at": datetime.now().isoformat(),
-    }
-    material_store.save(job_dir / "selected_variant.json", selected)
-    manifest["selected_variant"] = selected
-    material_store.save(job_dir / "manifest.json", manifest)
+    with material_store.LOCK:
+        manifest = load_json(job_dir / "manifest.json", {})
+        variant = next((v for v in manifest.get("variants", []) if int(v.get("index") or 0) == index), None)
+        if not variant or not variant.get("ok"):
+            return jsonify({"ok": False, "error": "採用できる案が見つかりません"}), 400
+        selected = {
+            "job_id": job_id,
+            "selected_index": index,
+            "filename": variant.get("filename", ""),
+            "url": variant.get("url", ""),
+            "selected_at": datetime.now().isoformat(),
+        }
+        material_store.save(job_dir / "selected_variant.json", selected)
+        manifest["selected_variant"] = selected
+        material_store.save(job_dir / "manifest.json", manifest)
     return jsonify({"ok": True, **selected})
 
 
@@ -1388,9 +1469,57 @@ def _combine_extra_instructions(extra: str, channel_instructions: str) -> str:
     return f"{EXTRA_INSTRUCTIONS_HEAD}\n{extra}\n\n{CHANNEL_INSTRUCTIONS_HEAD}\n{channel_instructions}"
 
 
+def _no_room():
+    """保存先の空きが無い時の返事。画像の料金がかかる作業は、始める前に断る（2026-12-23）。"""
+    if material_store.storage_status(OUTPUT_ROOT)["level"] == "full":
+        return jsonify(material_store.CAPACITY_ERROR), 507
+    return None
+
+
+_STARTED = OrderedDict()  # 画面が付けた番号 → 受け付けた回（受け付けている途中は None）
+_STARTED_LOCK = threading.Lock()
+
+
+def _started_job(key: str) -> str:
+    """同じ番号で受け付けた回。再起動の後も分かるよう、新しい回の記録も見る。"""
+    # 日付で始まる名前だけを見る。「scene_fix_…」は名前の順で前に並び、20件を超えると本物の回が隠れる
+    names = (d.name for d in OUTPUT_DIR.iterdir() if d.name[:1].isdigit() and d.is_dir()) if OUTPUT_DIR.exists() else ()
+    for name in sorted(names, reverse=True)[:20]:
+        if load_json(OUTPUT_DIR / name / "job.json", {}).get("start_key") == key:
+            return name
+    return ""
+
+
 @app.route("/start", methods=["POST"])
 @login_required
 def start_job():
+    """生成の開始。通信が切れて同じ内容のまま押し直した時は、同じ回を2つ作らず、受け付け済みの回を返す（2026-12-23）。"""
+    key = request.form.get("start_key", "")
+    if not material_store.ID.fullmatch(key):
+        return _start_job("")
+    with _STARTED_LOCK:
+        known = _STARTED[key] if key in _STARTED else _started_job(key)
+        if known:
+            return jsonify(job_id=known, redirect=f"/progress/{known}", repeated=True)
+        if key in _STARTED:
+            return jsonify(error="同じ原稿を受け付けている途中です。10秒ほど待って、もう一度押してください。"), 409
+        _STARTED[key] = None
+        while len(_STARTED) > 200:
+            _STARTED.popitem(last=False)
+    job_id = None
+    try:
+        response = app.make_response(_start_job(key))
+        job_id = (response.get_json(silent=True) or {}).get("job_id")
+        return response
+    finally:
+        with _STARTED_LOCK:
+            if job_id:
+                _STARTED[key] = job_id
+            else:
+                _STARTED.pop(key, None)
+
+
+def _start_job(start_key: str):
     # チャンネル選択 → そのチャンネルの API キーを解決
     channel_id = request.form.get("channel_id", "default")
     if channel_id not in {c["id"] for c in load_channels()}:
@@ -1409,6 +1538,8 @@ def start_job():
         except ValueError as exc:
             return jsonify(error=str(exc)), 409
         channel = dict(channel, defaults=profile)
+    elif refused := _no_room():
+        return refused
     elif request.form.get("project_id"):
         try:
             material_project = material_store.get_project(OUTPUT_ROOT, request.form["project_id"])
@@ -1529,7 +1660,9 @@ def start_job():
             except Exception as e:
                 return jsonify({"error": f".docx の解析に失敗: {str(e)[:120]}"}), 400
         else:
-            decoded = raw.decode("utf-8", errors="ignore")
+            decoded = decode_text(raw)
+            if decoded is None:
+                return jsonify({"error": "原稿ファイルの文字を読み取れませんでした。UTF-8 の .txt か .docx で保存し直すか、本文を貼り付けてください。"}), 400
             _final_obj = parse_final_json(decoded)
             if fname.endswith(".json") and _final_obj is None:
                 return jsonify({"error": "final.json の形式が不正です（本文の final キーが見つかりません）"}), 400
@@ -1646,6 +1779,7 @@ def start_job():
         fact_context=fact_context,
         creator=(request.form.get("creator") or "").strip()[:20],
         **({"diagram_options": options} if diagram else {}),
+        **({"start_key": start_key} if start_key else {}),
     )
 
     try:
@@ -1754,27 +1888,52 @@ def _build_resume_args(job_id: str):
     return args, None
 
 
-@app.route("/api/resume/<job_id>", methods=["POST"])
-@login_required
-def api_resume(job_id):
-    """途中で止まったジョブを再開する（完了済みの成果物はスキップして残りだけ実行）。"""
+def _resume_job(job_id: str, note: str, only=frozenset({"error", "failed", "interrupted", "cancelled"}), **extra):
+    """止まった回の続きを始める。戻り値は (エラー文, HTTP の状態)。始められたら (None, 200)。
+
+    画面の「残りの生成を再開」と、再起動の後の自動の再開（restart_followup.py）が同じ道を通る。
+    extra は回の状態に一緒に残す（自動で始めた印など）。
+    """
     with _RESUME_LOCK:
         state = _get_job_state(job_id)
         with _QUEUE_LOCK:
             active = job_id == _RUNNING["job_id"] or job_id in _QUEUE
-        if active or state.get("status") not in {"error", "failed", "interrupted", "cancelled"}:
-            return jsonify({"error": "実行中・待機中・完了済み、または状態未確認のため再開できません。画面を更新してください"}), 409
-        args, err = _build_resume_args(job_id)
+        if active or state.get("status") not in only:
+            return "実行中・待機中・完了済み、または状態未確認のため再開できません。画面を更新してください", 409
+        if _REDRAWING[job_id] > 0:
+            return "この回の画像を1枚作り直している途中です。終わってから、もう一度押してください", 409
+        if material_store.storage_status(OUTPUT_ROOT)["level"] == "full":
+            return material_store.CAPACITY_ERROR["error"], 507
+        try:
+            args, err = _build_resume_args(job_id)
+        except Exception as exc:
+            logging.warning("Could not rebuild the settings of a stopped job: %s", type(exc).__name__)
+            err = "この回の記録を読めないため、再開できません。管理者に知らせてください"
         if err:
-            return jsonify({"error": err}), 400
-        _set_job_state(job_id, status="queued", phase=0, message="再開の準備中...", percent=0)
-        _add_log(job_id, "system", "再開リクエストを受け付けました（完了済みの成果物は再利用します）")
+            return err, 400
+        # 前に「止める」を押した印も消す。残すと、順番待ちの間に再起動した時に「止めた回」と取り違える
+        _set_job_state(job_id, status="queued", phase=0, message="再開の準備中...", percent=0, cancel_requested_at="", **extra)
+        _add_log(job_id, "system", note)
         try:
             threading.Thread(target=_run_pipeline_thread, args=args, daemon=True).start()
         except Exception:
             _set_job_state(job_id, status="interrupted", message="再開を開始できませんでした。保存済みの素材は保持しています")
-            return jsonify({"error": "再開を開始できませんでした。画面を更新してください"}), 503
+            return "再開を開始できませんでした。画面を更新してください", 503
+    return None, 200
+
+
+@app.route("/api/resume/<job_id>", methods=["POST"])
+@login_required
+def api_resume(job_id):
+    """途中で止まったジョブを再開する（完了済みの成果物はスキップして残りだけ実行）。"""
+    # 人が再開した回は、もう一度再起動で止まっても、また1度だけ自動で続きを始める
+    err, code = _resume_job(job_id, "再開リクエストを受け付けました（完了済みの成果物は再利用します）", auto_resumed_at="")
+    if err:
+        return jsonify({"error": err}), code
     return jsonify({"ok": True, "job_id": job_id, "redirect": f"/progress/{job_id}"})
+
+
+_CANDIDATE_SECONDS = 20
 
 
 @app.route("/api/web_candidates/<job_id>/<int:no>")
@@ -1802,18 +1961,20 @@ def api_web_candidates(job_id, no):
         return {"page_url": u, "title": c.get("title", ""), "image_url": img}
 
     items = []
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        futs = [ex.submit(_resolve, c) for c in cands[:4]]
-        try:
-            for f in as_completed(futs, timeout=20):
-                try:
-                    it = f.result()
-                except Exception:
-                    continue
-                if it.get("image_url"):
-                    items.append(it)
-        except _FutTimeout:
-            pass  # 解決できた分だけ返す
+    ex = ThreadPoolExecutor(max_workers=4)
+    try:
+        for f in as_completed([ex.submit(_resolve, c) for c in cands[:4]], timeout=_CANDIDATE_SECONDS):
+            try:
+                it = f.result()
+            except Exception:
+                continue
+            if it.get("image_url"):
+                items.append(it)
+    except _FutTimeout:
+        pass  # 解決できた分だけ返す
+    finally:
+        # with で囲むと残りの検索が終わるまで待ち、20秒の上限が守られなかった（2026-12-23）
+        ex.shutdown(wait=False, cancel_futures=True)
     order = {c.get("url", ""): i for i, c in enumerate(cands)}
     items.sort(key=lambda it: order.get(it["page_url"], 99))
     return jsonify({"items": items, "current": (row or {}).get("web_source_url", "")})
@@ -1821,6 +1982,7 @@ def api_web_candidates(job_id, no):
 
 @app.route("/api/web_pick/<job_id>/<int:no>", methods=["POST"])
 @login_required
+@_one_picture
 def api_web_pick(job_id, no):
     """候補から選んだWeb写真をその文の画像として採用する（DL→差し替え→出典更新）。"""
     from web_searcher import download_thumbnail, _wikipedia_image_url, _page_main_image
@@ -1879,15 +2041,30 @@ def api_status(job_id):
     response = dict(state)
     if state.get("concurrency"):
         response["effective_concurrency"] = effective_concurrency(state["concurrency"], state.get("provider", "gpt-image"))
+    if state.get("status") == "interrupted":
+        import restart_followup
+        response["resuming_soon"] = restart_followup.coming_soon(sys.modules[__name__], state)
     return jsonify(response)
 
 
 @app.route("/api/rows/<job_id>")
 @login_required
 def api_rows(job_id):
-    """センテンス行の進捗"""
-    snapshot = load_json(OUTPUT_DIR / job_id / "rows_progress.json", {"rows": []})
-    return jsonify(snapshot)
+    """センテンス行の進捗。変わっていなければ 304（画面は数秒ごとに読む。241文の回で1回が数百KBになる）。"""
+    path = OUTPUT_DIR / job_id / "rows_progress.json"
+    try:
+        stat = path.stat()
+        etag = f"r2-{stat.st_mtime_ns:x}-{stat.st_size:x}"  # r2：失敗の理由を言い換えて返す形
+    except OSError:
+        etag = "none"
+    if request.if_none_match.contains_weak(etag):
+        response = Response(status=304)
+    else:
+        saved = load_json(path, {"rows": []})
+        response = jsonify({**saved, "rows": [image_errors.shown_row(row) for row in saved.get("rows", [])]})
+    response.set_etag(etag, weak=True)
+    response.headers["Cache-Control"] = "private, no-cache"
+    return response
 
 
 @app.route("/api/logs/<job_id>")
@@ -1988,6 +2165,7 @@ def _compare_table(jobs: list) -> list:
 
 
 _THUMB_WIDTH = 480
+_THUMB_SLOT = threading.BoundedSemaphore(1)  # 比べる画面は一度に何十枚も頼む。原寸を同時に開くとメモリが足りなくなる
 
 
 @app.route("/thumb/<job_id>/<path:filename>")
@@ -2019,7 +2197,7 @@ def serve_thumb(job_id, filename):
     try:
         if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
             from PIL import Image
-            with open_image(src) as im:
+            with _THUMB_SLOT, open_image(src) as im:
                 im = im.convert("RGB")
                 im.thumbnail((_THUMB_WIDTH, _THUMB_WIDTH))
                 tmp = dst.with_suffix(".tmp")
@@ -2091,8 +2269,24 @@ def api_cancel_job(job_id):
         return jsonify({"ok": False, "error": "この回は生成中・順番待ちではありません。画面を再読み込みしてください。"}), 409
     job_control.request(job_dir)
     _add_log(job_id, "system", "止める指示を受け付けました（作りかけの1枚が終わりしだい止まります）")
-    _set_job_state(job_id, message="止めています… 作りかけの画像が終わりしだい止まります。")
+    _set_job_state(job_id, message="止めています… 作りかけの画像が終わりしだい止まります。",
+                   cancel_requested_at=datetime.now().isoformat())
     return jsonify({"ok": True, "job_id": job_id})
+
+
+def _work_in(job_dir) -> list:
+    """消すと戻せない、人の作業（採用・編集への指示・コメント）。読めない時は、あるものとして扱う。"""
+    from material_comments import counts
+    if not (job_dir / "material_library.json").exists():
+        return []
+    try:
+        library, comments = material_store.load_library(job_dir), counts(job_dir)
+    except Exception:
+        return ["読み取れない作業の記録"]
+    found = {"採用した場面 {} 件": len(library["selections"]),
+             "編集への指示 {} 件": len(library["edit_notes"]) + len(library["scene_edit_notes"]),
+             "コメント {} 件": comments["open"] + comments["resolved"]}
+    return [label.format(count) for label, count in found.items() if count]
 
 
 @app.route("/api/jobs/<job_id>", methods=["DELETE", "POST"])
@@ -2105,6 +2299,13 @@ def api_delete_job(job_id):
     if _job_busy(job_id):
         # 生成中・順番待ちの回を消すと、作っている人の回がその場で壊れる（2026-10-22 の見直し）
         return jsonify({"ok": False, "error": "この回は生成中か順番待ちのため削除できません。終わってから削除してください。"}), 409
+    if any(key[0] == job_id for key in list(material_routes.ACTIVE)):
+        return jsonify({"ok": False, "error": "この回の候補を作っている途中のため削除できません。終わってから削除してください。"}), 409
+    if _being_redrawn(job_id):
+        return jsonify({"ok": False, "error": "この回の画像を作り直している途中のため削除できません。終わってから削除してください。"}), 409
+    kept = _work_in(job_dir)
+    if kept and request.args.get("confirm") != "work":
+        return jsonify({"ok": False, "needs_confirm": True, "error": "この回には、" + "・".join(kept) + "が残っています。"}), 409
 
     try:
         shutil.rmtree(job_dir)
@@ -2155,6 +2356,15 @@ def _job_busy(job_id: str) -> bool:
     return bool(status) and status not in {"completed", "error", "failed", "cancelled", "interrupted"}
 
 
+def _busy_reply():
+    """生成中・順番待ちの回の1枚を直そうとした時の返事。
+
+    生成中は、生成の本体が手元の記録で rows_progress.json を書き続ける。その間に1枚だけ作り直すと、
+    絵は新しいのに記録は古いまま、または描き直した絵が後から上書きされる（2026-12-23）。
+    """
+    return jsonify({"error": "この回は生成中です。生成が終わってから、もう一度お試しください。"}), 409
+
+
 def _preserve_before_regen(job_dir, no) -> None:
     """作り直しで上書きする前に、今の画像を採用画面の候補として残す（元に戻せるように・2026-10-22）。"""
     try:
@@ -2176,6 +2386,28 @@ def _preserve_before_regen(job_dir, no) -> None:
         print(f"  [regen] 作り直す前の画像を残せませんでした（作り直しは続けます）: {type(exc).__name__}", flush=True)
 
 
+def _renew_simple_prompt(job_dir, target, params, defaults, ch_keys, style_lock_text) -> bool:
+    """簡易の指示文の文を、もう一度 AI に頼む。できたら target と prompts.json を書き換えて True。"""
+    from prompter import generate_all_prompts
+    from utils import get_anthropic_client
+    try:
+        row = generate_all_prompts(
+            get_anthropic_client(ch_keys.get("anthropic", "")), [dict(target)],
+            title=params.get("title") or "センテンス図解",
+            user_instructions=params.get("user_instructions") or defaults.get("user_instructions", "") or "",
+            style_preset=params.get("style_preset", "flat_infographic"),
+            worldview_desc=style_lock_text or params.get("worldview_desc") or defaults.get("worldview_desc", "") or "",
+            max_workers=1, style_lock=bool(style_lock_text))[0]
+    except Exception as exc:
+        logging.warning("Could not renew a simple image prompt: %s", type(exc).__name__)
+        return False
+    if row.get("prompt_fallback") or not row.get("prompt"):
+        return False  # まだ AI が答えない。今までの簡易の指示文で描く
+    target.update(row, prompt_fallback=False)  # 保存は上書きなので、印は消さずに False で残す
+    _save_regen_prompt(job_dir, target)
+    return True
+
+
 def _update_regen_snapshot(job_dir, no, ok, filename=None, engine=None, route=None, route_reason=None, status=None, extra=None):
     """再生成結果を rows_progress.json に反映（chart/map/AI 共通）。
 
@@ -2191,6 +2423,8 @@ def _update_regen_snapshot(job_dir, no, ok, filename=None, engine=None, route=No
                 r["status"] = status or ("ok" if ok else "failed")
                 if filename:
                     r["filename"] = filename
+                    if ok:
+                        r.pop("prompt_fallback", None)  # 絵が替わった。簡易の指示で描いた時は extra で付け直す
                 if engine:
                     r["engine"] = engine
                 if route:
@@ -2250,23 +2484,24 @@ def _find_existing_scene_image(job_dir, no, snap_row=None, target=None):
 def _save_regen_prompt(job_dir, row):
     """ルート変更再生成で作った prompt を prompts.json に保存して次回再生成でも使えるようにする。"""
     prompts_path = job_dir / "prompts.json"
-    data = load_json(prompts_path, {"rows": []})
-    rows = data.get("rows", [])
-    replaced = False
-    for i, existing in enumerate(rows):
-        if existing.get("no") == row.get("no"):
-            merged = dict(existing)
-            merged.update(row)
-            rows[i] = merged
-            replaced = True
-            break
-    if not replaced:
-        rows.append(row)
-    data["rows"] = rows
-    try:
-        material_store.save(prompts_path, data, indent=None)
-    except Exception:
-        pass
+    with SNAPSHOT_IO_LOCK:  # 2枚を並べて作り直しても、片方の指示文を消さない
+        data = load_json(prompts_path, {"rows": []})
+        rows = data.get("rows", [])
+        replaced = False
+        for i, existing in enumerate(rows):
+            if existing.get("no") == row.get("no"):
+                merged = dict(existing)
+                merged.update(row)
+                rows[i] = merged
+                replaced = True
+                break
+        if not replaced:
+            rows.append(row)
+        data["rows"] = rows
+        try:
+            material_store.save(prompts_path, data, indent=None)
+        except Exception:
+            pass
 
 
 def _forced_route_user_instructions(force_route: str, base_instructions: str = "") -> str:
@@ -2534,6 +2769,7 @@ def _chart_variant_rows(job_dir) -> dict:
 
 @app.route("/api/chart_variant/<job_id>/<int:no>", methods=["POST"])
 @login_required
+@_one_picture
 def api_chart_variant(job_id, no):
     """グラフの「データのみ」と「先生が紹介」を入れ替える（2026-09-28 社長・新居先生）。"""
     from chart_restyle import use_chart_variant
@@ -2572,6 +2808,7 @@ def _chart_alternate_files(result_dir, rows) -> list:
 
 @app.route("/api/regenerate/<job_id>/<int:no>", methods=["POST"])
 @login_required
+@_one_picture
 def api_regenerate(job_id, no):
     """指定シーン(№)の画像を1枚だけ作り直す。
 
@@ -2583,6 +2820,8 @@ def api_regenerate(job_id, no):
     job_dir = OUTPUT_DIR / job_id
     if not job_dir.exists():
         return jsonify({"error": "ジョブのデータがサーバー上にありません（再デプロイ等で消えた可能性）。お手数ですが再生成してください。"}), 404
+    if refused := _no_room():
+        return refused
     _preserve_before_regen(job_dir, no)
 
     # manifest があればそれを、無ければ job.json を params に使う（生成中でも動くように）
@@ -2593,6 +2832,9 @@ def api_regenerate(job_id, no):
     snap_all = load_json(job_dir / "rows_progress.json", {"rows": []}).get("rows", [])
     target = next((r for r in prompts if r.get("no") == no), None)
     snap_row = next((r for r in snap_all if r.get("no") == no), None)
+    if not (target or {}).get("prompt") and (snap_row or {}).get("prompt") and snap_row.get("engine") == "ai":
+        # 写真が見つからず AI が代わりに描く文は、指示文が画面の記録にだけある。以前は「見つかりません」で直せなかった
+        target = dict(snap_row)
     extra = (request.form.get("extra_instruction", "") or "").strip()
     force_route = (request.form.get("force_route", "") or "").strip()
     diagram_edit = request.form.get("diagram_edit", "") == "1"
@@ -2672,6 +2914,10 @@ def api_regenerate(job_id, no):
         return jsonify({"error": msg}), 404
 
     route = route or "illustration"
+    # 簡易の指示文（AI の答えが間に合わなかった文）のまま描き直しても、同じような絵しか出ない。指示文から頼み直す
+    renewed = False
+    if target and target.get("prompt_fallback") and not force_route and not diagram_edit:
+        renewed = _renew_simple_prompt(job_dir, target, params, defaults, ch_keys, style_lock_text)
     if force_route and (not target or not target.get("prompt") or original_route != force_route):
         from utils import get_anthropic_client
         from prompter import generate_all_prompts
@@ -2767,7 +3013,8 @@ def api_regenerate(job_id, no):
     prompt_text = target.get("prompt", "")
     if extra:
         prompt_text = f"{prompt_text}\n\nAdditional instruction: {extra}"
-    edit_image_path = _find_existing_scene_image(job_dir, no, snap_row=snap_row, target=target)
+    # 新しい指示文で描く時は、簡易の指示で描いた絵を元にしない（元にすると、その構図のまま少し直るだけになる）
+    edit_image_path = None if renewed else _find_existing_scene_image(job_dir, no, snap_row=snap_row, target=target)
     if edit_image_path:
         prompt_text = (
             "Refine the attached existing image instead of generating a completely new one. "
@@ -2848,7 +3095,7 @@ def api_regenerate(job_id, no):
     except Exception as e:
         msg = f"再生成に失敗: {str(e)[:150]}"
         _mark_regen_failed(job_dir, no, msg, route=route, route_reason=route_reason)
-        return jsonify({"error": msg}), 500
+        return jsonify({"error": image_errors.plain(e)}), 500
 
     ok = bool(results and results[0].get("success") and results[0].get("filename"))
     filename = results[0].get("filename") if ok else None
@@ -2857,12 +3104,13 @@ def api_regenerate(job_id, no):
         if results and results[0].get("success") and not results[0].get("filename"):
             msg = "生成は完了しましたが、画像ファイル名が返りませんでした"
         _mark_regen_failed(job_dir, no, msg, route=route, route_reason=route_reason)
-        return jsonify({"error": msg}), 500
+        return jsonify({"error": image_errors.plain(msg)}), 500
 
     success_extra = {
         "error": "",
         "regen_finished_at": datetime.now().isoformat(timespec="seconds"),
         "verify_issue": False,
+        "prompt_fallback": bool(target.get("prompt_fallback")),
     }
     if diagram_edit:
         success_extra.update({

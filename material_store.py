@@ -12,6 +12,7 @@ import re
 import shutil
 import threading
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -81,6 +82,30 @@ def read(path, default=None):
 def digest(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+_DIGESTS = OrderedDict()  # (場所, inode, 大きさ, 更新時刻) → 中身の印。このプロセスの間だけ覚える
+_DIGESTS_LOCK = threading.Lock()
+_DIGESTS_MAX = 8000
+
+
+def known_digest(path):
+    """中身の印（SHA-256）。前に読んだ時から大きさも更新時刻も変わっていなければ、読み直さない。
+
+    採用の画面を開くたびに最初の絵を全部（140枚・約170MB）読み直し、その間は全員の採用が待たされていた（2026-12-23）。
+    """
+    stat = Path(path).stat()
+    key = (str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    with _DIGESTS_LOCK:
+        if key in _DIGESTS:
+            _DIGESTS.move_to_end(key)
+            return _DIGESTS[key]
+    value = digest(path)
+    with _DIGESTS_LOCK:
+        _DIGESTS[key] = value
+        while len(_DIGESTS) > _DIGESTS_MAX:
+            _DIGESTS.popitem(last=False)
+    return value
 
 
 def safe_path(root, relative):
@@ -250,33 +275,70 @@ def snapshot(job_dir, library, no, path, label, metadata=None):
     return previous or entry
 
 
-def sync_originals(job_dir, library):
+def _already_added(job_dir, library, no, path):
+    """同じ中身の絵が、もうこの場面の候補にあるか（あれば、開いて検査し直さない）。"""
+    listed = library["candidates"].get(str(no))
+    if not listed:
+        return False
+    entry = str(no) + "-" + known_digest(path)
+    return any(c["id"] == entry and (Path(job_dir) / c["filename"]).is_file() for c in listed)
+
+
+def sync_originals(job_dir, library, unreadable=None):
+    """最初に作った絵を候補へ取り込む。unreadable（リスト）を渡すと、読めない絵は場面の番号を入れて次へ進む。
+
+    以前は1枚読めないだけで取り込み全体が失敗し、どの場面かも分からなかった（2026-12-23）。
+    """
     added = 0
     for row in source_rows(job_dir):
-        if row.get("diagram_variants"):
-            no = str(row["no"])
-            before = len(library["candidates"].get(no, []))
-            for i, variant in enumerate(row["diagram_variants"], 1):
-                path = safe_path(Path(job_dir) / "images", variant["filename"])
-                if path.is_file():
-                    snapshot(job_dir, library, no, path, f"{variant['label']}・第{i}案",
-                             {"route": variant["route"]})
-            added += len(library["candidates"].get(no, [])) - before
-            if filename := row.get("filename"):
-                if any(v["filename"] == filename for v in row["diagram_variants"]):
-                    continue
-        filename = row.get("filename") or row.get("web_local_file")
-        if not filename:
-            continue
-        path = safe_path(Path(job_dir) / "images", filename)
-        if not path.is_file():
-            continue
         no = str(row["no"])
         before = len(library["candidates"].get(no, []))
-        snapshot(job_dir, library, no, path, "生成した素材",
-                 {k: row.get(k, "") for k in ("web_source_url", "license", "attribution", "route")})
-        added += len(library["candidates"][no]) - before
+        for filename, label, metadata in _originals(row):
+            try:
+                path = safe_path(Path(job_dir) / "images", filename)
+                if path.is_file() and not _already_added(job_dir, library, no, path):
+                    snapshot(job_dir, library, no, path, label, metadata)
+            except (OSError, ValueError):
+                if unreadable is None:
+                    raise
+                if no not in unreadable:
+                    unreadable.append(no)  # 2案のうち1枚が読めなくても、もう1枚は取り込む
+        added += len(library["candidates"].get(no, [])) - before
     return added
+
+
+def _originals(row):
+    """その場面のために最初に作った絵。(ファイル名, 候補の名前, 記録) を順に返す。"""
+    variants = row.get("diagram_variants") or []
+    for i, variant in enumerate(variants, 1):
+        yield variant["filename"], f"{variant['label']}・第{i}案", {"route": variant["route"]}
+    filename = row.get("filename") or row.get("web_local_file")
+    listed = any(v["filename"] == row.get("filename") for v in variants)
+    if filename and not (row.get("filename") and listed):
+        yield filename, "生成した素材", {k: row.get(k, "") for k in ("web_source_url", "license", "attribution", "route")}
+
+
+def edit_steps(library, no, picked):
+    """文章での手直しを重ねた候補の、最初の絵と、そこからの指示（古い順）。1回も直していなければ指示は空。
+
+    手直しは絵全体を描き直すので、直した絵をまた直すと色が少しずつずれる（12/20 制作担当からの報告）。
+    最初の絵に、これまでの指示をまとめて1回で頼み直せるようにする。
+    途中に、指示だけでは作り直せない直し（左右反転・文字の直し・囲んだ部分・写真の加工・組み合わせ）があれば None。
+    """
+    by_id = {c["id"]: c for c in library["candidates"].get(str(no), [])}
+    notes, steps, seen = library.get("production_instructions") or {}, [], set()
+    while picked.get("parent_id") in by_id:
+        kind = (library["requests"].get(picked.get("request_id")) or {}).get("kind")
+        if kind == "generate":
+            break  # 種類を変えて新しく描いた絵。ここが最初の版
+        note = notes.get(picked.get("request_id")) or {}
+        if (kind not in {"edit", "auto_fix"} or picked["id"] in seen or picked.get("photo_edit") or picked.get("combined_with")
+                or note.get("scope", "whole") != "whole" or note.get("source") != picked["parent_id"] or not note.get("effective")):
+            return None
+        seen.add(picked["id"])
+        steps[:0] = note.get("steps") or [note["effective"]]
+        picked = by_id[picked["parent_id"]]
+    return picked, steps
 
 
 def candidate(library, no, candidate_id):
@@ -424,8 +486,20 @@ def clean_edit_note(value):
     return note
 
 
+class NoteConflict(ValueError):
+    """書いている間に、ほかの人が同じ欄を書き換えた。current は今の文。"""
+
+    def __init__(self, current):
+        super().__init__("この欄は、書いている間にほかの人が書き換えました。")
+        self.current = current
+
+
 def edit_note_change(job_dir, body):
-    """Keep notes for individual images separate from directions for scenes without one."""
+    """Keep notes for individual images separate from directions for scenes without one.
+
+    before（書き始めた時の文）が送られてきたら、今の文と同じ時だけ保存する。後から届いた方で丸ごと置き換えると、
+    先に保存したほかの人の文が消え、履歴にも残らない（2026-12-23）。
+    """
     with LOCK:
         lib = load_library(job_dir)
         no = str(body.get("no"))
@@ -445,6 +519,8 @@ def edit_note_change(job_dir, body):
         note = clean_edit_note(body.get("note"))
         if note == notes.get(key, ""):
             return lib
+        if "before" in body and clean_edit_note(body["before"]) != notes.get(key, ""):
+            raise NoteConflict(notes.get(key, ""))
         if note:
             notes[key] = note
         else:
@@ -548,14 +624,17 @@ def selection_hash(job_dir, lib=None):
     return hashlib.sha256(json.dumps(contents, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def handoff_images(job_dir, lib, no):
+CHANGED_IMAGE = "場面 {no} の採用素材の内容が変わっています。この場面で、使う画像をもう一度選んでください"
+
+
+def handoff_images(job_dir, lib, no, verify=True):
     images = []
     ids = selected_ids(lib, no)
     for index, cid in enumerate(ids):
         asset = dict(candidate(lib, no, cid))
         path = safe_path(job_dir, asset["filename"])
-        if not path.is_file() or digest(path) != asset["sha256"]:
-            raise ValueError("採用素材の内容が変わっています")
+        if not path.is_file() or (verify and digest(path) != asset["sha256"]):
+            raise ValueError(CHANGED_IMAGE.format(no=no))
         number = image_number(no, index)
         filename = adopted_filename(number, path, len(ids))
         if filename:
@@ -570,7 +649,17 @@ def row_images(row):
         {"number": row["no"], "asset": row["asset"], "edit_note": row["edit_note"]}]
 
 
-def handoff(job_dir):
+def check_images(job_dir, data):
+    """採用した絵の中身が、採用した時のままかを確かめる（前に読んだ時から変わっていない絵は、読み直さない）。"""
+    for row in data["rows"]:
+        for item in row_images(row):
+            asset = item["asset"]
+            if asset and known_digest(safe_path(job_dir, asset["filename"])) != asset["sha256"]:
+                raise ValueError(CHANGED_IMAGE.format(no=row["no"]))
+
+
+def handoff(job_dir, verify=True):
+    """編集へ渡す内容。verify=False は中身の照合を省く（件数を見るだけの時・鍵の外で照合する時）。"""
     from material_comments import counts
     context = read(Path(job_dir) / "material_context.json")
     if not context:
@@ -584,7 +673,7 @@ def handoff(job_dir):
         previous_chapter = r.get("chapter_index", 0)
         no = str(r["no"])
         display = display_mode(r, lib)
-        images = handoff_images(job_dir, lib, r["no"]) if display == "image" else []
+        images = handoff_images(job_dir, lib, r["no"], verify) if display == "image" else []
         first = images[0] if images else {}
         if display == "image":
             if not images:

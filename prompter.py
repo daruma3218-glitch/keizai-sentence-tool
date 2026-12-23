@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 import anthropic
 
-from utils import cached_user_content, claude_query, parse_json_array
+from utils import AIUnavailable, cached_user_content, claude_query, parse_json_array
 from channel_styles import is_otona_style, is_suasi_style
 from suasi_pose import POSE_PLANNING_INSTRUCTION, select_pose
 
@@ -49,9 +49,15 @@ PROMPTER_OVERALL_TIMEOUT_SECONDS = 360
 PROMPTER_ROUND_SECONDS = 330 if _PROMPTER_SLOW else 200
 
 
+# PC のワーカーは全ツールで同時3本まで（subsk-worker の PARALLEL）。6並列で頼んでも進むのは3本ずつなので、
+# 上限の巡回数は3本で数える（2026-12-23。6本で数えて、始まる前に取り消された束が簡易の指示文になっていた）。
+PROMPTER_REAL_PARALLEL = 3
+FALLBACK_KEY = "prompt_fallback"  # AI の答えが使えず、機械で作った簡易の指示文の印
+
+
 def prompter_overall_timeout(n_batches: int, max_workers: int) -> int:
     """指示文づくり全体の時間上限（秒）。並列の巡回数 × 1巡の見込み＋余裕。最低 PROMPTER_OVERALL_TIMEOUT_SECONDS。"""
-    rounds = -(-max(1, n_batches) // max(1, max_workers))
+    rounds = -(-max(1, n_batches) // max(1, min(max_workers, PROMPTER_REAL_PARALLEL)))
     # 1バッチが ASTRA で時間切れ→Claude でやり直す分(制限×2)は、短い回でも待つ
     return max(PROMPTER_OVERALL_TIMEOUT_SECONDS, rounds * PROMPTER_ROUND_SECONDS + 60,
                2 * PROMPTER_BATCH_TIMEOUT_SECONDS + 60)
@@ -492,6 +498,7 @@ def _fallback_prompt_for_row(row: dict) -> dict:
         "allowed_terms": auto_terms,
         "diagram_blueprint": blueprint or {},
         "character": False,
+        FALLBACK_KEY: True,
     }
 
 
@@ -763,6 +770,7 @@ JSON のみ。"""
                 "allowed_terms": fallback_terms,
                 "diagram_blueprint": bp,
                 "character": False,
+                FALLBACK_KEY: True,
             })
     return merged
 
@@ -777,8 +785,12 @@ def generate_all_prompts(
     max_workers: int = 6,
     log: Optional[Callable] = None,
     style_lock: bool = False,
+    stats: dict = None,
 ) -> list:
-    """全センテンスを並列バッチで英文プロンプト化"""
+    """全センテンスを並列バッチで英文プロンプト化
+
+    stats を渡すと、AI に頼めなかった（応答なし・時間切れ）文の数を stats["unanswered"]、番号を stats["silent"] に入れる。
+    """
     log = log or (lambda *a, **kw: None)
 
     batches = []
@@ -793,43 +805,61 @@ def generate_all_prompts(
     prompts_by_no = {}
     completed = 0
 
+    def accept(results) -> int:
+        """1束の答えを取り込む。簡易の指示文でない件数を返す。"""
+        good = 0
+        for p in results or []:
+            if p.get("no") is not None and p.get("prompt"):
+                prompts_by_no[p["no"]] = p
+                good += not p.get(FALLBACK_KEY)
+        return good
+
+    unanswered = set()  # AI に頼めなかった文（応答なし・時間切れ・始まる前に上限）
+    late = {}  # 上限の時に、まだ答えを待っていた束（下の with を抜けるまでに答えが届く）
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_idx = {
             executor.submit(generate_prompts_batch, client, batch, title, user_instructions, style_preset,
                             worldview_desc, style_lock): i
             for i, batch in enumerate(batches)
         }
-        batches_by_idx = {i: batch for i, batch in enumerate(batches)}
-        def fallback_batch(idx: int, reason: str):
-            nonlocal completed
-            fallback = [_fallback_prompt_for_row(r) for r in batches_by_idx.get(idx, [])]
-            for p in fallback:
-                prompts_by_no[p["no"]] = p
-            completed += 1
-            log("warn", f"プロンプトバッチ {idx + 1}/{len(batches)} が失敗/タイムアウト。機械プロンプトで続行します: {reason[:120]}")
-            log("prompter", f"バッチ {completed}/{len(batches)} 完了（フォールバック {len(fallback)} 件）")
-
+        seen = set()  # 結果を受け取り終えた束
         try:
-            iterator = as_completed(future_to_idx, timeout=prompter_overall_timeout(len(batches), max_workers))
-            for future in iterator:
+            for future in as_completed(future_to_idx, timeout=prompter_overall_timeout(len(batches), max_workers)):
                 idx = future_to_idx[future]
+                seen.add(future)
+                completed += 1
                 try:
-                    results = future.result(timeout=1)
-                    for p in results:
-                        if p.get("no") is not None:
-                            prompts_by_no[p["no"]] = p
-                    completed += 1
+                    results = future.result()
+                    accept(results)
                     log("prompter", f"バッチ {completed}/{len(batches)} 完了（{len(results)} 件）")
                 except Exception as e:
-                    fallback_batch(idx, str(e))
+                    if isinstance(e, AIUnavailable):
+                        unanswered.update(r["no"] for r in batches[idx])
+                    log("warn", f"プロンプトバッチ {idx + 1}/{len(batches)} が失敗/タイムアウト。機械プロンプトで続行します: {str(e)[:120]}")
+                    log("prompter", f"バッチ {completed}/{len(batches)} 完了（フォールバック {len(batches[idx])} 件）")
         except FuturesTimeout:
-            log("warn", "プロンプト生成が全体時間上限に達しました。未完了バッチは機械プロンプトで続行します")
-        finally:
-            for future, idx in future_to_idx.items():
-                if future.done():
-                    continue
-                future.cancel()
-                fallback_batch(idx, "全体タイムアウト")
+            log("warn", "プロンプト生成が全体時間上限に達しました。答えを待っている束だけ受け取り、残りは機械プロンプトで続行します")
+        for future, idx in future_to_idx.items():
+            # 始まっていない束は取り消す。始まっている束は、with を抜ける時にどのみち終わりまで待つので、答えを使う
+            if future not in seen:
+                if future.cancel():
+                    unanswered.update(r["no"] for r in batches[idx])
+                else:
+                    late[future] = idx
+
+    for future, idx in late.items():
+        try:
+            count = accept(future.result())
+        except Exception as e:
+            unanswered.update(r["no"] for r in batches[idx])
+            log("warn", f"プロンプトバッチ {idx + 1}/{len(batches)} は時間の上限の後も答えがありませんでした: {str(e)[:120]}")
+            continue
+        if count:
+            log("prompter", f"時間の上限の後に届いた答えを使いました（バッチ {idx + 1}/{len(batches)}・{count} 件）")
+
+    if stats is not None:
+        stats["silent"] = sorted(unanswered - set(prompts_by_no))
+        stats["unanswered"] = len(stats["silent"])
 
     out_rows = []
     for r in rows:
@@ -843,10 +873,17 @@ def generate_all_prompts(
         merged_row["allowed_terms"] = p.get("allowed_terms", [])
         merged_row["diagram_blueprint"] = p.get("diagram_blueprint", {})
         merged_row["character"] = bool(p.get("character", False))  # キャラ固定フラグを引き継ぐ
+        merged_row.pop(FALLBACK_KEY, None)
+        if p.get(FALLBACK_KEY):
+            merged_row[FALLBACK_KEY] = True
         if is_suasi_style(worldview_desc) and merged_row["type"] in ("illustration", "diagram"):
             pose = select_pose({**merged_row, "suasi_pose": p.get("suasi_pose"),
                                 "suasi_pose_reason": p.get("suasi_pose_reason")})
             merged_row.update(suasi_pose=pose["pose_id"], suasi_pose_reason=pose["reason"])
         out_rows.append(merged_row)
 
+    simple = [r["no"] for r in out_rows if r.get(FALLBACK_KEY)]
+    if simple:
+        log("warn", f"AIの答えが間に合わず、{len(simple)} 文は簡易の指示文になりました: "
+                    + "・".join(f"№{no}" for no in simple[:20]) + (" ほか" if len(simple) > 20 else ""))
     return out_rows

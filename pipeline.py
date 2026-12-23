@@ -39,6 +39,13 @@ VALID_STYLES = ("flat_infographic", "pictogram", "comic", "whiteboard", "soviet_
 VALID_ROUTE_MODES = ("auto", "all_ai")
 
 
+def _nap(seconds: float) -> bool:
+    """決まった秒数を待つだけ（_wait_or_stop に渡す。待つ相手が無いので、いつも False）。"""
+    import time
+    time.sleep(seconds)
+    return False
+
+
 class SentencePipeline:
     """センテンス単位の図解生成パイプライン"""
 
@@ -476,6 +483,26 @@ class SentencePipeline:
             import job_control
             raise job_control.JobCancelled()
 
+    @staticmethod
+    def _stop_if_ai_is_silent(step: str, unanswered: int, total: int):
+        """AI に頼めなかった文が半分を超えたら、有料の画像を作る前に止める（2026-12-23）。
+
+        以前は、社長の PC（AI の中継）が応答しない時も、機械の決まりの振り分けと簡易の指示文のまま
+        全部の画像を描いていた。使えない絵に費用がかかり、直しも1枚ずつになる。止めた回は、できている
+        工程を残して再開できる。答えの中身が崩れただけの時は、今までどおり簡易の指示文で進める。
+        """
+        if total and unanswered * 2 > total:
+            raise RuntimeError(f"{step}のAIが応答しなかったため、画像を作る前に止めました（{total} 文のうち {unanswered} 文）。"
+                               "少し時間をおいて「残りの生成を再開」を押すと、続きから作れます。")
+
+    @staticmethod
+    def _stop_if_no_room(results: list):
+        """保存先の空きが無くなったら、残りを「描けなかった」で終えず、再開できる形で止める（2026-12-23）。"""
+        from image_files import STORAGE_FULL
+        if any(r.get("error") == STORAGE_FULL for r in results):
+            raise RuntimeError("保存先の空きが無くなったため、画像づくりを止めました。できた絵は残っています。"
+                               "管理者に知らせて、空きができてから「残りの生成を再開」を押してください。")
+
     def _wait_or_stop(self, wait_a_moment, seconds) -> bool:
         """wait_a_moment(秒) が真を返すまで待つ。止めた回はすぐ抜ける。戻り値は、待っていた物が終わったか。"""
         import time as _time
@@ -760,6 +787,46 @@ class SentencePipeline:
             tags.append("style_mismatch")
         return tags[:6]
 
+    # 一時的な失敗で描けなかった絵の、自動の描き直し
+    REDO_WAIT = 20.0  # 秒。混み合いが引くのを待つ
+    REDO_FLOOR = 6    # この枚数か全体の4分の1を超えて失敗していたら、画像AI側の不調とみて描き直さない
+
+    def _redo_brief_failures(self, results: list, targets: list, draw, concurrency: int) -> list:
+        """混雑・時間切れ・通信切れで描けなかった絵だけを、もう1回だけ描く（2026-12-23）。
+
+        以前は1回失敗するとそのまま「生成失敗」で残り、終わった後に人が1枚ずつ作り直していた。
+        安全の決まりで断られた絵・鍵や上限の問題は、描き直しても同じなので対象にしない。
+        """
+        import image_errors
+        by_no = {t["index"]: t for t in targets}
+        again = {r["index"]: r for r in results
+                 if not r.get("success") and r.get("index") in by_no and image_errors.brief(r.get("error"))}
+        if not again or self._stopped():
+            return results
+        if len(again) > max(self.REDO_FLOOR, len(results) // 4):
+            self._log("generator", f"描けなかった絵が {len(again)} 枚と多いため、自動の描き直しは行いません",
+                      "画像AI側の不調かもしれません。時間をおいて「表示中の失敗・要確認を作り直す」をお試しください")
+            return results
+        self._log("generator", f"一時的な失敗で描けなかった {len(again)} 枚を、もう1回だけ描き直します",
+                  "、".join(f"№{no}: {str(r.get('error') or '')[:40]}" for no, r in list(again.items())[:8]))
+        self._progress(3, f"描けなかった {len(again)} 枚を、もう1回だけ描き直しています...", 85)
+        self._wait_or_stop(lambda seconds: _nap(seconds), self.REDO_WAIT)
+
+        def on_event(info: dict):
+            update = {"status": info.get("status", ""), "error": info.get("error") or ""}
+            if update["status"] == "ok":
+                update["filename"] = info.get("filename")
+            self._update_row(info.get("index", 0), **update)
+
+        redone = {}
+        for provider, group in self._group_by_provider([by_no[no] for no in again]):
+            self._stop_point()
+            for result in draw(provider, group, max(1, concurrency // 2), on_event):
+                redone[result.get("index")] = result
+        done = sum(1 for r in redone.values() if r.get("success"))
+        self._log("generator", f"描き直し完了: {done} 枚できました" + (f"・{len(again) - done} 枚は描けませんでした" if done < len(again) else ""))
+        return [redone.get(r.get("index"), r) if r.get("index") in again else r for r in results]
+
     def _save_generation_checkpoint(self, batch_idx: int, total_batches: int, batch_targets: list, batch_results: list):
         """章/ブロック単位の生成完了をディスクへ保存する。途中停止時の確認材料にする。"""
         with self._rows_lock:
@@ -944,12 +1011,14 @@ class SentencePipeline:
                 if not self.auto_web_photos:
                     route_instructions = ("Web写真は使いません。web_photoを選ばず、実在の人物や出来事は"
                                           "図解やイラストで説明してください。\n" + (route_instructions or ""))
+                route_stats = {}
                 routes = route_all_sentences(
                     client, rows, title,
                     user_instructions=route_instructions,
                     max_workers=self.router_concurrency, log=self._log,
-                    few_shot=few_shot,
+                    few_shot=few_shot, stats=route_stats,
                 )
+                self._stop_if_ai_is_silent("文ごとの素材の選び分け", route_stats.get("unanswered", 0), len(rows))
             else:  # all_ai: v1 互換（全文 AI 生成）
                 self._log("router", "route_mode=all_ai: 全文を AI 生成に回します")
                 routes = {
@@ -1130,6 +1199,19 @@ class SentencePipeline:
         # 再開時: 前回のプロンプトが今回の対象を全てカバーしていれば再利用（Claude節約）。
         # 対象が変わっていたら（ルート再計算等）安全側に倒して作り直す。
         rows_with_prompts = None
+
+        def make_prompts(targets):
+            prompt_stats = {}
+            made = generate_all_prompts(
+                client, targets, title=title,
+                user_instructions=self.user_instructions,
+                style_preset=self.style_preset, worldview_desc=self.worldview_desc,
+                max_workers=6, log=self._log, style_lock=self.style_lock, stats=prompt_stats,
+            )
+            self._stop_if_ai_is_silent("画像の指示文づくり", prompt_stats.get("unanswered", 0), len(targets))
+            self._remove_image_text_terms(made)
+            return made
+
         if self.resume:
             cached_prompts = (load_json(self.output_dir / "prompts.json", {}) or {}).get("rows")
             if cached_prompts:
@@ -1139,14 +1221,15 @@ class SentencePipeline:
                     rows_with_prompts = cached_prompts
                     self._log("resume",
                               f"再開: 画像プロンプトを再利用（{len(rows_with_prompts)} 件・Claude呼び出しスキップ）")
+                    # 前回 AI の答えが無くて簡易の指示文になった文は、まだ絵が無ければ頼み直す
+                    simple = {r.get("no") for r in cached_prompts if r.get("prompt_fallback")} - set(finished)
+                    targets = [r for r in ai_rows_for_prompts if r["no"] in simple]
+                    if targets:
+                        self._log("resume", f"簡易の指示文だった {len(targets)} 件を、AI に頼み直します")
+                        renewed = {r["no"]: r for r in make_prompts(targets)}
+                        rows_with_prompts = [renewed.get(r.get("no"), r) for r in cached_prompts]
         if rows_with_prompts is None:
-            rows_with_prompts = generate_all_prompts(
-                client, ai_rows_for_prompts, title=title,
-                user_instructions=self.user_instructions,
-                style_preset=self.style_preset, worldview_desc=self.worldview_desc,
-                max_workers=6, log=self._log, style_lock=self.style_lock,
-            )
-            self._remove_image_text_terms(rows_with_prompts)
+            rows_with_prompts = make_prompts(ai_rows_for_prompts)
         save_json(self.output_dir / "prompts.json", {"rows": rows_with_prompts})
         self._log("prompter", f"プロンプト生成完了: {len(rows_with_prompts)} 件")
 
@@ -1159,6 +1242,7 @@ class SentencePipeline:
                 suasi_pose=r.get("suasi_pose", ""),
                 suasi_pose_reason=r.get("suasi_pose_reason", ""),
                 type=r.get("type", "illustration"),
+                prompt_fallback=bool(r.get("prompt_fallback")),
             )
         self._progress(2, "プロンプト生成完了", 35)
         self._stop_point()
@@ -1539,11 +1623,9 @@ class SentencePipeline:
         def on_item_event(info: dict):
             no = info.get("index", 0)
             status = info.get("status", "")
-            update = {"status": status}
+            update = {"status": status, "error": info.get("error") or ""}  # 遅れて描けた絵に、時間切れの文を残さない
             if status == "ok":
                 update["filename"] = info.get("filename")
-            if info.get("error"):
-                update["error"] = info["error"]
             self._update_row(no, **update)
             # 生成が1枚進むたびにプログレスバー(40→85%)とメッセージを更新し、
             # 長時間ジョブでも「止まって見えない」ようにする。
@@ -1555,6 +1637,26 @@ class SentencePipeline:
                     self._progress(3,
                                    f"画像を並列生成中（{done}/{gt} 枚 / {current_provider_label}）...",
                                    min(85, pct))
+
+        def draw(provider, targets, concurrency, callback):
+            drawn = run_parallel_generation(
+                prompts=targets,
+                channel_id=self.channel_id,
+                output_dir=self.images_dir,
+                provider=provider,
+                gemini_api_key=gemini_key,
+                openai_api_key=openai_key,
+                openai_quality=self.openai_quality,
+                openai_model=self.openai_model, **self._gemini_options(),
+                concurrency=concurrency,
+                style_preset=self.style_preset,
+                progress_callback=callback,
+                reference_image_path=self.character_ref_path,
+                realphoto_watermark=self.realphoto_watermark,
+                style_lock_text=self.style_lock_text,
+            )
+            self._stop_if_no_room(drawn)
+            return drawn
 
         generation_batches = self._chunk_generation_targets(
             generation_targets,
@@ -1586,13 +1688,8 @@ class SentencePipeline:
                     label,
                 )
 
-            provider_groups = []
-            for target in batch_targets:
-                target_provider = self._provider_for_target(target)
-                if provider_groups and provider_groups[-1][0] == target_provider:
-                    provider_groups[-1][1].append(target)
-                else:
-                    provider_groups.append((target_provider, [target]))
+            # 生成先ごとにまとめる。以前は隣り合う絵だけをまとめていて、種類が交互に並ぶ回は1枚ずつになっていた
+            provider_groups = self._group_by_provider(batch_targets)
 
             batch_results = []
             for target_provider, provider_targets in provider_groups:
@@ -1608,23 +1705,7 @@ class SentencePipeline:
                         " / ".join(f"{k}:{v}" for k, v in sorted(type_counts.items())),
                     )
 
-                provider_results = run_parallel_generation(
-                    prompts=provider_targets,
-                    channel_id=self.channel_id,
-                    output_dir=self.images_dir,
-                    provider=target_provider,
-                    gemini_api_key=gemini_key,
-                    openai_api_key=openai_key,
-                    openai_quality=self.openai_quality,
-                    openai_model=self.openai_model, **self._gemini_options(),
-                    concurrency=eff_concurrency,
-                    style_preset=self.style_preset,
-                    progress_callback=on_item_event,
-                    reference_image_path=self.character_ref_path,
-                    realphoto_watermark=self.realphoto_watermark,
-                    style_lock_text=self.style_lock_text,
-                )
-                batch_results.extend(provider_results)
+                batch_results.extend(draw(target_provider, provider_targets, eff_concurrency, on_item_event))
                 generation_done_offset += len(provider_targets)
             results.extend(batch_results)
             if len(generation_batches) > 1:
@@ -1641,6 +1722,7 @@ class SentencePipeline:
                 except Exception:
                     pass
 
+        results = self._redo_brief_failures(results, generation_targets, draw, eff_concurrency)
         new_success = sum(1 for r in results if r.get("success"))
         fail_count = len(results) - new_success
         success_count = new_success + resumed_ai_done
@@ -1778,32 +1860,42 @@ class SentencePipeline:
                         web_fallback=True,
                     )
                 fallback_rows_for_prompts = self._attach_diagram_context(missing_web_rows, rows)
+                fallback_stats = {}
                 fallback_prompts = generate_all_prompts(
                     client, fallback_rows_for_prompts, title=title,
                     user_instructions=self.user_instructions,
                     style_preset=self.style_preset, worldview_desc=self.worldview_desc,
-                    max_workers=4, log=self._log, style_lock=self.style_lock,
+                    max_workers=4, log=self._log, style_lock=self.style_lock, stats=fallback_stats,
                 )
                 self._remove_image_text_terms(fallback_prompts)
+                # AI の答えが無かった文は、簡易の指示文のまま有料の絵を描かず、作り直せる形で残す（2026-12-23）
+                silent = set(fallback_stats.get("silent") or ())
+                if silent:
+                    fail_count += len(silent)
+                    self._log("websearch", f"指示文を作るAIが応答しなかった {len(silent)} 件は、描かずに残しました",
+                              "この場面の「作り直す」を押すと、指示文から作り直します")
                 for r in fallback_prompts:
                     self._update_row(
                         r["no"],
+                        prompt_fallback=bool(r.get("prompt_fallback")),
                         prompt=r.get("prompt", ""),
                         allowed_terms=r.get("allowed_terms", []),
                         type=fallback_route,
                         suasi_pose=r.get("suasi_pose", ""),
                         suasi_pose_reason=r.get("suasi_pose_reason", ""),
                     )
-                    fallback_targets.append(fallback_target(r))
+                    if r["no"] in silent:
+                        self._update_row(r["no"], status="failed",
+                                         error="指示文を作るAIが応答しなかったため、まだ描いていません。「作り直す」で描けます。")
+                    else:
+                        fallback_targets.append(fallback_target(r))
 
                 def on_web_fallback_event(info: dict):
                     no = info.get("index", 0)
                     status = info.get("status", "")
-                    update = {"status": status}
+                    update = {"status": status, "error": info.get("error") or ""}
                     if status == "ok":
                         update["filename"] = info.get("filename")
-                    if info.get("error"):
-                        update["error"] = info["error"]
                     self._update_row(no, **update)
                     if status in ("ok", "failed"):
                         gt = info.get("grand_total") or 0
@@ -1815,22 +1907,10 @@ class SentencePipeline:
                 self._stop_point()
                 if fallback_targets:
                     fb_concurrency = min(eff_concurrency, 3)
-                    web_fallback_results = run_parallel_generation(
-                        prompts=fallback_targets,
-                        channel_id=self.channel_id,
-                        output_dir=self.images_dir,
-                        provider=self.provider,
-                        gemini_api_key=gemini_key,
-                        openai_api_key=openai_key,
-                        openai_quality=self.openai_quality,
-                        openai_model=self.openai_model, **self._gemini_options(),
-                        concurrency=fb_concurrency,
-                        style_preset=self.style_preset,
-                        progress_callback=on_web_fallback_event,
-                        reference_image_path=self.character_ref_path,
-                        realphoto_watermark=self.realphoto_watermark,
-                        style_lock_text=self.style_lock_text,
-                    )
+                    web_fallback_results = draw(self.provider, fallback_targets, fb_concurrency, on_web_fallback_event)
+                    web_fallback_results = self._redo_brief_failures(
+                        web_fallback_results, fallback_targets,
+                        lambda _provider, targets, *rest: draw(self.provider, targets, *rest), fb_concurrency)
                     fb_success = sum(1 for r in web_fallback_results if r.get("success"))
                     fb_fail = len(web_fallback_results) - fb_success
                     success_count += fb_success
@@ -1852,6 +1932,13 @@ class SentencePipeline:
                     )
                 except Exception as e:
                     self._log("verify", f"代わりに描いた絵の見直しをスキップ（{str(e)[:80]}）")
+                try:
+                    # 写真の代わりに描いた絵にも人物は出る。腕・手も、ほかの絵と同じように見る（2026-12-23）
+                    self._check_limbs(
+                        web_fallback_results + [{"success": True, "index": st["no"], "filename": st["filename"]} for st in reused],
+                        fallback_targets + [fallback_target(st) for st in reused], keys=(gemini_key, openai_key))
+                except Exception as e:
+                    self._log("verify", f"代わりに描いた絵の腕・手の検品をスキップ（{str(e)[:80]}）")
                 self._stop_point()
 
         # ===== マニフェスト =====
@@ -1971,6 +2058,8 @@ class SentencePipeline:
             "skip_route_count": len(skip_rows),
             "generated": success_count,
             "failed": fail_count,
+            # AI の指示文が間に合わず、簡易の指示で描いた絵（完了の知らせと画面に枚数を出す）
+            "simple_prompts": sum(1 for r in final_rows if r.get("prompt_fallback") and r.get("filename")),
             "web_fallback_generated": sum(1 for r in web_fallback_results if r.get("success")),
             "skipped_decorative": skipped_decorative,
             "thinned": thinned_count,  # 均等配置のため間引かれた数
@@ -1983,8 +2072,11 @@ class SentencePipeline:
         self._stop_point()  # ここから先は完成として書き出す（完了の記録があると再開できない）
         save_json(self.output_dir / "manifest.json", manifest)
 
-        # CSV
-        self._write_csv(self.output_dir / "result.csv", final_rows)
+        # CSV。完了の記録の後なので、ここで失敗しても完成のままにする（以前は「エラー」なのに再開も断られた）
+        try:
+            self._write_csv(self.output_dir / "result.csv", final_rows)
+        except Exception as e:
+            self._log("warn", f"一覧表（CSV）の書き出しに失敗しました: {str(e)[:80]}")
 
         # HTML ギャラリー（画像を埋め込んだ表。開けばぱっと全体を見渡せる）
         self._write_gallery(self.output_dir / "result.html", final_rows, title)
@@ -2260,7 +2352,7 @@ class SentencePipeline:
     # イラストを描き直す文字・数字の誤り（言い回しや構図の好みでは描き直さない）
     REDRAW_TAGS = frozenset({"unreadable_text", "factual_risk"})
 
-    def _review_all(self, items, call, on_verdict, label="見直し"):
+    def _review_all(self, items, call, on_verdict, label="見直し", parallel=0):
         """items を並列で全部見直し、1枚ずつ on_verdict(t, v) に渡す。戻り値は確認できた枚数。
 
         1枚の失敗はその1枚だけ「未確認」のまま残す。PCワーカーの生存確認が一瞬途切れた（worker_unavailable）
@@ -2285,7 +2377,7 @@ class SentencePipeline:
         if self._stopped():
             self._log("verify", f"止めた回なので、{label}は行いません（未確認のまま残します）")
             return checked
-        ex = ThreadPoolExecutor(max_workers=self.REVIEW_PARALLEL)
+        ex = ThreadPoolExecutor(max_workers=parallel or self.REVIEW_PARALLEL)
         try:
             futs = {ex.submit(one, t): t for t in items}
             for f in as_completed(futs, timeout=budget):
@@ -2662,7 +2754,6 @@ class SentencePipeline:
         """
         if not self.limb_check or not keys or self._stopped():
             return
-        from concurrent.futures import ThreadPoolExecutor
         from generator import depicts_recurring_character
         from limb_qa import FIX_HINT, check_limbs
 
@@ -2683,21 +2774,26 @@ class SentencePipeline:
 
         def judge(t):
             path = self.images_dir / f"{t['index']}.png"
-            return t, (check_limbs(path, self.character_ref_path, job_id=job_id)
+            verdict = (check_limbs(path, self.character_ref_path, job_id=job_id)
                        if path.exists() else {"ok": None, "problems": ["画像が無い"]})
+            if verdict.get("ok") is None:
+                # 判定できない時は例外にして、共通の見直しに「続けて応答しなければ打ち切る」を任せる
+                raise RuntimeError("・".join(verdict.get("problems") or [p for j in verdict.get("judges") or [] for p in j.get("problems") or []])
+                                   or "判定役が答えない")
+            return verdict
 
         pending = targets
         fixed = set()
         for round_no in range(self.LIMB_FIX_ROUNDS + 1):
-            with ThreadPoolExecutor(max_workers=self.LIMB_PARALLEL) as pool:
-                verdicts = list(pool.map(judge, pending))
+            # 以前は全部の判定が終わるまで、止めることも進み具合を見ることもできなかった（長い回で15分ほど）
+            verdicts = []
+            self._review_all(pending, judge, lambda t, v: verdicts.append((t, v)), label="腕・手の検品", parallel=self.LIMB_PARALLEL)
+            verdicts.sort(key=lambda pair: str(pair[0]["index"]).zfill(8))
             failed = [(t, v) for t, v in verdicts if v.get("ok") is False]
             for t, v in verdicts:
                 if v.get("ok") is True and t["index"] in fixed:
                     self._update_row(t["index"], verify_issue=False, verify_status="pass",
                                      verify_reason="腕・手の崩れを作り直し済み")
-                elif v.get("ok") is None and round_no == 0:
-                    self._log("verify", f"№{t['index']} 腕・手の検品は未確認（{'・'.join(v.get('problems') or [])[:40]}）")
             if not failed:
                 break
             stopped = self._stopped()

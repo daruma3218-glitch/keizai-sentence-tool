@@ -336,9 +336,9 @@ def test_regenerate_generation_exception_marks_snapshot_failed(tmp_path, monkeyp
         resp, status = appmod.api_regenerate("job_fail", 15)
 
     assert status == 500
-    assert "provider timeout" in resp.get_json()["error"]
+    assert "時間内に届きません" in resp.get_json()["error"]  # 画面には次にすることが分かる文、記録には元の文を残す
     snap = appmod.load_json(job_dir / "rows_progress.json", {"rows": []})["rows"][0]
-    assert snap["status"] == "failed"
+    assert snap["status"] == "failed" and "provider timeout" in snap["error"]
     assert snap["verify_issue"] is True
     assert "provider timeout" in snap["error"]
 
