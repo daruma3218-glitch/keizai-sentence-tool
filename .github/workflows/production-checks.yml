@@ -12,8 +12,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          # 本番（Render）と同じ版で確かめる。手元の 3.11 だけでは、版の違いによる誤りに気づけない（2026-12-23）
+          python-version: '3.14'
           cache: pip
+      # shapely 2.0.7 は 3.14 用の出来合いの部品が無く、その場で組み立てる
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libgeos-dev
       - run: pip install -r requirements.txt pytest==8.4.2
       - run: python scripts/check_production.py
       - uses: actions/setup-node@v4
