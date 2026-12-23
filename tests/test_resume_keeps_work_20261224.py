@@ -198,6 +198,7 @@ def test_reading_sources_leaves_no_mark_when_it_could_not_start(isolated, monkey
     folder = _job(isolated, ONE, "completed")
     store.save(folder / "material_context.json", {"channel_id": "economy", "trello_url": "https://trello.com/c/abcdefgh"})
     client = _client(csrf=True)
+    monkeypatch.setitem(appmod.app.config, "TESTING", False)  # ほかの試験の設定が残っていても、本番と同じ返事（500）にする
     with monkeypatch.context() as patch:
         _disk_full(patch, material_citations.FILE)
         r = client.post(f"/api/material-jobs/{ONE}/citations", json={}, headers={"X-Material-CSRF": "t"})
