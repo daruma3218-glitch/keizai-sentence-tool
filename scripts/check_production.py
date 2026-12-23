@@ -32,7 +32,9 @@ TESTS = ["production_history", "material_vault", "material_space", "migration_en
          "material_reuse", "renderer_bignum", "zukai_style", "extra_instructions", "material_diagram", "material_web_photo",
          "channel_diagrams",
          # 2026-12-23 止まらないための動き：再起動の後の自動の続き・一時的な失敗の描き直し・空き容量・押し直し・二人の同時作業
-         "keep_going_20261223", "progress_20261223", "redo_and_reasons_20261223", "safe_start_20261223", "variant_help_20261223"]
+         "keep_going_20261223", "progress_20261223", "redo_and_reasons_20261223", "safe_start_20261223", "variant_help_20261223",
+         # 2026-12-24 止めた回の続き・後始末・写真探しが、人の直しと記録を壊さない
+         "stop_and_resume", "resume_keeps_work_20261224"]
 
 if __name__ == "__main__":
     # Build containers cannot mount /data. Tests must never inherit production

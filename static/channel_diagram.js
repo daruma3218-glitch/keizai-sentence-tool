@@ -67,9 +67,14 @@
     }
   });
   update();
-  // 通信が切れた後に同じ内容のまま押し直しても、同じ回が2つできないようにする番号（内容を変えたら付け直す）
-  let startKey = '';
-  ['input', 'change'].forEach(name => form.addEventListener(name, () => { startKey = ''; }));
+  const startKeys = StartKey.create();  // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号
+  // 「戻る」で送った時のままの画面が戻ったら、また押せるようにする（次に押した時は、新しい回として始める）
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    startKeys.clear();
+    button.disabled = false;
+    button.textContent = '図解の生成を開始';
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (button.disabled || !form.reportValidity()) return;
@@ -78,8 +83,7 @@
     errorBox.hidden = true;
     try {
       const body = new FormData(form);
-      startKey = startKey || (window.crypto?.randomUUID ? crypto.randomUUID() : 's' + Date.now() + Math.random().toString(36).slice(2));
-      body.set('start_key', startKey);
+      body.set('start_key', startKeys.of(body));
       const data = await Studio.api('/start', {method:'POST', body});
       location.assign(data.redirect);
     } catch (error) {

@@ -353,7 +353,7 @@ class DeployGuard:
 
 
 def interrupt_orphaned_jobs(output_dir, clock=time.time):
-    """起動した時点で「生成中」のまま残っている回を「中断」にする。戻り値は中断にした回のID。
+    """起動した時点で「生成中」のまま残っている回を「中断」（作り終えていた回は「完成」）にする。戻り値は中断にした回のID。
 
     この本番は1プロセス（Gunicorn 1 worker）で、更新は生成が終わってから入れ替わる。起動時点で
     終わっていない回は、前のプロセスが落ちて（メモリ不足など）止まったもので、もう進まない。
@@ -361,6 +361,7 @@ def interrupt_orphaned_jobs(output_dir, clock=time.time):
     ルノアールの回が running のまま残り、再開も新しい回も 503 になった）。中断にすれば画面から再開できる。
     """
     from datetime import datetime
+    from job_recovery import finished_state
     stamp = datetime.fromtimestamp(clock()).isoformat(timespec="seconds")
     changed = []
     for directory in sorted(Path(output_dir).iterdir()):
@@ -373,15 +374,19 @@ def interrupt_orphaned_jobs(output_dir, clock=time.time):
             continue  # 読めない回は jobs_busy が安全側（生成中）に倒す。人が確認する
         if not isinstance(state, dict) or state.get("status") in TERMINAL:
             continue
-        # 元の状態と最後の記録の時刻を残す（restart_followup.py が、続きを始めてよいか決めて知らせる）
-        state.update(recovery_previous_status=state.get("status"), recovery_last_update=state.get("updated_at", ""),
-                     recovery_reason="worker_restarted", status="interrupted", updated_at=stamp,
-                     message="サーバーの再起動で中断しました。「再開」で続きから作れます。")
-        state.pop("restart_followed_up", None)
+        done = finished_state(directory)
+        if done:
+            state.update(done, updated_at=stamp)
+        else:
+            # 元の状態と最後の記録の時刻を残す（restart_followup.py が、続きを始めてよいか決めて知らせる）
+            state.update(recovery_previous_status=state.get("status"), recovery_last_update=state.get("updated_at", ""),
+                         recovery_reason="worker_restarted", status="interrupted", updated_at=stamp,
+                         message="サーバーの再起動で中断しました。「再開」で続きから作れます。")
+            state.pop("restart_followed_up", None)
+            changed.append(directory.name)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
-        changed.append(directory.name)
     return changed
 
 
@@ -400,10 +405,13 @@ def jobs_busy_for(module):
     if material_citations.running_count():
         return True
     with module._jobs_lock:
-        if any(state.get("status") not in TERMINAL for state in module._jobs.values()):
-            return True
+        known = {name: state.get("status") for name, state in module._jobs.items()}
+    if any(status not in TERMINAL for status in known.values()):
+        return True
     for directory in module.OUTPUT_DIR.iterdir():
-        if not directory.is_dir():
+        # このプロセスが状態を持っている回は、それを使う。終わった時の保存に失敗すると、ファイルには「生成中」が
+        # 残り、空きが戻った後も更新が始まらなかった（2026-12-24）
+        if directory.name in known or not directory.is_dir():
             continue
         path = directory / "job.json"
         if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("status") not in TERMINAL:

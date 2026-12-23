@@ -100,7 +100,7 @@ def test_new_job_can_resume_if_its_thread_cannot_start(tmp_path, monkeypatch):
 def worker(root):
     return SimpleNamespace(OUTPUT_DIR=root, _jobs={}, _QUEUE=[], _RUNNING={"job_id": None},
                            _RESUME_LOCK=threading.Lock(), _QUEUE_LOCK=threading.Lock(),
-                           _jobs_lock=threading.Lock())
+                           _jobs_lock=threading.Lock(), _REDRAWING={})
 
 
 def saved(root, name, state):

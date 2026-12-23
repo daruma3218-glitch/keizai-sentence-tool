@@ -407,16 +407,16 @@
       const src = row.web_source_url || '';
       const topic = row.web_topic || '';
       const sourceType = row.web_source_type || '';
-      if (!src) return `<div class="text-gray-300 text-[10px] text-center">―</div>`;
-      // ローカル DL 画像があればそれを優先（確実に表示・ZIP同梱）、なければリモートサムネ
-      const thumbHtml = local ? thumbImg(local) : thumb
-        ? `<img src="${escapeHtml(thumb)}" class="thumb-img pop-in" alt="" loading="lazy" onerror="this.style.display='none'">`
-        : `<div class="w-20 h-[45px] bg-purple-50 rounded flex items-center justify-center mx-auto"><svg class="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244"/></svg></div>`;
-      // 差し替え候補が2件以上あれば「候補から選ぶ」ボタンを出す
+      // 差し替え候補が2件以上あれば「候補から選ぶ」ボタンを出す。写真を絵に替えた場面でも、写真へ戻せるように残す
       const cands = row.web_candidates || [];
       const pickBtn = cands.length >= 2
         ? `<button onclick='openWebCandidates(${row.no}, event)' class="web-pick-btn mt-0.5 text-[10px] text-purple-500 hover:text-purple-700 hover:underline" title="検索でヒットした他ページの画像から選び直す">🖼 候補(${cands.length})</button>`
         : '';
+      if (!src) return pickBtn || `<div class="text-gray-300 text-[10px] text-center">―</div>`;
+      // ローカル DL 画像があればそれを優先（確実に表示・ZIP同梱）、なければリモートサムネ
+      const thumbHtml = local ? thumbImg(local) : thumb
+        ? `<img src="${escapeHtml(thumb)}" class="thumb-img pop-in" alt="" loading="lazy" onerror="this.style.display='none'">`
+        : `<div class="w-20 h-[45px] bg-purple-50 rounded flex items-center justify-center mx-auto"><svg class="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244"/></svg></div>`;
       return `
         <a href="${escapeHtml(src)}" target="_blank" rel="noopener" class="block hover:opacity-80" title="${escapeHtml(topic)}: ${escapeHtml(src)}">
           ${thumbHtml}
@@ -582,8 +582,22 @@
       const filterLabel = ({all:'全て',issues:'失敗・要確認',pending:'生成待ち',generating:'生成中',ok:'生成済み',attention:'要確認',failed:'失敗',other:'対象外・その他'})[rowFilter] || '全て';
       const chLabel = chapterFilter !== null ? ` / 章 ${chapterFilter}` : '';
       if (els.activeFilterLabel) els.activeFilterLabel.textContent = `${filterLabel}${chLabel}: ${visible}件`;
-      if (els.regenIssuesBtn) els.regenIssuesBtn.disabled = issuesVisible === 0;
+      if (els.regenIssuesBtn) els.regenIssuesBtn.disabled = redoingAll || issuesVisible === 0;
       if (els.regenIssuesBtn) els.regenIssuesBtn.classList.toggle('opacity-40', issuesVisible === 0);
+    }
+
+    // この画面から作り直しを頼んでいる場面。終わるまでは、数秒ごとの見直しで元の絵とボタンに戻さず、もう一度も頼まない
+    const redoing = new Set();
+    let redoingAll = false;
+    async function once(no, work, quiet = false) {
+      no = Number(no);
+      if (redoing.has(no)) {
+        const error = 'この場面は、いま作り直しています。終わるまでお待ちください。';
+        if (!quiet) alert(error);
+        return { ok: false, error };
+      }
+      redoing.add(no);
+      try { return await work(); } finally { redoing.delete(no); }
     }
 
     function rebuildTable(rows) {
@@ -605,7 +619,9 @@
           tbody.insertAdjacentHTML('beforeend', rowHtml(row));
           return;
         }
+        if (redoing.has(Number(row.no))) return;
         const prevStatus = tr.getAttribute('data-status');
+        const newFile = (tr.getAttribute('data-filename') || '') !== (row.filename || '');  // 写真の差し替えなど、状態は同じまま絵だけ変わる時
         const prevWebUrl = tr.getAttribute('data-web-url') || '';
         const newWebUrl = row.web_source_url || '';
         const prevRoute = tr.getAttribute('data-route') || '';
@@ -616,7 +632,7 @@
 
         const prevVariant = tr.getAttribute('data-chart-variant') || '';
         const nextVariant = chartVariantKey(row);
-        if (prevStatus !== row.status || prevVariant !== nextVariant || prevIssue !== nextIssue) {
+        if (prevStatus !== row.status || newFile || prevVariant !== nextVariant || prevIssue !== nextIssue) {
           tr.setAttribute('data-chart-variant', nextVariant);
           tr.setAttribute('data-status', row.status || 'pending');
           tr.setAttribute('data-filename', row.filename || '');
@@ -632,7 +648,7 @@
           if (routeCell) routeCell.innerHTML = routeBadgeHtml(row);
         }
 
-        if (prevWebUrl !== newWebUrl) {
+        if (prevWebUrl !== newWebUrl || newFile) {
           tr.setAttribute('data-web-url', newWebUrl);
           const webCell = tr.querySelector('.web-cell');
           if (webCell) webCell.innerHTML = webCellHtml(row);
@@ -856,7 +872,13 @@
       } catch (e) { console.error('rows error', e); }
     }
 
-    async function pollLogs() {
+    // 前の問い合わせが終わるまで重ねない（別のタブから戻った時に重なると、同じ行が2回出て、続きも抜ける）
+    let readingLogs = null;
+    function pollLogs() {
+      readingLogs = readingLogs || readLogs().finally(() => { readingLogs = null; });
+      return readingLogs;
+    }
+    async function readLogs() {
       try {
         const res = await fetch(`/api/logs/${JOB_ID}?since=${logsSince}`);
         if (!res.ok) return;
@@ -946,6 +968,13 @@
 
     async function regenerateSceneWithRoute(no, forceRoute, ev, options = {}) {
       if (ev) ev.stopPropagation();
+      const result = await once(no, () => redoScene(no, forceRoute, options));
+      await pollRows();
+      applyRowFilters();
+      return result;
+    }
+
+    async function redoScene(no, forceRoute, options) {
       const tr = document.querySelector(`tr[data-no="${no}"]`);
       if (!tr) return;
       const routeLabel = forceRoute === 'diagram' ? '図解として' : '';
@@ -979,7 +1008,6 @@
           alert('再生成に失敗: ' + msg);
           restoreRegenCell(cell, previousCellHtml, no, currentRoute);
           markRowRegenFailed(tr, msg);
-          await pollRows();
           return { ok: false, error: msg };
         }
         // 成功 → 画像をキャッシュ回避で再表示
@@ -989,7 +1017,6 @@
           tr.setAttribute('data-route', 'skip');
           const routeCell = tr.querySelector('.route-cell');
           if (routeCell) routeCell.innerHTML = routeBadgeHtml({ route: 'skip', route_reason: 'ルート変更' });
-          applyRowFilters();
           return data;
         }
         if (!data.filename) {
@@ -997,7 +1024,6 @@
           alert(msg);
           restoreRegenCell(cell, previousCellHtml, no, currentRoute);
           markRowRegenFailed(tr, msg);
-          await pollRows();
           return { ok: false, error: msg };
         }
         if (cell) {
@@ -1013,8 +1039,6 @@
           const routeCell = tr.querySelector('.route-cell');
           if (routeCell) routeCell.innerHTML = routeBadgeHtml({ route: data.route, route_reason: 'ルート変更再生成' });
         }
-        await pollRows();
-        applyRowFilters();
         return data;
       } catch (e) {
         const msg = e.name === 'AbortError'
@@ -1023,12 +1047,11 @@
         alert(msg);
         restoreRegenCell(cell, previousCellHtml, no, currentRoute);
         markRowRegenFailed(tr, msg);
-        await pollRows();
         return { ok: false, error: msg };
       }
     }
 
-    async function regenerateOneNoPrompt(no) {
+    async function redoSilently(no) {
       const tr = document.querySelector(`tr[data-no="${no}"]`);
       if (!tr) return { ok: false, error: '行が見つかりません' };
       const cell = tr.querySelector('.thumb-cell');
@@ -1075,16 +1098,18 @@
     }
 
     async function regenerateVisibleIssues() {
+      if (redoingAll) return;
       const targets = Array.from(els.rowsTbody.querySelectorAll('tr[data-no]'))
         .filter(tr => !tr.classList.contains('hidden') && tr.getAttribute('data-issue') === '1')
         .map(tr => parseInt(tr.getAttribute('data-no'), 10))
-        .filter(no => !isNaN(no));
+        .filter(no => !isNaN(no) && !redoing.has(no));
       if (!targets.length) {
         alert('再生成対象の失敗・要確認行がありません。');
         return;
       }
       const label = chapterFilter !== null ? `章 ${chapterFilter} の` : '表示中の';
       if (!confirm(`${label}失敗・要確認 ${targets.length} 件を、2枚ずつ順番に作り直します。終わるまで、この画面は開いたままにしてください。今の画像は採用画面の候補に残ります。`)) return;
+      redoingAll = true;
       if (els.regenIssuesBtn) {
         els.regenIssuesBtn.disabled = true;
         els.regenIssuesBtn.textContent = `作り直し中 0/${targets.length}`;
@@ -1097,7 +1122,7 @@
       const work = async () => {
         while (next < targets.length) {
           const no = targets[next++];
-          const result = await regenerateOneNoPrompt(no);
+          const result = await once(no, () => redoSilently(no), true);
           if (result.ok) ok += 1;
           else {
             ng += 1;
@@ -1107,12 +1132,10 @@
           applyRowFilters();
         }
       };
-      await Promise.all([work(), work()]);
-      if (els.regenIssuesBtn) {
-        els.regenIssuesBtn.disabled = false;
-        els.regenIssuesBtn.textContent = '表示中の失敗・要確認を作り直す';
-      }
+      try { await Promise.all([work(), work()]); } finally { redoingAll = false; }
+      if (els.regenIssuesBtn) els.regenIssuesBtn.textContent = '表示中の失敗・要確認を作り直す';
       await pollRows();
+      applyRowFilters();
       alert(`作り直しが終わりました。できた ${ok} 件${ng ? `・できなかった ${ng} 件\n` + [...reasons].map(([text, nos]) => `№${nos.join('・')}：${text}`).join('\n') : ''}`);
     }
 

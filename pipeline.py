@@ -21,6 +21,7 @@ from splitter import split_manuscript
 from prompter import generate_all_prompts, CLAUDE_MODEL as PROMPTER_MODEL
 from web_searcher import run_web_search, run_web_search_for_selections
 from router import route_all_sentences, AI_ROUTES, EXTRACT_MODEL
+from row_generation import NO_PHOTO, shows_photo
 from generator import (
     run_parallel_generation,
     gemini_options,
@@ -180,7 +181,8 @@ class SentencePipeline:
 
         self._rows_state: dict = {}
         self._rows_lock = threading.Lock()
-        self._closed = False  # 途中で終わった回。裏に残った処理は、もう記録を書かない
+        self._closed = False  # 終わった回。裏に残った処理は、もう記録を書かない
+        self._photo_gate = threading.Lock()  # 見つかった写真を使うかを決める間の鍵
 
     def _apply_intro_visual_boost(self, rows: list, routes: dict) -> int:
         """冒頭だけ視聴維持優先で、実写/Web写真/図解に寄せる。
@@ -537,7 +539,7 @@ class SentencePipeline:
         # 共有ロックで書き込みを直列化（同時書き込みによる更新消失を防ぐ）
         with SNAPSHOT_IO_LOCK:
             if self._closed:
-                return  # 止めた回の裏の処理が、再開した回の記録を古い内容で上書きしない
+                return  # 終わった回の裏の処理が、その後の記録を古い内容で上書きしない
             try:
                 save_json(self.output_dir / "rows_progress.json", snapshot, indent=None)
             except Exception:
@@ -554,15 +556,16 @@ class SentencePipeline:
             return r.get("display") == "image"
         return True
 
-    def _existing_image(self, no) -> str:
+    def _existing_image(self, no, named="") -> str:
         """再開用: その文の生成済み画像がディスクにあればファイル名を返す。
 
+        named は記録にあるファイル名。AI の絵（1.png）の後に写真（1.jpg）を選んだ場面は両方が残っているので、先に見る。
         サイズだけで判断せず、画像の構造とピクセルを最後まで読み取る。
         書き込み途中の画像は元バイトを退避し、残りの生成対象に戻す。
         """
-        for ext in ("png", "jpg", "jpeg", "webp"):
-            p = self.images_dir / f"{no}.{ext}"
-            if p.is_file():
+        for name in dict.fromkeys([Path(str(named or "")).name, *(f"{no}.{ext}" for ext in ("png", "jpg", "jpeg", "webp"))]):
+            p = self.images_dir / name
+            if name and p.is_file():
                 from image_files import is_complete_image, archive_incomplete_image
                 if is_complete_image(p):
                     return p.name
@@ -576,16 +579,29 @@ class SentencePipeline:
 
         消してしまうと、合格した絵をもう一度見直し、1回だけの描き直しを再開のたびに繰り返し、
         写真の代わりに AI が描いた絵を「Web写真」と取り違える。
+
+        人が直した場面（hand_fixed）は、その後の作り直しに失敗した時も、画像なしにした時も、人が決めた形のまま返す。
         """
         rows = (load_json(self.output_dir / "rows_progress.json", {}) or {}).get("rows") or []
-        return {r["no"]: r for r in rows if r.get("status") == "ok" and r.get("filename")
-                and self._existing_image(r["no"]) == r["filename"]}
+        finished = {}
+        for r in rows:
+            mine = bool(r.get("hand_fixed"))
+            if mine and r.get("route") == "skip":
+                finished[r["no"]] = r
+            elif r.get("filename") and (mine or r.get("status") == "ok") \
+                    and self._existing_image(r["no"], r["filename"]) == r["filename"]:
+                finished[r["no"]] = {**r, "status": "ok", "error": ""} if mine else r
+        return finished
 
     @staticmethod
     def _review_settled(row: dict) -> bool:
-        """見直しが済んだ絵か（合格、または1回描き直しても残った点がある）。再開しても見直さない。"""
+        """見直しが済んだ絵か（人が直した絵・合格・描き直しても残った点がある）。再開しても見直さない。
+
+        腕・手の検品まで進んだ絵（limb_checked）の注意も残す。見直すと、直らなかった腕の注意が「合格」に変わっていた。
+        """
         status = row.get("verify_status")
-        return status == "pass" or (status == "needs_fix" and bool(row.get("verify_fixed") or "style_fixed" in row))
+        return (bool(row.get("hand_fixed")) or status == "pass"
+                or (status == "needs_fix" and bool(row.get("verify_fixed") or row.get("limb_checked") or "style_fixed" in row)))
 
     def _force_high_coverage_images(self, rows: list, routes: dict) -> int:
         """大量生成指定では、beat/skip による減りすぎを補正する。
@@ -893,11 +909,10 @@ class SentencePipeline:
     def run(self) -> dict:
         try:
             return self._run_stages()
-        except BaseException:
-            # 止めた・失敗した回は再開できる。裏の写真探しが、再開した回の記録に書き込まないよう閉じる
-            with SNAPSHOT_IO_LOCK:
+        finally:
+            # 裏に残った写真探しが、再開した回の記録や、完成した後に人が直した記録を古い内容で上書きしないよう閉じる
+            with self._photo_gate, SNAPSHOT_IO_LOCK:
                 self._closed = True
-            raise
 
     def _run_stages(self) -> dict:
         # チャンネル別キーがあれば優先、無ければ共通（環境変数）
@@ -980,6 +995,10 @@ class SentencePipeline:
                     "web_topic": "",
                     **finished.get(r["no"], {}),
                 }
+        # 止まっている間に人が直した・選んだ場面。種類も画像も、人が決めたまま使う（№ → 記録）
+        by_hand = {no: dict(row) for no, row in finished.items() if row.get("hand_fixed")}
+        if by_hand:
+            self._log("resume", f"再開: 人が直した {len(by_hand)} 場面は、そのまま使います")
         self._dump_snapshot()
         self._progress(1, f"分解完了: {total_sentences} センテンス検出", 15)
         self._stop_point()
@@ -1052,7 +1071,8 @@ class SentencePipeline:
             r["route"] = rt.get("route", "illustration")
             r["route_reason"] = rt.get("reason", "")
         for no, rt in routes.items():
-            self._update_row(no, route=rt.get("route", "illustration"), route_reason=rt.get("reason", ""))
+            if no not in by_hand:
+                self._update_row(no, route=rt.get("route", "illustration"), route_reason=rt.get("reason", ""))
 
         # ===== v3 Step4: ビート確定・タイムコード・重要度加重配分（LLM不使用）=====
         # beat_mode=True のとき max_diagrams をビート単位で重要度加重配分し、画像を付ける
@@ -1084,6 +1104,16 @@ class SentencePipeline:
         except Exception as e:
             self._log("error", f"allocator をスキップ（{str(e)[:80]}）。v2 配分にフォールバック。")
             self.beat_mode = False
+
+        # 人が種類を変えた場面は、その種類で続ける。枚数の配分は元の種類で決めた後なので、ほかの場面は動かない
+        drawn_at_first = {no for no in by_hand if routes.get(no, {}).get("route") in AI_ROUTES}
+        for r in rows:
+            mine = by_hand.get(r["no"])
+            if mine:
+                kind = {k: mine.get(k) or default for k, default in (("route", "illustration"), ("route_reason", ""), ("engine", "ai"))}
+                r.update(kind)
+                routes[r["no"]] = {**routes.get(r["no"], {}), "route": kind["route"], "reason": kind["route_reason"]}
+                self._update_row(r["no"], status=mine["status"], **kind)
 
         # ===== v3 Step1: chart を matplotlib で決定論レンダリング（engine:render）=====
         # chart_engine=render のとき chart 文の数値を抽出し正確に描画。抽出不能/描画失敗は
@@ -1217,6 +1247,13 @@ class SentencePipeline:
             if cached_prompts:
                 need = {r["no"] for r in ai_rows_for_prompts}
                 have = {r.get("no") for r in cached_prompts if r.get("prompt")}
+                # 人が写真・グラフ・画像なしに変えた場面は外す（入れたままだと、前の絵に戻る）。人が AI の絵に変えた場面は、
+                # 絵ができているので指示文が無くてもよい（足りないとみると、ほかの場面の指示文まで全部作り直す）
+                cached_prompts = ([r for r in cached_prompts if r.get("no") not in by_hand or (r.get("no") in need and r.get("prompt"))]
+                                  + [{**r, **{k: by_hand[r["no"]][k] for k in ("prompt", "allowed_terms", "diagram_blueprint", "type", "character",
+                                                                               "suasi_pose", "suasi_pose_reason") if by_hand[r["no"]].get(k)}}
+                                     for r in ai_rows_for_prompts if r["no"] in by_hand and r["no"] not in have])
+                have |= set(by_hand)
                 if need and need.issubset(have):
                     rows_with_prompts = cached_prompts
                     self._log("resume",
@@ -1252,10 +1289,18 @@ class SentencePipeline:
         web_results_accumulator: list = []
         web_image_use_counts: dict = {}
         web_image_use_lock = threading.Lock()
+        # 写真を使うかは photo_gate の中で決める。待つのをやめた後（photos_over）に見つかった写真は使わない。
+        # 使うと、代わりに描いた絵や、完成した後に人が直した記録が、後から写真とその出典に置き換わる（2026-12-24）
+        photo_gate, photos_over = self._photo_gate, threading.Event()
+        incoming = self.output_dir / "web_incoming"  # images/ の中に置くと、使わなかった写真も ZIP に入る
 
-        def _web_on_item(info):
-            if self._closed:
-                return  # 止めた回の裏の写真探し。再開した回の写真・記録に触らない
+        def _photos_closed():
+            return self._closed or photos_over.is_set()
+
+        def _web_on_item(info, replay=False):
+            """写真が1枚見つかった時。replay は、再開した時に前回の結果を当て直す時。"""
+            if _photos_closed() or info["no"] in by_hand:
+                return
             dedupe_key = self._web_image_dedupe_key(info)
             if dedupe_key:
                 with web_image_use_lock:
@@ -1266,31 +1311,49 @@ class SentencePipeline:
                             f"重複Web写真をスキップ: no={info.get('no')} / 既に {used} 回使用",
                             (info.get("source_title") or info.get("source_url") or "")[:120],
                         )
-                        self._update_row(
-                            info["no"],
-                            web_source_url=info.get("source_url", ""),
-                            web_thumb_url=info.get("thumb_url", ""),
-                            web_topic=info.get("topic", ""),
-                            web_source_title=info.get("source_title", ""),
-                            web_source_type=info.get("source_type", ""),
-                            web_duplicate_skipped=True,
-                            error=f"同じWeb写真が上限{self.max_web_image_reuse}回に達したためAI代替へ回します",
-                        )
+                        with photo_gate:
+                            if _photos_closed():
+                                return
+                            self._update_row(
+                                info["no"],
+                                web_source_url=info.get("source_url", ""),
+                                web_thumb_url=info.get("thumb_url", ""),
+                                web_topic=info.get("topic", ""),
+                                web_source_title=info.get("source_title", ""),
+                                web_source_type=info.get("source_type", ""),
+                                web_duplicate_skipped=True,
+                                error=f"同じWeb写真が上限{self.max_web_image_reuse}回に達したためAI代替へ回します",
+                            )
                         return
                     web_image_use_counts[dedupe_key] = used + 1
 
-            web_results_accumulator.append(info)
             # サムネをローカルに DL して実画像として表示・ZIP 同梱できるようにする
             from web_searcher import download_thumbnail
-            local_file = ""
+            fname = f"{info['no']}.jpg"  # 数字だけのファイル名（№と一致）
             thumb_url = info.get("thumb_url", "")
-            if thumb_url:
-                fname = f"{info['no']}.jpg"  # 数字だけのファイル名（№と一致）
-                existing = self._existing_image(info["no"])  # 再開時は前回DL済みを再利用
-                if existing:
-                    local_file = existing
-                elif download_thumbnail(thumb_url, self.images_dir / fname):
-                    local_file = fname
+            # 前回落とした写真は、前回の結果を当て直す時だけ使う（新しく見つけた写真に当てると、写真と出典がずれる）
+            saved = replay and bool(thumb_url) and self._existing_image(info["no"], fname) == fname
+            waiting = None
+            if thumb_url and not saved:
+                incoming.mkdir(parents=True, exist_ok=True)
+                waiting = incoming / fname
+                if not download_thumbnail(thumb_url, waiting):
+                    waiting = None
+            try:
+                with photo_gate:
+                    if _photos_closed():
+                        return
+                    if waiting and waiting.is_file():
+                        os.replace(waiting, self.images_dir / fname)
+                        saved = True
+                    web_results_accumulator.append(info)
+                    _web_record(info, fname if saved else "")
+            finally:
+                if waiting:
+                    waiting.unlink(missing_ok=True)
+
+        def _web_record(info, local_file):
+            """見つかった写真を記録する（photo_gate の中で呼ぶ）。"""
             update = dict(
                 web_source_url=info.get("source_url", ""),
                 web_thumb_url=info.get("thumb_url", ""),
@@ -1313,11 +1376,10 @@ class SentencePipeline:
             if local_file:
                 # Web写真も「画像1枚」として扱う。これを入れないと画面上は画像が見えても
                 # 件数カウントでは pending のままになり、「50枚中8枚」のように見える。
-                update["status"] = "ok"
-                update["filename"] = local_file
+                update.update(status="ok", error="")
+                # AI の絵が先にできている場面（一次情報を広く集めるチャンネル）は、絵を写真に替えず、写真は参考として添える
+                update["filename"] = self._rows_state.get(info["no"], {}).get("filename") or local_file
             self._update_row(info["no"], **update)
-            if self._closed:
-                return
             try:
                 save_json(
                     self.output_dir / "web_results.json",
@@ -1327,19 +1389,27 @@ class SentencePipeline:
                 pass
 
         def _web_save_final():
-            if self._closed:
-                return
-            try:
-                save_json(
-                    self.output_dir / "web_results.json",
-                    {"items": list(web_results_accumulator)},
-                )
-                # v3 Step3: 採用した Commons 画像のクレジット一覧（概要欄用）
-                from commons_searcher import build_credits_text
-                txt = build_credits_text(list(web_results_accumulator))
-                (self.output_dir / "credits.txt").write_text(txt, encoding="utf-8")
-            except Exception:
-                pass
+            with photo_gate:
+                if self._closed:
+                    return
+                try:
+                    save_json(
+                        self.output_dir / "web_results.json",
+                        {"items": list(web_results_accumulator)},
+                    )
+                    # v3 Step3: 採用した Commons 画像のクレジット一覧（概要欄用）
+                    from commons_searcher import build_credits_text
+                    txt = build_credits_text(list(web_results_accumulator))
+                    (self.output_dir / "credits.txt").write_text(txt, encoding="utf-8")
+                except Exception:
+                    pass
+
+        def _web_search_done():
+            if not photos_over.is_set():  # 待つのをやめた後は、待っていた側が書き終えている
+                _web_save_final()
+
+        def _stop_looking():
+            return photos_over.is_set() or self._stopped()
 
         web_thread = None
 
@@ -1353,14 +1423,23 @@ class SentencePipeline:
                 no = info.get("no")
                 if no is None or no in resumed_web_nos:
                     continue
+                if no in by_hand:
+                    continue  # 人が別の写真・絵に替えた。使わなくなった写真の出典を残さない
                 resumed_web_nos.add(no)
                 if no in drawn_for_web:
                     web_results_accumulator.append(info)
                     continue
                 try:
-                    _web_on_item(info)
+                    _web_on_item(info, replay=True)
                 except Exception:
                     continue
+            for no, row in by_hand.items():
+                if shows_photo(row) and row.get("web_source_url"):  # 人が選んだ写真の出典も、クレジットの一覧に入れる
+                    web_results_accumulator.append(dict(
+                        no=no, source_url=row["web_source_url"], source_title=row.get("web_source_title", ""),
+                        thumb_url=row.get("web_thumb_url", ""), topic=row.get("web_topic", ""), source_type=row.get("web_source_type", ""),
+                        license=row.get("license", ""), attribution=row.get("attribution", ""),
+                        commons_page_url=row.get("commons_page_url", "")))
             if resumed_web_nos:
                 self._log("resume", f"再開: Web/Commons 画像 {len(resumed_web_nos)} 件を再利用（検索スキップ）")
                 _web_save_final()
@@ -1399,9 +1478,9 @@ class SentencePipeline:
                     # 1枚の「Web写真で作り直す」でも同じ検索語を使えるよう行に残す（9/28）
                     self._update_row(r["no"], web_query=selections[-1]["query"],
                                      web_query_topic=selections[-1]["topic"])
-            # 再開時: 前回取得済みの文は検索対象から外す
-            if resumed_web_nos or drawn_for_web:
-                selections = [s for s in selections if s.get("no") not in resumed_web_nos | drawn_for_web]
+            # 再開時: 前回取得済みの文・人が直した文は検索対象から外す
+            if resumed_web_nos or drawn_for_web or by_hand:
+                selections = [s for s in selections if s.get("no") not in resumed_web_nos | drawn_for_web | set(by_hand)]
             web_workers = 8 if self.web_search_profile == "primary_media" else 4
             self._log("websearch",
                       f"Web 画像取得を並列起動: {len(selections)} 件（ルーター選定・同時 {web_workers} 並列）")
@@ -1413,26 +1492,26 @@ class SentencePipeline:
                         from commons_searcher import run_commons_search_for_selections
                         found = run_commons_search_for_selections(
                             client, selections, max_workers=web_workers,
-                            log=self._log, item_callback=_web_on_item, should_stop=self._stopped,
+                            log=self._log, item_callback=_web_on_item, should_stop=_stop_looking,
                         )
-                        if self.photo_source == "commons_then_quote" and not self._stopped():
+                        if self.photo_source == "commons_then_quote" and not _stop_looking():
                             # 2026-09-28 社長「引用で使う前提で範囲を広げたら編集しやすくなりそう」:
                             # Commons に無かった文は、公式サイト・百科事典・報道の写真を引用として探す
                             from quote_searcher import run_quote_search_for_selections
                             run_quote_search_for_selections(
                                 client, [s for s in selections if s["no"] not in found],
                                 max_workers=3, log=self._log, item_callback=_web_on_item,
-                                should_stop=self._stopped,
+                                should_stop=_stop_looking,
                             )
                     else:
                         run_web_search_for_selections(
                             client, selections, max_workers=web_workers,
                             log=self._log, item_callback=_web_on_item,
-                            profile=self.web_search_profile, should_stop=self._stopped,
+                            profile=self.web_search_profile, should_stop=_stop_looking,
                         )
                 except Exception as e:
                     self._log("error", f"Web/Commons 画像取得失敗: {str(e)[:120]}")
-                _web_save_final()
+                _web_search_done()
 
             web_thread = threading.Thread(target=web_task_auto, daemon=True)
 
@@ -1447,11 +1526,11 @@ class SentencePipeline:
                         client, rows_with_prompts,
                         target_count=self.web_image_count, max_workers=8,
                         log=self._log, item_callback=_web_on_item,
-                        profile=self.web_search_profile, should_stop=self._stopped,
+                        profile=self.web_search_profile, should_stop=_stop_looking,
                     )
                 except Exception as e:
                     self._log("error", f"Web 画像取得失敗: {str(e)[:120]}")
-                _web_save_final()
+                _web_search_done()
 
             web_thread = threading.Thread(target=web_task_v1, daemon=True)
 
@@ -1504,7 +1583,9 @@ class SentencePipeline:
         if self.beat_mode:
             selected_nos = set(r["no"] for r in candidates)
         else:
-            selected_nos = self._select_evenly_distributed(candidates, self.max_diagrams)
+            # 人が直した場面は間引かない。ほかの場面の選び方が前回と変わらないよう、初めの種類のまま数える
+            pool = [r for r in candidates if r["no"] not in by_hand] + [r for r in rows if r["no"] in drawn_at_first]
+            selected_nos = self._select_evenly_distributed(sorted(pool, key=lambda r: r["no"]), self.max_diagrams) | set(by_hand)
         self._log("generator",
                   f"画像配置方式: 全文均等配置 "
                   f"(候補 {len(candidates)} / 選定 {len(selected_nos)} / 上限 {self.max_diagrams})")
@@ -1540,7 +1621,7 @@ class SentencePipeline:
                     "character": bool(r.get("character", False)) and img_type == "illustration",
                 }
                 # 再開時: 前回生成済みの画像はそのまま採用（API呼び出しゼロ）
-                fn = self._existing_image(no) if self.resume else ""
+                fn = self._existing_image(no, finished.get(no, {}).get("filename")) if self.resume else ""
                 if fn:
                     self._update_row(no, status="ok", filename=fn)
                     resumed_targets.append((target, fn))
@@ -1757,7 +1838,7 @@ class SentencePipeline:
             except Exception as e:
                 self._log("verify", f"軽量検品をスキップ（{str(e)[:80]}）")
             try:
-                # 腕・手は、使い回した絵も全部見る（見終わったかは記録していない）
+                # 腕・手は、使い回した絵も渡す（見終わった絵・人が直した絵は、中で外す）
                 self._check_limbs(results + [{"success": True, "index": t["index"], "filename": fn} for t, fn in resumed_targets],
                                   generation_targets + [t for t, _ in resumed_targets], keys=(gemini_key, openai_key))
             except Exception as e:
@@ -1784,10 +1865,17 @@ class SentencePipeline:
                         f"Web 画像取得待機中: {min(waited, wait_seconds)}/{wait_seconds}秒"
                         f"（部分結果 {len(web_results_accumulator)} 件）"
                     )
+            with photo_gate:
+                photos_over.set()  # ここから先に見つかった写真は使わない（代わりの絵を描き始めるため）
             if web_thread.is_alive():
                 self._log("warn",
                           f"Web 画像取得が {wait_minutes} 分以内に完了しませんでした。"
                           f"部分結果（{len(web_results_accumulator)} 件）で続行します。")
+                _web_save_final()
+            try:
+                incoming.rmdir()  # 使わなかった置き場を残さない（まだ落としている途中なら残る）
+            except OSError:
+                pass
 
         # ===== Phase 3c: Web/Commons で拾えなかった画像を AI で穴埋め =====
         # ルーターが web_photo に振った行は通常 AI 生成から外れるため、Commons/Web が0件だと
@@ -1850,6 +1938,8 @@ class SentencePipeline:
                     f"Web/Commonsで取得できなかった {len(missing_web_rows)} 件を{fallback_label}で代替生成します",
                     "50枚指定時にWeb取得失敗分が待機のまま残る問題を防ぎます",
                 )
+                # 使わなかった写真の出典を、代わりに描く絵に付けない（一次情報を集めるチャンネルのページは参考として残す）
+                unused = {} if self.web_search_profile == "primary_media" else NO_PHOTO
                 for r in missing_web_rows:
                     self._update_row(
                         r["no"],
@@ -1858,6 +1948,8 @@ class SentencePipeline:
                         engine="ai",
                         status="pending",
                         web_fallback=True,
+                        web_duplicate_skipped=False,
+                        **unused,
                     )
                 fallback_rows_for_prompts = self._attach_diagram_context(missing_web_rows, rows)
                 fallback_stats = {}
@@ -1921,7 +2013,8 @@ class SentencePipeline:
             self._stop_point()
             # 写真の代わりに描いた分も、ほかの AI の絵と同じ見直しを通す（以前は実写風の代替を見ていなかった）
             reused = [st for st in reused_fallback if not self._review_settled(st)]
-            if self.verify_diagrams and (reused or any(r.get("success") for r in web_fallback_results)):
+            drew = any(r.get("success") for r in web_fallback_results)
+            if self.verify_diagrams and (reused or drew):
                 summary = analysis.get("summary", "")
                 try:
                     self._flag_check_ai_images(
@@ -1932,11 +2025,12 @@ class SentencePipeline:
                     )
                 except Exception as e:
                     self._log("verify", f"代わりに描いた絵の見直しをスキップ（{str(e)[:80]}）")
+            if self.verify_diagrams and (reused_fallback or drew):
                 try:
                     # 写真の代わりに描いた絵にも人物は出る。腕・手も、ほかの絵と同じように見る（2026-12-23）
                     self._check_limbs(
-                        web_fallback_results + [{"success": True, "index": st["no"], "filename": st["filename"]} for st in reused],
-                        fallback_targets + [fallback_target(st) for st in reused], keys=(gemini_key, openai_key))
+                        web_fallback_results + [{"success": True, "index": st["no"], "filename": st["filename"]} for st in reused_fallback],
+                        fallback_targets + [fallback_target(st) for st in reused_fallback], keys=(gemini_key, openai_key))
                 except Exception as e:
                     self._log("verify", f"代わりに描いた絵の腕・手の検品をスキップ（{str(e)[:80]}）")
                 self._stop_point()
@@ -2222,7 +2316,8 @@ class SentencePipeline:
         """
         remaining, drawn = [], []
         for r in rows:
-            fn, before = self._existing_image(r["no"]), finished.get(r["no"], {})
+            before = finished.get(r["no"], {})
+            fn = self._existing_image(r["no"], before.get("filename"))
             if fn and before.get("engine") == "ai":
                 r["route"], r["engine"] = ai_route, "ai"
                 self._update_row(r["no"], route=ai_route, engine="ai")
@@ -2484,7 +2579,7 @@ class SentencePipeline:
             no, st = info.get("index", 0), info.get("status", "")
             if st == "ok":
                 redrawn.append(no)
-                self._update_row(no, status="ok", filename=info.get("filename"), verify_fixed=True, verify_issue=True,
+                self._update_row(no, status="ok", filename=info.get("filename"), verify_fixed=True, limb_checked=False, verify_issue=True,
                                  verify_status="unverified", verify_reason="描き直した後の内容は未確認")
             elif st == "failed":
                 # 元の画像ファイルは残っている（生成成功時だけ上書きされる）
@@ -2655,7 +2750,7 @@ class SentencePipeline:
             st = info.get("status", "")
             if st == "ok":
                 regenerated.append(no)
-                self._update_row(no, status="ok", filename=info.get("filename"), style_fixed=True)
+                self._update_row(no, status="ok", filename=info.get("filename"), style_fixed=True, limb_checked=False)
             elif st == "failed":
                 # 元の画像ファイルは残っている（生成成功時だけ上書きされる）
                 self._update_row(no, status="ok", verify_issue=True, verify_status="needs_fix",
@@ -2751,6 +2846,8 @@ class SentencePipeline:
         2026-09-27 社長「№12・イラストは腕が3本になっているね。こういうミスがおきないようにしよう」。
         判定と合否の決め方は limb_qa.py（素材レポートの 9/24 の仕組みと同じ）。2回作り直しても崩れて
         いれば ⚠「腕・手の崩れ」で人の確認に回す。判定できなかった画像は作り直さない（費用だけかかる）。
+        見終わった絵には limb_checked を残し、再開した時にもう一度見ない（直らなかった絵を、再開のたびに2回ずつ
+        描き直していた）。人が直した絵も描き直さない。
         """
         if not self.limb_check or not keys or self._stopped():
             return
@@ -2761,7 +2858,8 @@ class SentencePipeline:
         targets = []
         for r in results:
             t = targets_by_no.get(r.get("index"))
-            if not r.get("success") or not t:
+            state = self._rows_state.get(r.get("index"), {})
+            if not r.get("success") or not t or state.get("limb_checked") or state.get("hand_fixed"):
                 continue
             if t.get("type") == "illustration" or depicts_recurring_character(
                     t.get("prompt", ""), t.get("type", ""), self.style_lock_text):
@@ -2791,15 +2889,15 @@ class SentencePipeline:
             verdicts.sort(key=lambda pair: str(pair[0]["index"]).zfill(8))
             failed = [(t, v) for t, v in verdicts if v.get("ok") is False]
             for t, v in verdicts:
-                if v.get("ok") is True and t["index"] in fixed:
-                    self._update_row(t["index"], verify_issue=False, verify_status="pass",
-                                     verify_reason="腕・手の崩れを作り直し済み")
+                if v.get("ok") is True:
+                    self._update_row(t["index"], limb_checked=True, **(dict(
+                        verify_issue=False, verify_status="pass", verify_reason="腕・手の崩れを作り直し済み") if t["index"] in fixed else {}))
             if not failed:
                 break
             stopped = self._stopped()
             if stopped or round_no == self.LIMB_FIX_ROUNDS:
                 for t, v in failed:
-                    self._update_row(t["index"], verify_issue=True, verify_status="needs_fix",
+                    self._update_row(t["index"], verify_issue=True, verify_status="needs_fix", limb_checked=not stopped,
                                      verify_reason=(("腕・手の崩れ（止めたため描き直していません）: " if stopped else
                                                      "腕・手の崩れ（2回作り直しても直らず・要差し替え）: ")
                                                     + "・".join(v.get("problems") or []))[:120],

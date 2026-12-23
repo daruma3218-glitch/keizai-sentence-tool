@@ -255,7 +255,7 @@ def load_json(path: Path, default=None):
     """JSON ファイルを読み込み"""
     try:
         return _read_json(path)
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError):  # 途中で切れた日本語（UnicodeDecodeError）も、読めない記録として扱う
         return default if default is not None else {}
 
 

@@ -140,6 +140,13 @@ def _go_on(module, job_id, state, stamp, resume, sleep, clock):
     return why or ""
 
 
+def _still_stopped(module, job_id):
+    """順番が来た時も止まったままか。待つ間に人が消した・再開した回には触らない。"""
+    state = module._get_job_state(job_id)
+    return (state.get("status") == "interrupted" and not state.get("restart_followed_up")
+            and (module.OUTPUT_DIR / job_id).is_dir())
+
+
 def follow_up(module, sleep=time.sleep, clock=time.time, resume=True):
     """止まった回を続きから始め、部屋ごとに1通で知らせる。戻り値は [(回の番号, 何をしたか)]。"""
     rooms, done = {}, []
@@ -148,11 +155,18 @@ def follow_up(module, sleep=time.sleep, clock=time.time, resume=True):
         try:
             if state.get("cancel_requested_at"):
                 # 「止める」を押した後に落ちた回。続きは作らない
-                module._finish_cancelled_job(module.OUTPUT_DIR / job_id, job_id)
-                module._set_job_state(job_id, restart_followed_up=stamp)
+                with module._RESUME_LOCK:
+                    if not _still_stopped(module, job_id):
+                        continue
+                    module._finish_cancelled_job(module.OUTPUT_DIR / job_id, job_id)
+                    module._set_job_state(job_id, restart_followed_up=stamp)
                 done.append((job_id, "cancelled"))
                 continue
+            if not _still_stopped(module, job_id):
+                continue
             why = _go_on(module, job_id, state, stamp, resume, sleep, clock)
+            if why and not _still_stopped(module, job_id):
+                continue
             module._set_job_state(job_id, restart_followed_up=stamp)
         except Exception as exc:
             # 1つの回の記録が壊れていても、ほかの回の再開と知らせは続ける

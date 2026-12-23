@@ -369,16 +369,19 @@ def test_going_on_waits_for_a_single_redraw_and_a_person_is_told(isolated, monke
     inside, finish, answers = threading.Event(), threading.Event(), []
 
     @appmod._one_picture
-    def redraw(job_id):
+    def redraw(job_id, no):
         inside.set()
         assert finish.wait(10)
         return "done"
     monkeypatch.setattr(appmod, "_busy_reply", lambda: "busy")
-    thread = threading.Thread(target=lambda: answers.append(redraw(job)))
+    thread = threading.Thread(target=lambda: answers.append(redraw(job, 1)))
     thread.start()
     assert inside.wait(5)
     r = _press(f"/api/resume/{job}")
     assert r.status_code == 409 and "作り直している途中" in r.get_json()["error"]
+    with appmod.app.app_context():
+        reply, code = redraw(job, 1)  # 二人が同じ場面を同時に頼んでも、2枚分は描かない
+        assert code == 409 and "いま作り直しています" in reply.get_json()["error"]
     with appmod.app.test_client() as client:
         with client.session_transaction() as session:
             session["authenticated"] = True
@@ -386,9 +389,10 @@ def test_going_on_waits_for_a_single_redraw_and_a_person_is_told(isolated, monke
     threading.Timer(0.2, finish.set).start()
     started, _, done = _follow_up(monkeypatch)
     thread.join()
-    assert answers == ["done"] and started == [(job, True)] and done == [(job, "resumed")] and not appmod._REDRAWING
+    assert answers == ["done"] and started == [(job, True)] and done == [(job, "resumed")]
+    assert not appmod._REDRAWING and not appmod._REDRAWING_SCENES
     appmod._QUEUE.append(job)
-    assert redraw(job) == "busy"  # 順番待ちに入った後は、1枚の直しの側が断る
+    assert redraw(job, 1) == "busy"  # 順番待ちに入った後は、1枚の直しの側が断る
 
 
 def test_a_replacement_cannot_start_while_jobs_are_being_put_back(tmp_path):

@@ -111,6 +111,7 @@ def _limbs(studio, monkeypatch, verdict):
         judged.append(int(Path(path).stem))
         return verdict(judged[-1])
     monkeypatch.setattr(limb_qa, "check_limbs", check)
+    studio.pipe._closed = False  # 作り終えた回の検品だけを、もう一度動かす（ふだんは作り終えた後に裏の処理を動かさない）
     return judged
 
 

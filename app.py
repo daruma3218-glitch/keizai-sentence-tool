@@ -366,6 +366,9 @@ def logout():
 # ====== ジョブ管理 ======
 def _set_job_state(job_id: str, **kwargs):
     with _jobs_lock:
+        if not (OUTPUT_DIR / job_id).is_dir():
+            _jobs.pop(job_id, None)  # 消した回の記録を作り直さない（中身の無い回が「作業中」に見え、更新が始まらなくなる）
+            return
         if job_id not in _jobs:
             try:
                 saved = material_store.read(OUTPUT_DIR / job_id / "job.json", {})
@@ -381,8 +384,8 @@ def _set_job_state(job_id: str, **kwargs):
         state["updated_at"] = datetime.now().isoformat()
         try:
             material_store.save(OUTPUT_DIR / job_id / "job.json", state)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("Could not save a studio job state: %s", type(exc).__name__)
 
 
 def _get_job_state(job_id: str) -> dict:
@@ -407,6 +410,8 @@ def _add_log(job_id: str, category: str, message: str, detail: str = ""):
         "detail": detail,
     }
     path = OUTPUT_DIR / job_id / "logs.json"
+    if not path.parent.is_dir():
+        return
     with _jobs_lock:
         try:
             if job_id not in _job_logs:
@@ -433,6 +438,7 @@ _QUEUE: list = []            # 順番待ちの job_id（先頭が次）
 _RUNNING = {"job_id": None}  # いま作っている job_id
 _RESUME_LOCK = threading.Lock()
 _REDRAWING = Counter()       # 1枚だけ直している回 → 直している枚数（_RESUME_LOCK で守る）
+_REDRAWING_SCENES = set()    # いま直している場面（回, 番号）。二人が同じ場面を同時に頼んでも、2枚分は描かない
 
 
 def _being_redrawn(job_id: str) -> bool:
@@ -447,15 +453,20 @@ def _one_picture(view):
     指示を入れて直した絵と記録が、後から上書きされて消えることがあった。
     """
     @functools.wraps(view)
-    def guarded(job_id, *args, **kwargs):
+    def guarded(job_id, no):
+        scene = (job_id, no)
         with _RESUME_LOCK:
             if _job_busy(job_id):
                 return _busy_reply()
+            if scene in _REDRAWING_SCENES:
+                return jsonify(error="この場面は、いま作り直しています。1〜2分後に、できた絵を確かめてください。"), 409
+            _REDRAWING_SCENES.add(scene)
             _REDRAWING[job_id] += 1
         try:
-            return view(job_id, *args, **kwargs)
+            return view(job_id, no)
         finally:
             with _RESUME_LOCK:
+                _REDRAWING_SCENES.discard(scene)
                 _REDRAWING[job_id] -= 1
                 if _REDRAWING[job_id] <= 0:
                     del _REDRAWING[job_id]
@@ -543,7 +554,6 @@ def _run_pipeline_thread(job_id: str, *args, **kwargs):
     finally:
         next_job = None
         try:
-            job_control.clear(OUTPUT_DIR / job_id)
             # 枠を渡す直前に次の件名を控え、通知用の読み取りに失敗しても次の回に枠を渡す。
             next_job = (generation_board()["waiting"] or [None])[0]
         except Exception as exc:
@@ -551,6 +561,7 @@ def _run_pipeline_thread(job_id: str, *args, **kwargs):
         finally:
             with _QUEUE_LOCK:
                 _RUNNING["job_id"] = None
+                job_control.clear(OUTPUT_DIR / job_id)
             slot.release()
         try:
             _notify_job_done(job_id, next_job)
@@ -751,25 +762,10 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
         if diagram_settings:
             from diagram_production import run_diagram
             manifest = run_diagram(pipeline, diagram_settings)
-            message = f"図解完了　保存 {manifest['images_saved']} / 予定 {manifest['images_planned']} 枚"
         else:
             manifest = pipeline.run()
-            simple = manifest.get("simple_prompts", 0)
-            message = (f"完了: 生成 {manifest['generated']} / 全 {manifest['total_sentences']} 文"
-                       + (f"・描けなかった {manifest['failed']} 枚" if manifest.get("failed") else "")
-                       + (f"・簡易の指示で描いた絵 {simple} 枚" if simple else ""))
-        _set_job_state(
-            job_id,
-            status="completed",
-            phase=4,
-            message=message,
-            percent=100,
-            title=manifest.get("title", ""),
-            generated=manifest.get("generated", 0),
-            failed=manifest.get("failed", 0),
-            simple_prompts=manifest.get("simple_prompts", 0),
-            total_sentences=manifest.get("total_sentences", 0),
-        )
+        from job_recovery import completed_state
+        _set_job_state(job_id, **completed_state(manifest))
         _add_log(job_id, "system",
                  f"全フェーズ完了（成功 {manifest['generated']} / 失敗 {manifest['failed']}）")
         import job_control
@@ -1499,6 +1495,9 @@ def start_job():
         return _start_job("")
     with _STARTED_LOCK:
         known = _STARTED[key] if key in _STARTED else _started_job(key)
+        if known and not (OUTPUT_DIR / known).is_dir():
+            _STARTED.pop(key, None)  # 始めた後に消した回。もう無い回を開かず、新しく始める
+            known = ""
         if known:
             return jsonify(job_id=known, redirect=f"/progress/{known}", repeated=True)
         if key in _STARTED:
@@ -1985,6 +1984,7 @@ def api_web_candidates(job_id, no):
 @_one_picture
 def api_web_pick(job_id, no):
     """候補から選んだWeb写真をその文の画像として採用する（DL→差し替え→出典更新）。"""
+    from row_generation import NO_PHOTO, by_hand
     from web_searcher import download_thumbnail, _wikipedia_image_url, _page_main_image
     job_dir = _safe_job_dir(job_id)
     if not job_dir or not job_dir.exists():
@@ -2003,13 +2003,11 @@ def api_web_pick(job_id, no):
     _preserve_before_regen(job_dir, no)
     if not download_thumbnail(image_url, job_dir / "images" / fname):
         return jsonify({"error": "画像のダウンロードに失敗しました"}), 502
-    _update_regen_snapshot(job_dir, no, True, filename=fname, extra={
-        "web_source_url": page_url,
-        "web_source_title": title,
-        "web_thumb_url": image_url,
-        "web_local_file": fname,
-        "web_picked": True,
-    })
+    # 前の写真のライセンス・作者を、選び直した写真に付けない。種類も「Web写真」にそろえる（続きを作っても AI の絵に戻らない）
+    _update_regen_snapshot(job_dir, no, True, filename=fname, engine="web", route="web_photo",
+                           route_reason="候補から選んだWeb写真", extra=by_hand(None, web_fallback=False, **{
+                               **NO_PHOTO, "web_source_url": page_url, "web_source_title": title, "web_thumb_url": image_url,
+                               "web_local_file": fname, "web_picked": True}))
     return jsonify({"ok": True, "no": no, "filename": fname,
                     "source_url": page_url,
                     "ts": datetime.now().strftime("%H%M%S")})
@@ -2268,6 +2266,10 @@ def api_cancel_job(job_id):
     if not _job_busy(job_id):
         return jsonify({"ok": False, "error": "この回は生成中・順番待ちではありません。画面を再読み込みしてください。"}), 409
     job_control.request(job_dir)
+    if not _job_busy(job_id):
+        # 押した瞬間に作り終えた。合図を残すと、この後の1枚の作り直しまで「中止しました」になる
+        job_control.clear(job_dir)
+        return jsonify({"ok": False, "error": "ちょうど作り終えたところでした。画面を再読み込みしてください。"}), 409
     _add_log(job_id, "system", "止める指示を受け付けました（作りかけの1枚が終わりしだい止まります）")
     _set_job_state(job_id, message="止めています… 作りかけの画像が終わりしだい止まります。",
                    cancel_requested_at=datetime.now().isoformat())
@@ -2307,14 +2309,17 @@ def api_delete_job(job_id):
     if kept and request.args.get("confirm") != "work":
         return jsonify({"ok": False, "needs_confirm": True, "error": "この回には、" + "・".join(kept) + "が残っています。"}), 409
 
-    try:
-        shutil.rmtree(job_dir)
-    except Exception as e:
-        return jsonify({"ok": False, "error": f"削除に失敗しました: {str(e)[:150]}"}), 500
-
-    with _jobs_lock:
-        _jobs.pop(job_id, None)
-        _job_logs.pop(job_id, None)
+    with _RESUME_LOCK:
+        # 確かめている間に再開・作り直しが始まった回を、作っている途中で消さない（この鍵の中では、どちらも始められない）
+        if _job_busy(job_id) or _REDRAWING[job_id] > 0:
+            return jsonify({"ok": False, "error": "この回は動き始めたため削除できません。終わってから削除してください。"}), 409
+        try:
+            shutil.rmtree(job_dir)
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"削除に失敗しました: {str(e)[:150]}"}), 500
+        with _jobs_lock:
+            _jobs.pop(job_id, None)
+            _job_logs.pop(job_id, None)
     return jsonify({"ok": True, "job_id": job_id})
 
 
@@ -2418,8 +2423,10 @@ def _update_regen_snapshot(job_dir, no, ok, filename=None, engine=None, route=No
     snap_path = job_dir / "rows_progress.json"
     with SNAPSHOT_IO_LOCK:
         snap = load_json(snap_path, {"rows": []})
+        found = False
         for r in snap.get("rows", []):
             if r.get("no") == no:
+                found = True
                 r["status"] = status or ("ok" if ok else "failed")
                 if filename:
                     r["filename"] = filename
@@ -2434,10 +2441,14 @@ def _update_regen_snapshot(job_dir, no, ok, filename=None, engine=None, route=No
                 if extra:
                     r.update(extra)
                 break
+        if not found:
+            # 記録が一瞬読めなかった時に、空の記録で上書きしない（回の全部の場面が消える）
+            logging.warning("Scene %s was not found in the progress record", no)
+            return
         try:
             material_store.save(snap_path, snap, indent=None)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("Could not save the progress record: %s", type(exc).__name__)
 
 
 def _mark_regen_failed(job_dir, no, message, route=None, route_reason=None):
@@ -2485,7 +2496,11 @@ def _save_regen_prompt(job_dir, row):
     """ルート変更再生成で作った prompt を prompts.json に保存して次回再生成でも使えるようにする。"""
     prompts_path = job_dir / "prompts.json"
     with SNAPSHOT_IO_LOCK:  # 2枚を並べて作り直しても、片方の指示文を消さない
-        data = load_json(prompts_path, {"rows": []})
+        data = load_json(prompts_path)
+        if not data and prompts_path.exists():
+            logging.warning("Could not read the saved prompts")  # 読めない記録を、1枚分だけで上書きしない
+            return
+        data = data or {"rows": []}
         rows = data.get("rows", [])
         replaced = False
         for i, existing in enumerate(rows):
@@ -2532,7 +2547,7 @@ def _forced_route_user_instructions(force_route: str, base_instructions: str = "
     return f"{base}\n\n{route_note}".strip() if base else route_note
 
 
-def _restyle_regenerated_chart(job_dir, no, ch_keys, defaults, manifest, job_state, sentence="") -> dict:
+def _restyle_regenerated_chart(job_dir, no, ch_keys, defaults, manifest, job_state, sentence="", spec=None) -> dict:
     """グラフ1枚の作り直しでも、チャンネル設定が chart_ai_restyle なら「先生が紹介」の版も描く。
 
     戻り値は rows_progress.json に足す項目（使える版・使っている版）。実データのグラフは
@@ -2564,7 +2579,7 @@ def _restyle_regenerated_chart(job_dir, no, ch_keys, defaults, manifest, job_sta
             reference_path=cref_path,
             sentence=sentence,
             log=lambda *a, **k: None,
-            keep_plain=bool((snap.get("chart_spec") or {}).get("research")),
+            keep_plain=bool((spec or snap.get("chart_spec") or {}).get("research")),
             backdrop=backdrop_key({**snap, "index": no}),
         )
         return {"chart_restyled": res.get("variant") == "screen",
@@ -2583,6 +2598,7 @@ def _regenerate_render_chart(job_dir, no, snap_row, ch_keys, defaults, extra="",
        追加指示は block_context に足すので、ユーザーが数値を補えば原文照合も通る。
     """
     from renderer import render_chart
+    from row_generation import by_hand
     row = snap_row or {}
     chart_theme = defaults.get("chart_theme")
     out = job_dir / "images" / f"{no}.png"
@@ -2595,10 +2611,10 @@ def _regenerate_render_chart(job_dir, no, snap_row, ch_keys, defaults, extra="",
         try:
             if render_chart(saved_spec, out, theme=chart_theme):
                 variants = _restyle_regenerated_chart(job_dir, no, ch_keys, defaults, manifest, job_state,
-                                                      sentence=row.get("sentence", ""))
+                                                      sentence=row.get("sentence", ""), spec=saved_spec)
                 _update_regen_snapshot(job_dir, no, True, filename=f"{no}.png", engine="render",
                                       route=force_route, route_reason=route_reason,
-                                      extra=variants)
+                                      extra=by_hand(row, "chart", **variants))
                 return jsonify({"ok": True, "no": no, "filename": f"{no}.png",
                                 "route": force_route,
                                 "ts": datetime.now().strftime("%H%M%S")})
@@ -2633,10 +2649,11 @@ def _regenerate_render_chart(job_dir, no, snap_row, ch_keys, defaults, extra="",
     if not ok:
         return jsonify({"error": "グラフ描画に失敗しました"}), 500
     variants = _restyle_regenerated_chart(job_dir, no, ch_keys, defaults, manifest, job_state,
-                                          sentence=row.get("sentence", ""))
+                                          sentence=row.get("sentence", ""), spec=spec)
+    # 描いた数字も残す。残さないと、次に指示なしで作り直した時に、直す前の数字のグラフへ戻る
     _update_regen_snapshot(job_dir, no, True, filename=f"{no}.png", engine="render",
                           route=force_route, route_reason=route_reason,
-                          extra=variants)
+                          extra=by_hand(row, "chart", chart_spec=spec, chart_research=spec.get("research"), **variants))
     return jsonify({"ok": True, "no": no, "filename": f"{no}.png",
                     "route": force_route, "ts": datetime.now().strftime("%H%M%S")})
 
@@ -2644,6 +2661,7 @@ def _regenerate_render_chart(job_dir, no, snap_row, ch_keys, defaults, extra="",
 def _regenerate_render_map(job_dir, no, snap_row, ch_keys, defaults, extra="", force_route=None, route_reason=None):
     """v3: map 行（決定論レンダ）を再生成。保存 map_spec を優先、無ければ抽出し直す。"""
     from renderer import render_map
+    from row_generation import by_hand
     row = snap_row or {}
     chart_theme = defaults.get("chart_theme")
     out = job_dir / "images" / f"{no}.png"
@@ -2653,7 +2671,7 @@ def _regenerate_render_map(job_dir, no, snap_row, ch_keys, defaults, extra="", f
         try:
             if render_map(saved_spec, out, theme=chart_theme):
                 _update_regen_snapshot(job_dir, no, True, filename=f"{no}.png", engine="render",
-                                      route=force_route, route_reason=route_reason)
+                                      route=force_route, route_reason=route_reason, extra=by_hand(row, "map"))
                 return jsonify({"ok": True, "no": no, "filename": f"{no}.png",
                                 "route": force_route,
                                 "ts": datetime.now().strftime("%H%M%S")})
@@ -2687,13 +2705,17 @@ def _regenerate_render_map(job_dir, no, snap_row, ch_keys, defaults, extra="", f
     if not ok:
         return jsonify({"error": "地図描画に失敗しました（対象の国/地域を特定できませんでした）"}), 500
     _update_regen_snapshot(job_dir, no, True, filename=f"{no}.png", engine="render",
-                          route=force_route, route_reason=route_reason)
+                          route=force_route, route_reason=route_reason, extra=by_hand(row, "map", map_spec=spec))
     return jsonify({"ok": True, "no": no, "filename": f"{no}.png",
                     "route": force_route, "ts": datetime.now().strftime("%H%M%S")})
 
 
-def _regenerate_web_photo(job_dir, no, snap_row, ch_keys, defaults):
-    """force_route=web_photo 用: 1件だけWeb画像検索してサムネイルを保存する。"""
+def _regenerate_web_photo(job_dir, no, snap_row, ch_keys, defaults, wish=""):
+    """1件だけWeb画像検索してサムネイルを保存する（種類を Web写真 に変えた時・Web写真の場面を作り直す時）。
+
+    wish は作り直しの指示。探す言葉を決める時に使う。
+    """
+    from row_generation import by_hand
     from utils import get_anthropic_client
     from web_searcher import run_web_search_for_selections, download_thumbnail
     row = snap_row or {}
@@ -2701,15 +2723,15 @@ def _regenerate_web_photo(job_dir, no, snap_row, ch_keys, defaults):
     if not sentence:
         return jsonify({"error": "Web写真検索に必要な文が見つかりません"}), 404
     client = get_anthropic_client(ch_keys.get("anthropic", ""))
-    selections = [{"no": no, "query": sentence[:40], "topic": sentence[:24], "sentence": sentence}]
+    selections = [{"no": no, "query": f"{wish} {sentence}".strip()[:40], "topic": (wish or sentence)[:24], "sentence": sentence}]
     if defaults.get("photo_source") in ("commons", "commons_then_quote"):
         # 写真を Commons に限るチャンネル（カラクリ経済学）は、1枚の作り直しも Commons から、
         # 写っているものを確かめて使う（2026-09-28。自動の経路と同じ決まり）
         from commons_searcher import run_commons_search_for_selections, suggest_query
-        if row.get("web_query"):
+        if row.get("web_query") and not wish:
             selections[0].update(query=row["web_query"], topic=row.get("web_query_topic") or row["web_query"])
         else:
-            hint = suggest_query(client, sentence, row.get("block_text", ""))
+            hint = suggest_query(client, f"{sentence[:150]}（探したい写真: {wish[:40]}）" if wish else sentence, row.get("block_text", ""))
             if hint:
                 selections[0].update(query=hint["query"], topic=hint.get("topic") or hint["query"])
         found = run_commons_search_for_selections(client, selections, max_workers=1)
@@ -2742,8 +2764,8 @@ def _regenerate_web_photo(job_dir, no, snap_row, ch_keys, defaults):
         filename=fname,
         engine="web",
         route="web_photo",
-        route_reason="ルート違いから Web写真へ変更して再取得",
-        extra={
+        route_reason="Web写真を探し直しました",
+        extra=by_hand(None, web_fallback=False, web_picked="", web_material_type=info.get("material_type", ""), **{
             "web_source_url": info.get("source_url", ""),
             "web_thumb_url": thumb_url,
             "web_local_file": fname,
@@ -2755,7 +2777,7 @@ def _regenerate_web_photo(job_dir, no, snap_row, ch_keys, defaults):
             "attribution": info.get("attribution", ""),
             "commons_page_url": info.get("commons_page_url", ""),
             "web_note": info.get("photo_note", ""),
-        },
+        }),
     )
     return jsonify({"ok": True, "no": no, "filename": fname, "route": "web_photo", "ts": datetime.now().strftime("%H%M%S")})
 
@@ -2845,7 +2867,7 @@ def api_regenerate(job_id, no):
     # Allocation can intentionally reuse the preceding image or show no image.
     # Bulk retry must not turn these rows into a missing-prompt failure. Explicit
     # route changes/edits still enter the normal generation path below.
-    from row_generation import non_image_status
+    from row_generation import by_hand, non_image_status, shows_photo
     idle_status = non_image_status(snap_row, target)
     if idle_status and not force_route and not diagram_edit:
         return jsonify({"ok": True, "no": no, "skipped": True, "status": idle_status})
@@ -2890,10 +2912,12 @@ def api_regenerate(job_id, no):
             route="skip",
             route_reason=route_reason,
             status="skipped",
+            extra=by_hand(snap_row, "skip"),
         )
         return jsonify({"ok": True, "no": no, "route": "skip", "skipped": True, "ts": datetime.now().strftime("%H%M%S")})
-    if force_route == "web_photo":
-        return _regenerate_web_photo(job_dir, no, snap_row, ch_keys, defaults)
+    if force_route == "web_photo" or (route == "web_photo" and not force_route):
+        # Web写真の場面の「再生成」は、写真を探し直す。以前は「AI生成用プロンプトが見つかりません」で失敗の印が付いた
+        return _regenerate_web_photo(job_dir, no, snap_row, ch_keys, defaults, extra)
     if force_route == "chart":
         return _regenerate_render_chart(job_dir, no, snap_row, ch_keys, defaults, extra,
                                         force_route="chart", route_reason=route_reason)
@@ -3013,8 +3037,10 @@ def api_regenerate(job_id, no):
     prompt_text = target.get("prompt", "")
     if extra:
         prompt_text = f"{prompt_text}\n\nAdditional instruction: {extra}"
-    # 新しい指示文で描く時は、簡易の指示で描いた絵を元にしない（元にすると、その構図のまま少し直るだけになる）
-    edit_image_path = None if renewed else _find_existing_scene_image(job_dir, no, snap_row=snap_row, target=target)
+    # 新しい指示文で描く時は、簡易の指示で描いた絵を元にしない（元にすると、その構図のまま少し直るだけになる）。
+    # Web写真を AI の絵に替える時も、写真を元にしない（他人の写真を描き写した絵になり、出典も要る）
+    edit_image_path = (None if renewed or shows_photo(snap_row)
+                       else _find_existing_scene_image(job_dir, no, snap_row=snap_row, target=target))
     if edit_image_path:
         prompt_text = (
             "Refine the attached existing image instead of generating a completely new one. "
@@ -3106,12 +3132,13 @@ def api_regenerate(job_id, no):
         _mark_regen_failed(job_dir, no, msg, route=route, route_reason=route_reason)
         return jsonify({"error": image_errors.plain(msg)}), 500
 
-    success_extra = {
-        "error": "",
-        "regen_finished_at": datetime.now().isoformat(timespec="seconds"),
-        "verify_issue": False,
-        "prompt_fallback": bool(target.get("prompt_fallback")),
-    }
+    success_extra = by_hand(
+        snap_row, route,
+        # まだ絵の無い場面を、指示なしで作っただけの時は印を付けない（続きを作る時に、ほかの絵と同じ見直しを通す）
+        hand_fixed=bool(extra or force_route or edit_image_path or (snap_row or {}).get("hand_fixed")),
+        regen_finished_at=datetime.now().isoformat(timespec="seconds"),
+        prompt_fallback=bool(target.get("prompt_fallback")),
+    )
     if diagram_edit:
         success_extra.update({
             "diagram_blueprint": target.get("diagram_blueprint", {}),

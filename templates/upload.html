@@ -509,6 +509,7 @@
     </div>
   </div>
 
+  <script src="{{ url_for('static', filename='start_key.js', v='20261224') }}"></script>
   <script>
     const dropZone = document.getElementById('dropZone');
     const fileInput = document.getElementById('fileInput');
@@ -886,9 +887,14 @@
     document.getElementById('channelSelect').addEventListener('change', updateRestoreInstructions);
     updateRestoreInstructions();
 
-    // 通信が切れた後に同じ内容のまま押し直しても、同じ回が2つできないようにする番号（内容を変えたら付け直す）
-    let startKey = '';
-    ['input', 'change'].forEach(name => form.addEventListener(name, () => { startKey = ''; }));
+    const startKeys = StartKey.create();  // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号
+    // 「戻る」で送った時のままの画面が戻ったら、また押せるようにする（次に押した時は、新しい回として始める）
+    window.addEventListener('pageshow', event => {
+      if (!event.persisted) return;
+      startKeys.clear();
+      submitBtn.disabled = false;
+      submitText.textContent = '③ 素材をまとめて作る';
+    });
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -900,8 +906,7 @@
       submitBtn.disabled = true;
       submitText.textContent = '送信中...';
       const formData = new FormData(form);
-      startKey = startKey || (window.crypto?.randomUUID ? crypto.randomUUID() : 's' + Date.now() + Math.random().toString(36).slice(2));
-      formData.set('start_key', startKey);
+      formData.set('start_key', startKeys.of(formData));
       try {
         const res = await fetch('/start', { method: 'POST', body: formData });
         const data = await res.json();

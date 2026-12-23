@@ -1,11 +1,66 @@
 """Reconcile abandoned bulk jobs once in the serving worker; never regenerate."""
 import os
 import threading
+import time
 import uuid
 
 import material_store as store
 
 _OWNER = None
+ROWS_MAX_AGE = 86400  # 「生成中」のまま残った場面を直すのは、この秒数の間に記録が動いた回だけ（古い回は中身を読まない）
+REDRAW_STOPPED = "サーバーの再起動で、作り直しが途中で止まりました。もう一度「作り直す」を押してください。"
+
+
+def completed_state(manifest):
+    """完成の記録（manifest.json）から作る、回の状態。"""
+    failed, simple = manifest.get("failed", 0), manifest.get("simple_prompts", 0)
+    if "images_saved" in manifest:  # 図解モード
+        message = f"図解完了　保存 {manifest['images_saved']} / 予定 {manifest['images_planned']} 枚"
+    else:
+        message = (f"完了: 生成 {manifest.get('generated', 0)} / 全 {manifest.get('total_sentences', 0)} 文"
+                   + (f"・描けなかった {failed} 枚" if failed else "")
+                   + (f"・簡易の指示で描いた絵 {simple} 枚" if simple else ""))
+    return dict(status="completed", phase=4, message=message, percent=100, title=manifest.get("title", ""),
+                generated=manifest.get("generated", 0), failed=failed, simple_prompts=simple,
+                total_sentences=manifest.get("total_sentences", 0))
+
+
+def finished_state(folder):
+    """完成の記録を書いた直後に落ちた回なら、完成の状態。まだ作りかけの回なら None。
+
+    「中断」にすると、完成の記録があるため再開は断られ、書き出しも「選択中」のまま進めなくなる（2026-12-24）。
+    """
+    try:
+        manifest = store.read(folder / "manifest.json")
+    except (OSError, ValueError):
+        return None
+    return completed_state(manifest) if isinstance(manifest, dict) and manifest.get("completed_at") else None
+
+
+def settle_rows(folder, will_resume=False, clock=time.time):
+    """「生成中」のまま残った場面を直す。戻り値は直した数。
+
+    1枚の作り直しの途中で落ちると、その場面だけ「生成中」の表示が残り、作り直すボタンも出なかった（2026-12-24）。
+    元の画像がある場面は元に戻し、無い場面は作り直せる形にする。
+    """
+    path = folder / "rows_progress.json"
+    try:
+        if clock() - path.stat().st_mtime > ROWS_MAX_AGE:
+            return 0
+        saved = store.read(path, {})
+        stuck = [row for row in (saved or {}).get("rows") or [] if row.get("status") == "generating"]
+        for row in stuck:
+            if row.get("filename") and (folder / "images" / str(row["filename"])).is_file():
+                row["status"] = "ok"
+            elif will_resume:
+                row["status"] = "pending"
+            else:
+                row.update(status="failed", error=REDRAW_STOPPED)
+        if stuck:
+            store.save(path, saved, indent=None)
+        return len(stuck)
+    except (OSError, ValueError, AttributeError):
+        return 0
 
 
 def runtime_owner():
@@ -75,17 +130,27 @@ class WorkerRecovery:
                     path = folder / "job.json"
                     try:
                         state = store.read(path, {})
-                        if not isinstance(state, dict) or state.get("status") not in {"running", "queued"}:
+                        if not isinstance(state, dict):
+                            continue
+                        if state.get("status") not in {"running", "queued"}:
+                            # 待っている間に、このプロセスで1枚を作り直し始めた回は、本当に「生成中」
+                            if not module._REDRAWING.get(folder.name):
+                                settle_rows(folder, will_resume=state.get("status") == "interrupted")
                             continue
                         if owner_alive(state.get("runtime_owner")):
                             deferred.add(folder.name)
                             continue
-                        state.pop("restart_followed_up", None)
-                        state.update(recovery_previous_status=state["status"], status="interrupted",
-                                     recovery_last_update=state.get("updated_at", ""),
-                                     recovery_reason="worker_restarted", updated_at=store.now(),
-                                     message="サーバーの再起動で中断しました。保存済みの素材を残して再開できます。")
+                        done = finished_state(folder)
+                        if done:
+                            state.update(done, updated_at=store.now())
+                        else:
+                            state.pop("restart_followed_up", None)
+                            state.update(recovery_previous_status=state["status"], status="interrupted",
+                                         recovery_last_update=state.get("updated_at", ""),
+                                         recovery_reason="worker_restarted", updated_at=store.now(),
+                                         message="サーバーの再起動で中断しました。保存済みの素材を残して再開できます。")
                         store.save(path, state)
+                        settle_rows(folder, will_resume=not done)
                     except (OSError, ValueError):
                         # Unknown state is not proof that restarting is safe.
                         # Leave the original for the existing history error display.

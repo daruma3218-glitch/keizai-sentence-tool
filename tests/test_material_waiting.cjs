@@ -107,10 +107,57 @@ test('a refusal that is not about the order of saving is shown as it is, and nev
 
 test('later changes on the same scene follow the saved state, but not over somebody else', () => {
   const start = library(), before = W.state(start, '1'), saved = library({selections:{'1':'a'}, display:{'1':'image'}});
-  const queue = [{id:'1', no:'1', before}, {id:'2', no:'1', before}, {id:'3', no:'1', before:'ほかの人が変えた後'}, {id:'4', no:'2', before}];
+  const queue = [{id:'1', no:'1', before, action:'select', candidate_id:'a'}, {id:'2', no:'1', before, action:'select', candidate_id:'b'},
+    {id:'3', no:'1', before:W.state(library({selections:{'1':'c'}}), '1'), action:'none'}, {id:'4', no:'2', before, action:'none'}];
   const moved = W.rebase(queue, queue[0], saved);
   assert.deepEqual(moved.map(item => item.id), ['2']);
   assert.equal(moved[0].before, W.state(saved, '1'));
+});
+
+test('when somebody else also changed the scene, later choices are not carried over it, but a memo still is', () => {
+  const before = W.state(library(), '1');
+  const queue = [{id:'1', no:'1', before, action:'flag', note:'最初'}, {id:'2', no:'1', before, action:'select', candidate_id:'b'}, {id:'3', no:'1', before, action:'flag', note:'次'}];
+  const mixed = library({flags:{'1':'最初'}, selections:{'1':'c'}, display:{'1':'image'}});  // 自分のメモと、ほかの人の採用
+  assert.deepEqual(W.rebase(queue, queue[0], mixed).map(item => item.id), ['3']);
+});
+
+test('the state after a change follows the same rules as the server', () => {
+  const from = {selections:{'1':'a'}, additional_selections:{'1':['b']}, display:{'1':'image'}, flags:{'1':'前'}, hidden_candidates:{c:true}};
+  const lib = library(from), to = more => W.state(library({...from, ...more}), '1');
+  const after = more => W.after(lib, change(lib, more));
+  assert.equal(after({action:'select', candidate_id:'c'}), to({selections:{'1':'c'}}));                      // 1枚目と入れ替える
+  assert.equal(after({action:'select', candidate_id:'c', replace_id:'b'}), to({additional_selections:{'1':['c']}}));
+  assert.equal(after({action:'select', candidate_id:'b'}), to({}));                                          // もう採用中
+  assert.equal(after({action:'append', candidate_id:'c'}), to({additional_selections:{'1':['b','c']}}));
+  assert.equal(after({action:'clear'}), to({selections:{'1':'b'}, additional_selections:{}}));
+  assert.equal(after({action:'clear', candidate_id:'b'}), to({additional_selections:{}}));
+  assert.equal(after({action:'later', candidate_id:'a'}), to({selections:{'1':'b'}, additional_selections:{'1':['a']}}));
+  assert.equal(after({action:'hide', candidate_id:'a'}), to({hidden_candidates:{a:true, c:true}}));
+  assert.equal(after({action:'restore', candidate_id:'c'}), to({hidden_candidates:{}}));
+  assert.equal(after({action:'flag', note:'新しい'}), to({flags:{'1':'新しい'}}));
+  assert.equal(after({action:'unflag'}), to({flags:{}}));
+  assert.equal(after({action:'none'}), to({selections:{}, additional_selections:{}, display:{'1':'none'}}));
+  const covered = library({display:{'1':'hold'}});
+  assert.equal(W.after(covered, change(covered, {action:'append', candidate_id:'a'})), W.state(library({selections:{'1':'a'}, display:{'1':'image'}}), '1'));
+  assert.equal(W.after(covered, change(covered, {action:'image'})), W.state(library({display:{'1':'image'}}), '1'));
+});
+
+test('a memo is compared only with the memo, and a broken record does not hide the others', async () => {
+  const first = library(), other = library({selection_revision:2, selections:{'1':'b'}, display:{'1':'image'}});
+  let sent = 0;
+  await W.save(change(first, {action:'flag', note:'直す'}), {read:async () => ({library:other}), send:async () => { sent += 1; return {library:other}; }});
+  assert.equal(sent, 1);                                                                     // 採用が変わっただけなら、メモは断らない
+  await assert.rejects(W.save(change(first, {action:'flag', note:'直す'}), {read:async () => ({library:library({flags:{'1':'ほかの人'}})}), send:async () => { sent += 1; }}), failure => failure.moved);
+  assert.equal(sent, 1);
+  const storage = memory({k:JSON.stringify([null, {id:'1', at:Date.now(), before:'{'}, {id:'2', at:Date.now(), before:'[]'}])});
+  const kept = W.list('k', storage, {valid:item => Array.isArray(JSON.parse(item.before))});
+  assert.deepEqual(kept.all().map(item => item.id), ['2']);
+  assert.equal(kept.durable(), true);
+});
+
+test('a refusal is told apart from a failure that may have been saved', () => {
+  for (const error of [{status:401}, {status:403}, {status:409}, {status:429}, {status:503, code:'deployment_pending'}]) assert.equal(W.turnedAway(error), true);
+  for (const error of [{}, {status:408}, {status:500}, {status:502}, {status:503}, {status:504}, {status:522}]) assert.equal(W.turnedAway(error), false);
 });
 
 test('a new choice retires only the unsaved change it replaces', () => {

@@ -39,6 +39,8 @@ BATCH = 7
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="citations")
 _LOCK = threading.Lock()
 _ACTIVE = set()  # 準備中の案件
+# PDF は1つずつ開く。1つ25MBまであり、6つ同時に開くとメモリーが約190MB増えて、画像づくりと重なると足りなくなる
+_ONE_PDF = threading.Semaphore(1)
 
 
 class CitationError(ValueError):
@@ -217,13 +219,15 @@ def read_source(url):
     kind, data = fetch(url)
     if data[:5] == b"%PDF-" or "pdf" in kind:
         import pypdf
-        try:
-            reader = pypdf.PdfReader(io.BytesIO(data if len(data) < 3_000_000 else fetch(url, 25_000_000)[1]))
-            text = "\n".join((reader.pages[i].extract_text() or "") for i in range(min(3, len(reader.pages))))
-            title = str((reader.metadata or {}).get("/Title") or "")
-        except Exception as exc:  # 壊れた PDF・暗号化。資料の名前は調査メモから分かることがある
-            logging.info("Could not read a source PDF: %s", type(exc).__name__)
-            text = title = ""
+        with _ONE_PDF:
+            try:
+                reader = pypdf.PdfReader(io.BytesIO(data if len(data) < 3_000_000 else fetch(url, 25_000_000)[1]))
+                text = "\n".join((reader.pages[i].extract_text() or "") for i in range(min(3, len(reader.pages))))
+                title = str((reader.metadata or {}).get("/Title") or "")
+            except Exception as exc:  # 壊れた PDF・暗号化。資料の名前は調査メモから分かることがある
+                logging.info("Could not read a source PDF: %s", type(exc).__name__)
+                text = title = ""
+            reader = None  # 次の PDF を開く前に手放す
         return {"meta": {"pdf_title": [title]} if title else {}, "text": re.sub(r"[ \t]+", " ", text)[:5000]}
     page = _Page()
     page.feed(_decode(data, kind))
@@ -665,7 +669,6 @@ def start(d, request_sources, set_job=None):
         if d.name in _ACTIVE:
             return
         _ACTIVE.add(d.name)
-    _save(d, lambda s: s.update(status="running", message=""))
 
     def work():
         try:
@@ -682,7 +685,13 @@ def start(d, request_sources, set_job=None):
         finally:
             with _LOCK:
                 _ACTIVE.discard(d.name)
-    _POOL.submit(work)
+    try:
+        _save(d, lambda s: s.update(status="running", message=""))
+        _POOL.submit(work)
+    except Exception:  # 空きが無いなど。印を残すと、この回はずっと「読み込み中」に見え、更新も始まらない
+        with _LOCK:
+            _ACTIVE.discard(d.name)
+        raise
 
 
 def add_url(d, url, no):

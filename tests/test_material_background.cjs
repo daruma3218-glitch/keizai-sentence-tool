@@ -91,7 +91,7 @@ function fixture(saved = [], prepare = () => {}, reopened = null) {
     element('rows').events.input({target:{value:text, dataset:{noteFor:id, no}, classList:{contains:name => name === 'edit-note-input'}}, isComposing:false});
   }
   const leaves = () => { let asked = false; windowEvents.beforeunload[0]({preventDefault() { asked = true; }}); return asked; };
-  return {element,submit,work,resumes,calls,notices,storage,timers,failures,elapse,sent,choose,write,leaves,windowEvents,get latest() {return latest;},set latest(v) {latest=v;}};
+  return {element,submit,work,resumes,calls,notices,storage,timers,failures,elapse,sent,choose,write,leaves,windowEvents,document:context.document,globals:context,get latest() {return latest;},set latest(v) {latest=v;}};
 }
 
 test('generation leaves review and another scene usable, allows two requests and blocks a duplicate', async () => {
@@ -591,4 +591,126 @@ test('a batch never draws a scene that somebody else already made', async () => 
   f.latest.library.candidates['1'] = [{id:'theirs',label:'ほかの人の絵'}]; f.latest.library.revision += 1;
   f.element('batch-continue').events.click(); await tick(); await tick();
   assert.deepEqual(f.work.map(item => item.options.body.get('no')), ['2']);
+});
+
+const notes = f => JSON.parse(f.storage.get('material.notes.v1.sample') || '[]');
+const decide = (f, action, id, kind) => f.element('unsaved-changes').events.click({target:f.choose(action, kind, id)});
+
+test('a change chosen again is saved after the ones pressed in between', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:outage});
+  await adopt(f);
+  f.latest.library.display['1'] = 'hold'; f.latest.library.selection_revision += 1; f.latest.library.revision += 1;  // ほかの人が先に変えた
+  await f.elapse(10000);
+  const [stuck] = kept(f);
+  assert.ok(stuck.problem);
+  f.failures.push({url:'/selection', error:outage});
+  f.element('review-scene-none').events.click(); await tick();
+  assert.deepEqual(kept(f).map(item => item.action), ['select', 'none']);
+  decide(f, 'save', stuck.id); await tick(); await tick();
+  assert.deepEqual(f.sent('/selection').map(body => body.action), ['select', 'none', 'none', 'select']);  // 1つ目と2つ目は、入れ替え中に断られた
+  assert.deepEqual(kept(f), []);
+  assert.equal(f.latest.library.selections['1'], 'one');  // 最後に選んだ方が残る
+});
+
+test('a memo for corrections is not lost when somebody else rewrote it while it was being typed', async () => {
+  const f = fixture(); await tick();
+  const flag = f.element('1-flag'), press = selector => selector === '.scene' ? f.element('scene-1') : selector === 'button[data-action]' ? flag : null;
+  flag.dataset.action = 'flag'; flag.closest = press;
+  f.element('rows').events.click({target:flag});
+  f.element('flag-note').value = '矢印の向きが逆';
+  f.latest.library.flags['1'] = '文字が切れている'; f.latest.library.selection_revision += 1; f.latest.library.revision += 1;
+  await f.element('refresh').events.click(); await tick();  // 窓を開いている間に、画面が新しくなった
+  f.element('flag-form').events.submit({preventDefault() {}}); await tick(); await tick();
+  assert.equal(f.latest.library.flags['1'], '文字が切れている');
+  assert.match(f.element('unsaved-changes').innerHTML, /自分のメモ<\/b>矢印の向きが逆.*いまのメモ<\/b>文字が切れている/);
+  assert.equal(kept(f)[0].note, '矢印の向きが逆');
+});
+
+test('a later choice is not carried over the same choice made by somebody else', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/selection', error:outage});
+  await adopt(f);
+  f.element('review-scene-none').events.click(); await tick();
+  f.latest.library.selections['1'] = 'one'; f.latest.library.display['1'] = 'image';  // ほかの人も、同じ候補を採用した
+  f.latest.library.selection_revision += 1; f.latest.library.revision += 1;
+  await f.elapse(10000); await tick();
+  assert.equal(f.latest.library.selections['1'], 'one');
+  assert.deepEqual(kept(f).map(item => [item.action, !!item.problem]), [['none', true]]);
+  assert.match(f.notices.at(-1)[0], /拡大画面を閉じて、画面の下で/);  // 一覧は、開いている拡大画面の後ろにある
+});
+
+test('a choice is kept in the browser before it is sent, and is not sent twice when it did arrive', async () => {
+  const f = fixture(); await tick();
+  let seen = null;
+  f.failures.push({url:'/selection', error:{}, message:'通信できませんでした', before:latest => {
+    seen = kept(f); latest.library.selections['1'] = 'one'; latest.library.display['1'] = 'image'; latest.library.selection_revision += 1; latest.library.revision += 1;
+  }});
+  await adopt(f);
+  assert.deepEqual(seen.map(item => [item.action, item.unsure]), [['select', true]]);
+  const next = reopen(f); await tick(); await tick(); await tick();
+  assert.equal(next.sent('/selection').length, 0);
+  assert.deepEqual(kept(next), []);
+});
+
+test('directions that are already saved never hide what somebody else writes later', async () => {
+  const f = fixture(); await tick();
+  f.document.activeElement = {dataset:{noteFor:'one'}, closest:() => null};
+  f.write('矢印を赤く'); await f.elapse(0); await tick();
+  assert.equal(f.latest.library.edit_notes.one, '矢印を赤く');
+  f.document.activeElement = null;  // 描き直しで欄が入れ替わり、離れた知らせが来ない
+  f.latest.library.selections['1'] = 'one'; f.latest.library.edit_notes.one = '矢印は青で'; f.latest.library.revision += 1;
+  await f.element('refresh').events.click(); await tick();
+  assert.match(f.element('rows').innerHTML, />矢印は青で<\/textarea>/);
+});
+
+test('directions sent while leaving are shown for a decision instead of being put back silently', async () => {
+  const f = fixture([], ({latest}) => { latest.library.edit_notes = {one:'前の文'}; }); await tick();
+  f.write('前の文と追記');
+  const sent = [];
+  f.document.querySelector = () => ({content:'csrf'});
+  f.globals.fetch = (url, options) => { sent.push(JSON.parse(options.body)); return Promise.resolve(); };
+  f.windowEvents.pagehide.forEach(leave => leave());
+  assert.deepEqual(sent.map(body => [body.note, body.before]), [['前の文と追記', '前の文']]);
+  f.latest.library.edit_notes.one = '編集の人が直した文'; f.latest.library.revision += 1;  // 届いた後に、ほかの人が書き直した
+  const next = reopen(f); await tick(); await tick(); await tick();
+  assert.equal(next.sent('/edit-note').length, 0);
+  assert.equal(next.latest.library.edit_notes.one, '編集の人が直した文');
+  assert.match(next.element('unsaved-changes').innerHTML, /前に画面を離れる時に送った文です/);
+  decide(next, 'theirs', 'one', 'note'); await tick();
+  assert.deepEqual(notes(next), []);
+});
+
+test('coming back with the back button goes on saving', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/edit-note', error:outage});
+  f.write('左の男性を会社員に'); await f.elapse(0);
+  f.windowEvents.pageshow[0]({persisted:false}); await tick();
+  assert.equal(f.sent('/edit-note').length, 1);
+  f.windowEvents.pageshow[0]({persisted:true}); await tick(); await tick();
+  assert.equal(f.latest.library.edit_notes.one, '左の男性を会社員に');
+});
+
+test('directions that the server keeps failing to save are handed to the person', async () => {
+  const f = fixture(); await tick();
+  f.failures.push({url:'/edit-note', error:{status:500}, times:4});
+  f.write('空の色を朝に'); await f.elapse(0);
+  for (let i = 0; i < 3; i += 1) await f.elapse(15000);
+  await tick();
+  assert.match(f.element('unsaved-changes').innerHTML, /サーバーでうまく保存できませんでした/);
+  decide(f, 'mine', 'one', 'note'); await tick(); await tick();
+  assert.equal(f.latest.library.edit_notes.one, '空の色を朝に');
+  assert.equal(f.element('unsaved-changes').hidden, true);
+});
+
+test('the same directions in the list and in the enlarged view stay in step', async () => {
+  const f = fixture(); await tick();
+  const field = () => ({value:'', dataset:{noteFor:'one', no:'1', base:''}, classList:{contains:name => name === 'edit-note-input'}}), list = field(), large = field();
+  const all = f.document.querySelectorAll;
+  f.document.querySelectorAll = selector => selector === '.edit-note-input' ? [list, large] : all.call(f.document, selector);
+  large.value = '背景を無地に';
+  f.element('review-note-box').events.input({target:large, isComposing:false});
+  assert.equal(list.value, '背景を無地に');
+  await f.elapse(0); await tick();
+  assert.deepEqual([list.dataset.base, large.dataset.base], ['背景を無地に', '背景を無地に']);  // 続けて書いた時は、いま保存した文からの直し
 });
