@@ -112,9 +112,10 @@
     </div>
   </main>
 
+  {% include '_ask.html' %}
   <script>
     // 時間のかかる生成は「受け付け → 問い合わせ」で待つ（studio_operation.js）。部品が読めない時は今までどおり待って受け取る
-    const sendOperation = (url, options) => (window.StudioOperation ? StudioOperation.fetch(url, options) : fetch(url, options));
+    const sendOperation = (url, options) => (window.StudioOperation ? StudioOperation.fetch(url, options) : ask(url, options));
     const form = document.getElementById('sceneForm');
     const results = document.getElementById('results');
     const statusBox = document.getElementById('status');
@@ -172,7 +173,7 @@
     }
     async function reopen(id) {
       try {
-        const res = await fetch('/api/scene-fix/' + encodeURIComponent(id), {cache: 'no-store'});
+        const res = await ask('/api/scene-fix/' + encodeURIComponent(id), {cache: 'no-store'});
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
         for (const [name, value] of [['channel_id', data.channel_id], ['route', data.route], ['fix_mode', data.fix_mode],
@@ -272,7 +273,7 @@
       try {
         const fd = new FormData();
         fd.append('index', btn.dataset.index);
-        const res = await fetch(`/api/scene-fix/${encodeURIComponent(window.currentSceneFixJob)}/select`, { method: 'POST', body: fd });
+        const res = await ask(`/api/scene-fix/${encodeURIComponent(window.currentSceneFixJob)}/select`, { method: 'POST', body: fd });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
         document.querySelectorAll('.selectBtn').forEach(b => {

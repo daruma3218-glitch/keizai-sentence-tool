@@ -108,6 +108,7 @@ class SentencePipeline:
         progress_callback: Optional[Callable] = None,
         log_callback: Optional[Callable] = None,
         item_callback: Optional[Callable] = None,
+        title_callback: Optional[Callable] = None,
         auto_web_photos: bool = True,
     ):
         self.resume = bool(resume)
@@ -174,6 +175,7 @@ class SentencePipeline:
         self.progress_callback = progress_callback or (lambda phase, msg, pct: None)
         self.log_callback = log_callback or (lambda *a, **kw: None)
         self.item_callback = item_callback or (lambda info: None)
+        self.title_callback = title_callback or (lambda title: None)
 
         self.images_dir = self.output_dir / "images"
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -969,6 +971,10 @@ class SentencePipeline:
         # v3 Step7: final.json の tentative_title があれば最優先（無ければ分解で推定）
         title = self.title_override or analysis.get("title", "無題")
         self._video_title = title  # グラフの実データ調査で動画の題を渡す
+        try:
+            self.title_callback(title)
+        except Exception:
+            pass
 
         # 上限を超える場合は、v2 は全文均等配置、v3(beat_mode) は重要度配分で間引く。
         if total_sentences > self.max_diagrams:

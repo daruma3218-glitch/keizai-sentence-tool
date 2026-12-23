@@ -69,8 +69,9 @@
             say('画像プレビューと全場面の一覧を準備しています…');
             await window.flushMaterialEditNotes?.();
             const response = await fetch('/api/material-jobs/' + encodeURIComponent(panel.dataset.jobId) + '/review.xlsx' + query(), {
-              method:'POST', credentials:'same-origin', headers:{'X-Material-CSRF':document.querySelector('meta[name="material-csrf"]').content}
+              method:'POST', credentials:'same-origin', redirect:'manual', headers:{'X-Material-CSRF':document.querySelector('meta[name="material-csrf"]').content}
             });
+            if (response.type === 'opaqueredirect') throw new Error('ログインが切れています。シートは作成していません。別のタブで素材スタジオを開いてログインし、この画面に戻って、もう一度押してください。');
             if (!response.ok) {
               const error = await response.json().catch(() => ({}));
               throw new Error(error.error || '素材一覧を準備できませんでした。ページを読み込み直してください。');

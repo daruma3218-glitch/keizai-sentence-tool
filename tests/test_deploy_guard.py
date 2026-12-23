@@ -126,6 +126,64 @@ def test_failed_hook_is_bounded_and_never_reopens_writes(guard):
     assert request(guard)[0] == "503 Service Unavailable"
 
 
+# ----- 受付を止めた後に入れ替えが来ない時（2026-12-24） -----
+def refused(guard, **extra):
+    status, body = request(guard, **extra)
+    return json.loads(body)["error"] if status == "503 Service Unavailable" else None
+
+
+@pytest.mark.parametrize("phase", ["sealed", "error"])
+def test_intake_reopens_when_the_replacement_never_comes(guard, phase):
+    guard.drain(SHA)
+    guard._save({**guard._read(), "phase": phase})
+    assert ("新しい版に入れ替えています" if phase == "sealed" else "自動で元に戻ります") in refused(guard)
+    guard.clock = lambda: 1000 + 30 * 60
+    guard.tick()
+    assert refused(guard) and not guard.intake_open()
+    guard.clock = lambda: 1000 + 30 * 60 + 1
+    guard.tick()
+    assert refused(guard) is None and guard.intake_open()
+    # 遅れて来た入れ替えは、もう一度ここへ聞きに来る。動いている仕事があれば待たせる
+    guard.jobs_busy.return_value = True
+    assert not guard.drain(SHA)["ready"]
+
+
+def test_unreadable_state_also_reopens(guard):
+    guard.file.write_text("{incomplete", encoding="utf-8")
+    written = guard.file.stat().st_mtime
+    guard.clock = lambda: written + 60
+    guard.tick()
+    assert refused(guard)
+    guard.clock = lambda: written + 30 * 60 + 1
+    guard.tick()
+    assert refused(guard) is None
+
+
+def test_waiting_reopens_only_without_a_way_to_retry(guard):
+    guard.jobs_busy.return_value = True
+    guard.drain(SHA)
+    guard.clock = lambda: 1000 + 3 * 60 * 60
+    guard.tick()
+    assert guard._read()["phase"] == "waiting"  # 生成が終わりしだい、自分で入れ替えを頼む
+    guard.hook = ""
+    guard.tick()
+    assert refused(guard) is None
+
+
+def test_records_left_on_the_disk_do_not_keep_the_update_waiting(tmp_path):
+    """読めない記録・書き残した「生成中」が1つあるだけで更新が始まらず、手で頼むと受付まで閉じたままだった。"""
+    from types import SimpleNamespace
+    from deploy_guard import jobs_busy_for
+    for name, text in [("broken", "{broken"), ("left", json.dumps({"status": "running"})), ("list", "[]")]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "job.json").write_text(text, encoding="utf-8")
+    module = SimpleNamespace(_jobs_lock=threading.Lock(), _jobs={"broken": {"title": "題だけ直した"}}, OUTPUT_DIR=tmp_path)
+    assert not jobs_busy_for(module)
+    for status, busy in [("queued", True), ("running", True), ("cancelled", False), ("completed", False)]:
+        module._jobs["now"] = {"status": status}
+        assert jobs_busy_for(module) is busy, status
+
+
 def test_newer_successful_build_replaces_pending_commit(guard):
     guard.jobs_busy.return_value = True
     guard.drain(SHA)

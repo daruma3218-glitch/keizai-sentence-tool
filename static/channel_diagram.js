@@ -67,13 +67,15 @@
     }
   });
   update();
-  const startKeys = StartKey.create();  // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号
-  // 「戻る」で送った時のままの画面が戻ったら、また押せるようにする（次に押した時は、新しい回として始める）
+  // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号。部品が届かなかった時は、番号なしで今までどおり送る
+  const startKeys = window.StartKey ? StartKey.create() : {of: () => '', clear() {}};
   window.addEventListener('pageshow', event => {
-    if (!event.persisted) return;
-    startKeys.clear();
-    button.disabled = false;
-    button.textContent = '図解の生成を開始';
+    if (event.persisted) {  // 「戻る」で送った時のままの画面が戻ったら、また押せるようにする（次に押した時は、新しい回として始める）
+      startKeys.clear();
+      button.disabled = false;
+      button.textContent = '図解の生成を開始';
+    }
+    update();  // 読み直して戻った時は、ブラウザーが後から原稿と設定を欄へ戻す。押せるかと枚数を、欄の中身に合わせ直す
   });
   form.addEventListener('submit', async event => {
     event.preventDefault();

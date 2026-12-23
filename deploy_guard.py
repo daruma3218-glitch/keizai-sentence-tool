@@ -20,6 +20,10 @@ CONTROL_PATH = "/_ops/deploy/drain"
 TERMINAL = {"completed", "error", "failed", "cancelled", "interrupted"}
 MESSAGE = "更新を準備しています。実行中の生成が完了するまで待機し、自動で更新します。保存済みの結果は閲覧・ダウンロードできます。"
 SEALED_MESSAGE = "スタジオを新しい版に入れ替えています（5分ほど）。保存済みの内容は見られます。終わってから、もう一度お試しください。"
+STUCK_MESSAGE = "更新がうまく進まず、受付を止めています。30分ほどで自動で元に戻ります。急ぐ時は管理者に連絡してください。"
+# 入れ替えの直前に受付を止めてから、この時間が過ぎても新しい版に替わらなければ、入れ替えは失敗したとみて受付を開け直す。
+# 開け直した後に遅れて入れ替えが来ても、Pre-Deploy がもう一度ここへ聞きに来て、動いている仕事の終わりを待つ
+REOPEN_SECONDS = 30 * 60
 UPSTREAM_POLL_SECONDS = 60      # GitHub の main を見に行く間隔
 UPSTREAM_SETTLE_SECONDS = 120   # 新しいコミットを最初に見てから配置を呼ぶまで（続けて push されたら最後の1回だけ配置する）
 # 入れ替えを待っている間（ほかの人の生成が終わるまで・長いと40分）も受ける、短く終わる保存。
@@ -181,19 +185,39 @@ class DeployGuard:
                          "retry_after": self.clock() + 90}
             ready = not self._busy()
             if ready:
-                state["phase"] = "sealed"
+                state.update(phase="sealed", closed_at=self.clock())
             self._save(state)
             return {"ready": ready, "retry": bool(self.hook), "phase": state["phase"]}
+
+    def _abandoned(self, state):
+        """受付を止めたまま、入れ替えが来なくなっているか。
+
+        以前は、受付を止めた後に入れ替えが失敗すると、人が気づいて出し直すまで誰も使えなかった（2026-12-24）。
+        """
+        if state["phase"] == "waiting":  # 自分で出し直す手段が無い時だけ。有れば、生成が終わりしだい出し直す
+            since = None if self.hook else state.get("requested_at")
+        elif state.get("reason") == "unreadable_state":  # 記録そのものが読めない時は、最後に書かれた時刻から数える
+            try:
+                since = self.file.stat().st_mtime
+            except OSError:
+                since = None
+        else:
+            since = state.get("closed_at")
+        return isinstance(since, (int, float)) and self.clock() - since > REOPEN_SECONDS
 
     def tick(self):
         with self.lock:
             state = self._read()
+            if state and self._abandoned(state):
+                self.file.unlink(missing_ok=True)
+                logging.error("The update did not arrive after intake was closed; intake reopened on the current version")
+                return
             if (not state or state["phase"] != "waiting" or not self.hook
                     or self.clock() < state["retry_after"] or self._busy()):
                 return
             # Seal before requesting replacement; never admit a job between
             # the idle check and the platform accepting a deploy.
-            state["phase"] = "sealed"
+            state.update(phase="sealed", closed_at=self.clock())
             state["attempts"] += 1
             self._save(state)
         try:
@@ -333,9 +357,9 @@ class DeployGuard:
         with self.lock:
             state = self._read()
             if not self.root.is_dir() or (state and not self._may_save(state, method, path)):
+                message = {"sealed": SEALED_MESSAGE, "error": STUCK_MESSAGE}.get((state or {}).get("phase"), MESSAGE)
                 return self.response(start, "503 Service Unavailable",
-                                     {"ok": False, "code": "deployment_pending",
-                                      "error": SEALED_MESSAGE if state and state.get("phase") == "sealed" else MESSAGE})
+                                     {"ok": False, "code": "deployment_pending", "error": message})
             self.writes += 1
         def respond():
             result = None
@@ -371,7 +395,7 @@ def interrupt_orphaned_jobs(output_dir, clock=time.time):
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            continue  # 読めない回は jobs_busy が安全側（生成中）に倒す。人が確認する
+            continue  # 読めない回は、書き換えずに残す（この本番では動いていないので、更新は待たせない）
         if not isinstance(state, dict) or state.get("status") in TERMINAL:
             continue
         done = finished_state(directory)
@@ -391,7 +415,12 @@ def interrupt_orphaned_jobs(output_dir, clock=time.time):
 
 
 def jobs_busy_for(module):
-    """生成中か。読めない記録は例外のまま返し、呼び出し側（_busy）が「生成中」に倒す。"""
+    """いま、このプロセスが受け持っている仕事があるか。
+
+    この本番は1プロセスで、始めた回は必ず、このプロセスの持つ状態（_jobs）に「順番待ち」か「生成中」で載っている。
+    だから、ディスクに残った回の記録は数えない。以前は全部の回の記録を読んでいて、読めない記録や書き残した「生成中」が
+    1つあるだけで、誰も使っていなくても更新が始まらず、手で更新を頼むと受付まで閉じたままになった（2026-12-24）。
+    """
     # 裏で動かしている時間のかかる操作（studio_operations・2026-10-14）。受け付けの応答を返した後も、終わるまで待つ
     import studio_operations
     if studio_operations.running_count():
@@ -405,18 +434,7 @@ def jobs_busy_for(module):
     if material_citations.running_count():
         return True
     with module._jobs_lock:
-        known = {name: state.get("status") for name, state in module._jobs.items()}
-    if any(status not in TERMINAL for status in known.values()):
-        return True
-    for directory in module.OUTPUT_DIR.iterdir():
-        # このプロセスが状態を持っている回は、それを使う。終わった時の保存に失敗すると、ファイルには「生成中」が
-        # 残り、空きが戻った後も更新が始まらなかった（2026-12-24）
-        if directory.name in known or not directory.is_dir():
-            continue
-        path = directory / "job.json"
-        if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("status") not in TERMINAL:
-            return True
-    return False
+        return any(state.get("status") and state["status"] not in TERMINAL for state in module._jobs.values())
 
 
 def install(module, root):

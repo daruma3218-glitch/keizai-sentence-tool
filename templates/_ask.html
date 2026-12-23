@@ -1,0 +1,14 @@
+<script>
+  // サーバーへ送って返事を受け取る。通信切れとログイン切れを、英語の「Failed to fetch」ではなく、次にすることの分かる文で知らせる。
+  // ログイン切れは別の画面への転送で返ってくる。たどると通信切れと区別できず、押し直しても通らないのに
+  // 「もう一度押してください」と出し続けていた（2026-12-24）
+  async function ask(url, options = {}, lost = '通信が途切れました。つながっていることを確かめて、もう一度押してください。') {
+    let response;
+    try { response = await fetch(url, {credentials: 'same-origin', ...options, redirect: 'manual'}); }
+    catch (error) { throw error?.name === 'AbortError' ? error : new Error(lost); }
+    if (response.type === 'opaqueredirect') {
+      throw new Error('ログインが切れています。別のタブで素材スタジオを開いてログインし、この画面に戻って、もう一度押してください（入れた内容は、この画面に残っています）。');
+    }
+    return response;
+  }
+</script>

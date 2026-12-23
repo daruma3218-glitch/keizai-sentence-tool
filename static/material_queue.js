@@ -33,8 +33,8 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
-      const response = await fetch(url, {cache:'no-store', signal:controller.signal});
-      return {ok:response.ok, status:response.status, body:response.ok ? await response.json() : null};
+      const response = await fetch(url, {cache:'no-store', redirect:'manual', signal:controller.signal});
+      return {ok:response.ok, status:response.type === 'opaqueredirect' ? 401 : response.status, body:response.ok ? await response.json() : null};
     }
     catch (_) { throw new Error('更新できませんでした。最後に確認できた状態を表示しています。'); }
     finally { clearTimeout(timeout); }
@@ -84,7 +84,7 @@
     inFlight = true;
     try {
       const response = await fetchStatus('/api/material-generation-board');
-      if (response.status === 401) { signedOut = true; throw new Error('ログインが切れました。画面を読み込み直してください。'); }
+      if (response.status === 401) { signedOut = true; throw new Error('ログインが切れました。別のタブで素材スタジオを開いてログインし、この画面に戻ると、更新を続けます。'); }
       if (!response.ok) throw new Error('更新できませんでした。最後に確認できた状態を表示しています。');
       const board = response.body;
       if (!Array.isArray(board.waiting) || !Object.hasOwn(board, 'running')) throw new Error('状況を確認できません。最後の表示を保持しています。');
@@ -105,7 +105,7 @@
   document.addEventListener('visibilitychange', () => {
     clearTimeout(timer);
     if (document.hidden) freshness.textContent = '自動更新を一時停止中';
-    else poll();
+    else { signedOut = false; poll(); }
   });
   poll();
 })();

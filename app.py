@@ -214,7 +214,8 @@ def login_required(f):
             # 「Unexpected token '<' ... is not valid JSON」という意味不明なエラーになる。
             # JSON で 401 を返し、UI に「ログインし直して」と表示させる。
             if request.path.startswith("/api/") or request.path == "/start":
-                return jsonify({"error": "ログインセッションが切れました。ページを再読み込みしてログインし直してください。"}), 401
+                # 読み直しは勧めない（開始の画面に入れた原稿が消える）
+                return jsonify({"error": "ログインが切れています。別のタブで素材スタジオを開いてログインし、この画面に戻って、もう一度押してください。"}), 401
             session["login_next"] = request.full_path.rstrip("?") if request.path.startswith(("/materials", "/progress/")) else "/"
             return redirect(url_for("login"))
         if "job_id" in kwargs:
@@ -755,6 +756,8 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             progress_callback=on_progress,
             log_callback=on_log,
             item_callback=on_item,
+            # 題は分かった時点で残す。終わりにだけ入れていた時は、作っている間も止まった後も「題を分析中」か番号だけだった（2026-12-24）
+            title_callback=lambda title: _set_job_state(job_id, title=title),
         )
         diagram_settings = _saved_state.get("diagram_options")
         if diagram_settings != saved_context.get("generation_settings", {}).get("diagram_options"):
@@ -833,7 +836,7 @@ def index():
                 continue
             past_jobs.append({
                 "id": d.name,
-                "title": manifest.get("title", job_state.get("title", d.name)),
+                "title": manifest.get("title") or job_state.get("title") or job_state.get("title_override") or d.name,
                 "status": job_state.get("status", "unknown"),
                 "generated": manifest.get("generated", job_state.get("generated", 0)),
                 "total": manifest.get("total_sentences", job_state.get("total_sentences", 0)),

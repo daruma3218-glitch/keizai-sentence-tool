@@ -103,10 +103,13 @@ test('expired login (Cloudflare redirect) is reported at once', async () => {
   serve(redirected());
   const first = await operation.fetch('/api/scene-fix', {method: 'POST'});
   assert.equal(first.status, 401);
-  assert.match((await first.json()).error, /ログイン/);
+  assert.match((await first.json()).error, /この画面に戻って、もう一度押してください/);  // まだ何も始まっていない
   serve(json(202, {}), redirected());
   const later = await operation.fetch('/api/scene-fix', {method: 'POST'});
   assert.equal(later.status, 401);
+  const waiting = (await later.json()).error;  // 受け付けた後。押し直すと二重に作るので、勧めない
+  assert.match(waiting, /サーバーで続いています.*読み込み直して/);
+  assert.doesNotMatch(waiting, /もう一度押して/);
   assert.equal(calls[1].init.redirect, 'manual');
   const expired = json(401, {error: 'ログインセッションが切れました。'});
   serve(json(202, {}), expired);

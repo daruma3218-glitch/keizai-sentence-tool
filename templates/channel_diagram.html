@@ -11,7 +11,7 @@
     {% else %}<a class="button" href="/materials/diagram/history?{{ query }}">過去の図解を編集</a>{% endif %}
   </header>
   {% if not history_only %}
-  <form id="diagram-form" class="panel" enctype="multipart/form-data" data-limit="{{ maximum }}">
+  <form id="diagram-form" class="panel" enctype="multipart/form-data" data-limit="{{ maximum }}" onsubmit="return false">
     <input type="hidden" name="studio_mode" value="diagram">
     <input type="hidden" name="channel_id" value="{{ ch.source_id }}">
     {% if card %}<input type="hidden" name="card" value="{{ card }}">{% endif %}

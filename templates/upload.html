@@ -126,7 +126,7 @@
           <li aria-current="step" class="font-bold text-cyan-800"><span class="block text-xl mb-1">①</span>原稿を入れる</li><li><span class="block text-xl mb-1">②</span>候補を比較・採用</li><li><span class="block text-xl mb-1">③</span>採用素材を保存</li></ol>
           <p class="text-sm text-gray-700 mt-3">完成原稿を入れて、下の生成ボタンへ。生成後は使う画像を選び、採用した分を保存します。</p>
         </section>
-        <form id="uploadForm" enctype="multipart/form-data" class="space-y-6">
+        <form id="uploadForm" enctype="multipart/form-data" class="space-y-6" onsubmit="return false">
           {% if material_project %}<input type="hidden" name="project_id" value="{{ material_project.project_id }}">{% endif %}
 
           <!-- 作る人の名前（任意）。いま作成中の表示と完了の知らせに出す。このパソコンで覚える -->
@@ -476,9 +476,7 @@
                         {% elif job.status == 'error' %}bg-red-100 text-red-700
                         {% else %}bg-gray-100 text-gray-600{% endif %}">
                         {% if job.status == 'completed' %}✓ {{ job.generated }}/{{ job.total }}
-                        {% elif job.status == 'running' %}実行中
-                        {% elif job.status == 'error' %}エラー
-                        {% else %}{{ job.status }}{% endif %}
+                        {% else %}{{ {'queued': '順番待ち', 'running': '生成中', 'error': 'エラー', 'failed': 'エラー', 'interrupted': '中断', 'cancelled': '停止済み'}.get(job.status, '状態不明') }}{% endif %}
                       </span>
                     </div>
                   </a>
@@ -510,6 +508,7 @@
   </div>
 
   <script src="{{ url_for('static', filename='start_key.js', v='20261224') }}"></script>
+  {% include '_ask.html' %}
   <script>
     const dropZone = document.getElementById('dropZone');
     const fileInput = document.getElementById('fileInput');
@@ -816,6 +815,8 @@
       applyChannelDefaults();  // 初期チャンネルの設定を反映
     }
 
+    const START_LABEL = '③ 素材をまとめて作る';
+
     document.querySelectorAll('.deleteJobBtn').forEach(btn => {
       btn.addEventListener('click', async () => {
         const jobId = btn.dataset.jobId;
@@ -829,7 +830,7 @@
         btn.textContent = '削除中';
         try {
           const remove = async sure => {
-            const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}${sure ? '?confirm=work' : ''}`, { method: 'DELETE' });
+            const res = await ask(`/api/jobs/${encodeURIComponent(jobId)}${sure ? '?confirm=work' : ''}`, { method: 'DELETE' });
             return {ok: res.ok, data: await res.json().catch(() => ({}))};
           };
           let {ok, data} = await remove(false);
@@ -858,7 +859,7 @@
         btn.disabled = true;
         btn.textContent = '再開中…';
         try {
-          const res = await fetch(`/api/resume/${encodeURIComponent(jobId)}`, { method: 'POST' });
+          const res = await ask(`/api/resume/${encodeURIComponent(jobId)}`, { method: 'POST' });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.ok) throw new Error(data.error || '再開に失敗しました');
           window.location.href = data.redirect || `/progress/${jobId}`;
@@ -887,13 +888,23 @@
     document.getElementById('channelSelect').addEventListener('change', updateRestoreInstructions);
     updateRestoreInstructions();
 
-    const startKeys = StartKey.create();  // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号
-    // 「戻る」で送った時のままの画面が戻ったら、また押せるようにする（次に押した時は、新しい回として始める）
+    // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号。部品が届かなかった時は、番号なしで今までどおり送る
+    const startKeys = window.StartKey ? StartKey.create() : {of: () => '', clear() {}};
     window.addEventListener('pageshow', event => {
-      if (!event.persisted) return;
-      startKeys.clear();
-      submitBtn.disabled = false;
-      submitText.textContent = '③ 素材をまとめて作る';
+      if (event.persisted) {  // 「戻る」で送った時のままの画面が戻ったら、また押せるようにする（次に押した時は、新しい回として始める）
+        startKeys.clear();
+        submitBtn.disabled = false;
+        submitText.textContent = START_LABEL;
+      }
+      // 読み直して戻った時は、ブラウザーが後から原稿と設定を欄へ戻す。字数・枚数・要約を、欄の中身に合わせ直す
+      charCount.textContent = manuscriptText.value.length.toLocaleString();
+      concurrencyLabel.textContent = concurrency.value;
+      webImageCountLabel.textContent = webImageCount.value;
+      syncCountFromSlider();
+      updateWebPhotos();
+      updateManuscriptSource();
+      updateRestoreInstructions();
+      renderSummary();
     });
 
     form.addEventListener('submit', async (e) => {
@@ -905,11 +916,18 @@
       errorBox.classList.add('hidden');
       submitBtn.disabled = true;
       submitText.textContent = '送信中...';
+      const notStarted = message => {
+        errorBox.textContent = message;
+        errorBox.classList.remove('hidden');
+        submitBtn.disabled = false;
+        submitText.textContent = START_LABEL;
+      };
+      const UNSURE = '通信が切れて、始まったかを確かめられませんでした。このままもう一度押してください（すでに始まっていれば、その回を開きます）。';
       const formData = new FormData(form);
       formData.set('start_key', startKeys.of(formData));
       try {
-        const res = await fetch('/start', { method: 'POST', body: formData });
-        const data = await res.json();
+        const res = await ask('/start', { method: 'POST', body: formData }, UNSURE);
+        const data = await res.json().catch(() => { throw new Error(UNSURE); });
         if (res.ok && extraInstructions.value.trim()) {
           try { localStorage.setItem(instructionsKey(), extraInstructions.value.trim()); } catch (e) { /* 覚えられなくても生成は続ける */ }
         }
@@ -918,18 +936,12 @@
             window.location.href = data.redirect;
             return;
           }
-          errorBox.textContent = data.error || 'エラーが発生しました';
-          errorBox.classList.remove('hidden');
-          submitBtn.disabled = false;
-          submitText.textContent = '③ 素材をまとめて作る';
+          notStarted(data.error || 'エラーが発生しました');
           return;
         }
         window.location.href = data.redirect;
       } catch (err) {
-        errorBox.textContent = '通信が切れて、始まったかを確かめられませんでした。このままもう一度押してください（すでに始まっていれば、その回を開きます）。';
-        errorBox.classList.remove('hidden');
-        submitBtn.disabled = false;
-        submitText.textContent = '③ 素材をまとめて作る';
+        notStarted(err.message);
       }
     });
   </script>

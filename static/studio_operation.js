@@ -11,7 +11,10 @@
     verifyFailures: 3,  // 受け付けたか分からない時（返事が届かない・5xx）に、同じ番号で確かめる回数
     maxBackoffMs: 30000,
   };
-  const LOGIN_AGAIN = 'ログインが切れました。ページを再読み込みして、もう一度ログインしてください。';
+  // 送る時に切れていた：まだ何も始まっていない。画面を読み直すと、書いた指示が消える
+  const LOGIN_AGAIN = 'ログインが切れています。別のタブで素材スタジオを開いてログインし、この画面に戻って、もう一度押してください。';
+  // 受け付けた後に切れた：頼んだ作業はサーバーで続いている。押し直すと、二重に作ってしまう
+  const LOGIN_WHILE_WAITING = 'ログインが切れました。頼んだ作業は、サーバーで続いています。別のタブで素材スタジオを開いてログインしてから、この画面を読み込み直して、結果を確かめてください。';
 
   function newId() {
     const bytes = new Uint8Array(16);
@@ -65,7 +68,7 @@
         if (options.onWait) options.onWait({failures});
         continue;
       }
-      if (loginExpired(response)) return asResponse(401, {ok: false, error: LOGIN_AGAIN});
+      if (loginExpired(response)) return asResponse(401, {ok: false, error: LOGIN_WHILE_WAITING});
       if (response.status === 404 && unknown) return unknown.notAccepted;
       if (response.status === 401 || response.status === 404) return response;
       const state = response.ok ? await response.json().catch(() => null) : null;

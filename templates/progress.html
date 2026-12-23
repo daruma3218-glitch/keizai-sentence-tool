@@ -286,6 +286,7 @@
     </div>
   </div>
 
+  {% include '_ask.html' %}
   <script>
     const JOB_ID = "{{ job_id }}";
     let logsSince = 0;
@@ -357,7 +358,7 @@
     async function useChartVariant(no, variant, ev) {
       if (ev) ev.stopPropagation();
       try {
-        const res = await fetch(`/api/chart_variant/${JOB_ID}/${no}`, {
+        const res = await ask(`/api/chart_variant/${JOB_ID}/${no}`, {
           method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({variant}),
         });
         const data = await res.json().catch(() => ({}));
@@ -370,7 +371,7 @@
           const cell = tr.querySelector('.thumb-cell');
           if (cell) cell.innerHTML = thumbCellHtml(row);
         }
-      } catch (e) { alert('入れ替えに失敗しました'); }
+      } catch (e) { alert('入れ替えに失敗しました。' + e.message); }
     }
 
     // 一覧には縮小版を出す（原寸は1枚1〜2MB。押すと原寸で開く）。縮小版が出せない時は原寸に切り替える
@@ -772,8 +773,8 @@
       const btn = document.getElementById('resumeBtn');
       btn.disabled = true;
       try {
-        const res = await fetch(`/api/material-jobs/${encodeURIComponent(JOB_ID)}/resume`, {
-          method: 'POST', credentials: 'same-origin',
+        const res = await ask(`/api/material-jobs/${encodeURIComponent(JOB_ID)}/resume`, {
+          method: 'POST',
           headers: {'X-Material-CSRF': document.querySelector('meta[name="material-csrf"]').content}});
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '再開できませんでした。ページを再読み込みしてください。');
@@ -790,7 +791,7 @@
       const btn = document.getElementById('cancelBtn');
       btn.disabled = true;
       try {
-        const res = await fetch(`/api/jobs/${encodeURIComponent(JOB_ID)}/cancel`, {method: 'POST', credentials: 'same-origin'});
+        const res = await ask(`/api/jobs/${encodeURIComponent(JOB_ID)}/cancel`, {method: 'POST'});
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '止められませんでした。ページを再読み込みしてください。');
         btn.textContent = '止めています…';
@@ -802,8 +803,8 @@
 
     async function pollStatus() {
       try {
-        const res = await fetch(`/api/status/${JOB_ID}`);
-        if (!res.ok) { connectionProblem(res.status); return; }
+        const res = await fetch(`/api/status/${JOB_ID}`, {redirect: 'manual'});
+        if (!res.ok) { connectionProblem(res.type === 'opaqueredirect' ? 401 : res.status); return; }
         connectionProblem(0);
         const state = await res.json();
         document.getElementById('resumeBox').classList.toggle('hidden', !['error','failed','interrupted','cancelled'].includes(state.status));
@@ -937,7 +938,7 @@
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const send = window.StudioOperation ? (u, o) => StudioOperation.fetch(u, o) : (u, o) => fetch(u, o);  // 部品が読めない時は今までどおり
+        const send = window.StudioOperation ? (u, o) => StudioOperation.fetch(u, o) : ask;  // 部品が読めない時は今までどおり
         return await send(url, { ...options, signal: controller.signal });
       } finally {
         clearTimeout(timer);
@@ -1043,7 +1044,7 @@
       } catch (e) {
         const msg = e.name === 'AbortError'
           ? '再生成が15分以内に終わらなかったため、待つのをやめました。元画像に戻します。サーバーで終われば、表を読み込み直すと出ます。'
-          : '通信エラー: ' + e.message;
+          : e.message;
         alert(msg);
         restoreRegenCell(cell, previousCellHtml, no, currentRoute);
         markRowRegenFailed(tr, msg);
@@ -1148,8 +1149,9 @@
       list.innerHTML = `<p class="col-span-full text-sm text-gray-400 text-center py-8">候補の画像を取得中...（数秒かかります）</p>`;
       modal.classList.remove('hidden');
       try {
-        const res = await fetch(`/api/web_candidates/${JOB_ID}/${no}`);
-        const data = await res.json();
+        const res = await ask(`/api/web_candidates/${JOB_ID}/${no}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `サーバーから返事がありませんでした（${res.status}）`);
         const items = data.items || [];
         if (!items.length) {
           list.innerHTML = `<p class="col-span-full text-sm text-gray-400 text-center py-8">画像を取得できる候補がありませんでした</p>`;
@@ -1183,8 +1185,8 @@
         fd.append('page_url', pageUrl);
         fd.append('image_url', imageUrl);
         fd.append('title', title);
-        const res = await fetch(`/api/web_pick/${JOB_ID}/${no}`, { method: 'POST', body: fd });
-        const data = await res.json();
+        const res = await ask(`/api/web_pick/${JOB_ID}/${no}`, { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) throw new Error(data.error || '差し替えに失敗しました');
         closeWebPick();
         await pollRows();  // 最新スナップショットで行を再描画（画像・出典が入れ替わる）
@@ -1219,13 +1221,13 @@
       try {
         const fd = new FormData();
         fd.append('correct_route', correct);
-        const res = await fetch(`/api/feedback/${JOB_ID}/${no}`, { method: 'POST', body: fd });
-        const data = await res.json();
+        const res = await ask(`/api/feedback/${JOB_ID}/${no}`, { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
         if (!res.ok || data.error) { alert('記録に失敗: ' + (data.error || res.status)); return; }
         alert(`記録しました（${data.given_route} → ${data.correct_route}）。このルートで再生成します。`);
         await regenerateSceneWithRoute(no, correct, ev, { skipPrompt: true });
       } catch (e) {
-        alert('通信エラー: ' + e.message);
+        alert(e.message);
       }
     }
 

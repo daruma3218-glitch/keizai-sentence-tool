@@ -119,6 +119,28 @@ def studio(tmp_path, monkeypatch):
     job_control.clear(s.dir)
 
 
+def test_the_title_is_kept_as_soon_as_it_is_known(studio, monkeypatch):
+    """題を終わりにだけ入れていた時は、途中で止まった回が、どの原稿の回か分からなかった。"""
+    titles = []
+    with pytest.raises(job_control.JobCancelled):
+        studio.run(stop_at="route", title_callback=titles.append)
+    assert titles == ["停止と再開"]
+
+    def broken(**options):
+        options["title_callback"]("電気代の行方")
+        raise RuntimeError("Error code: 503 - overloaded")
+    monkeypatch.setattr(app, "SentencePipeline", broken)
+    monkeypatch.setattr(app, "APP_PASSWORD", "")
+    app._jobs.pop(studio.dir.name, None)
+    args, error = app._build_resume_args(studio.dir.name)
+    assert error is None
+    app._run_pipeline_body(*args)
+    state = json.loads((studio.dir / "job.json").read_text(encoding="utf-8"))
+    assert (state["status"], state["title"]) == ("error", "電気代の行方")
+    assert "電気代の行方" in app.app.test_client().get("/?legacy=1").get_data(as_text=True)
+    app._jobs.pop(studio.dir.name, None)
+
+
 @pytest.mark.parametrize("stage", ["split", "route", "spec", "chart", "prompt", "search", "draw1", "draw4", "review1",
                                    "review4", "fallback_prompt", "draw5", "review5"])
 def test_stopping_anywhere_can_be_resumed_without_redoing_work(studio, stage):

@@ -1815,8 +1815,8 @@
     if (!exportPlan || busy) return;
     $('export-dialog').close(); setBusy(true);
     try {
-      const response = await fetch(base + '/export', {method:'POST', headers:{'Content-Type':'application/json', 'X-Material-CSRF':document.querySelector('meta[name="material-csrf"]').content},
-        body:JSON.stringify({revision:exportPlan.material_revision, selection_hash:exportPlan.selection_hash})});
+      const response = await Studio.reach(() => fetch(base + '/export', {method:'POST', redirect:'manual', headers:{'Content-Type':'application/json', 'X-Material-CSRF':document.querySelector('meta[name="material-csrf"]').content},
+        body:JSON.stringify({revision:exportPlan.material_revision, selection_hash:exportPlan.selection_hash})}));
       if (!response.ok) { const error = await response.json().catch(() => ({})); throw new Error(error.error || '書き出しに失敗しました'); }
       const url = URL.createObjectURL(await response.blob());
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'materials_' + window.materialJobId + '.zip';

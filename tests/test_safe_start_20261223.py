@@ -42,6 +42,7 @@ def test_a_slightly_broken_utf8_file_still_opens_and_other_bytes_are_refused():
     raw = (SCRIPT * 10).encode("utf-8")
     assert utils.decode_text(raw + b"\xe3") == SCRIPT * 10  # 最後の1文字だけ欠けた
     assert utils.decode_text(bytes(range(128, 256)) * 20) is None
+    assert utils.decode_text(b"PK\x03\x04" + b"\x00\x82\xa0A" * 300) is None  # 文書や画像が、たまたま文字として読めた
 
 
 # ===== 開始 =====
@@ -72,6 +73,19 @@ def test_an_old_windows_text_file_is_read_in_full(start):
     assert (start.root / r.get_json()["job_id"] / "manuscript.txt").read_text(encoding="utf-8").strip() == SCRIPT.strip()
     r = start.client.post("/start", data={"channel_id": "default", "manuscript_file": (io.BytesIO(bytes(range(128, 256)) * 20), "x.txt")})
     assert r.status_code == 400 and "UTF-8" in r.get_json()["error"]
+
+
+def test_the_recent_list_names_every_state_in_japanese(start):
+    """順番待ちの回に、記録の中の言葉（queued）がそのまま出ていた。"""
+    states = {"queued": "順番待ち", "running": "生成中", "error": "エラー", "interrupted": "中断", "cancelled": "停止済み"}
+    for number, status in enumerate(states):
+        folder = start.root / f"2026122{number}_000000_aaa{number}"
+        folder.mkdir()
+        store.save(folder / "job.json", {"status": status, "title": f"題{number}", "channel_id": "keizai"})
+    import re
+    page = start.client.get("/?legacy=1").get_data(as_text=True)
+    shown = re.findall(r'flex-shrink-0 text-xs px-1\.5 py-0\.5 rounded[^>]*>\s*([^<]*?)\s*</span>', page)
+    assert shown == list(states.values())[::-1]
 
 
 def test_pressing_start_again_opens_the_same_job(start):

@@ -3,24 +3,27 @@
 const unreachable = error => error?.name === 'AbortError' ? error :
   new Error(error?.name === 'TimeoutError' ? '時間内に返事が届きませんでした。' : '通信できませんでした。つながりを確かめて、もう一度お試しください。');
 window.Studio = {
-  async api(url, options = {}) {
-    const {poll, timeout, ...init} = options;
-    if (timeout && window.AbortSignal?.timeout) init.signal = AbortSignal.timeout(timeout);  // 返事の来ない回線で待ち続けない
-    const headers = {'X-Material-CSRF':document.querySelector('meta[name="material-csrf"]').content, ...(init.headers || {})};
-    if (typeof init.body === 'string') headers['Content-Type'] = 'application/json';
-    // poll: 時間のかかる操作は「受け付け → 問い合わせ」で待つ（新しい入口は応答を約100秒しか待たないため・studio_operation.js）
+  // 送って返事を受け取る。通信切れとログイン切れは、次にすることの分かる日本語の誤りにする
+  async reach(send) {
     let response;
-    try {
-      response = poll && window.StudioOperation
-        ? await StudioOperation.fetch(url, {...init, headers})
-        : await fetch(url, {...init, headers, credentials:'same-origin', redirect:'manual'});
-    } catch (error) { throw unreachable(error); }
+    try { response = await send(); } catch (error) { throw unreachable(error); }
     if (response.type === 'opaqueredirect') {
       // 入口（Cloudflare）のログインが切れると、ログインの画面へ転送される。そのまま追うと「通信できません」としか分からない
       const error = new Error('ログインが切れました。別のタブで素材スタジオを開いてログインし直すと、この画面のまま続けられます。');
       error.status = 401;
       throw error;
     }
+    return response;
+  },
+  async api(url, options = {}) {
+    const {poll, timeout, ...init} = options;
+    if (timeout && window.AbortSignal?.timeout) init.signal = AbortSignal.timeout(timeout);  // 返事の来ない回線で待ち続けない
+    const headers = {'X-Material-CSRF':document.querySelector('meta[name="material-csrf"]').content, ...(init.headers || {})};
+    if (typeof init.body === 'string') headers['Content-Type'] = 'application/json';
+    // poll: 時間のかかる操作は「受け付け → 問い合わせ」で待つ（新しい入口は応答を約100秒しか待たないため・studio_operation.js）
+    const response = await this.reach(() => poll && window.StudioOperation
+      ? StudioOperation.fetch(url, {...init, headers})
+      : fetch(url, {...init, headers, credentials:'same-origin', redirect:'manual'}));
     const data = await response.json().catch(error => {
       if (error?.name === 'SyntaxError') return {};  // JSON ではない返事（中継のエラー画面など）
       throw unreachable(error);

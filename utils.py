@@ -246,9 +246,10 @@ def decode_text(raw: bytes):
     if len(raw) - len(loose.encode("utf-8")) <= len(raw) // 200:
         return loose  # ごく一部だけ壊れた UTF-8。今までどおり、その文字だけを除く
     try:
-        return raw.decode("cp932")
+        text = raw.decode("cp932")
     except UnicodeDecodeError:
         return None
+    return None if "\x00" in text else text  # 文書や画像のファイルが、たまたま文字として読めただけ
 
 
 def load_json(path: Path, default=None):
