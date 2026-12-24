@@ -400,9 +400,13 @@ def run(p, options):
 
 
 def _made_by_hand(folder, rows):
-    """描けなかったので、素材選びで候補を作った場面。残りの絵を描く時に、同じ絵をもう一度買わない。"""
+    """描けなかったので、素材選びで候補を作った場面。残りの絵を描く時に、同じ絵をもう一度買わない。
+
+    request_id は、人が後から足した候補だけに付く。描き直しの途中で取り込まれた1案目を、人が作った物と見ない。
+    """
     made = store.load_library(folder)["candidates"]
-    return {row["no"] for row in rows if not row.get("filename") and made.get(str(row["no"]))}
+    return {row["no"] for row in rows if not row.get("filename")
+            and any(c.get("request_id") for c in made.get(str(row["no"])) or [])}
 
 
 def left_to_draw(folder):

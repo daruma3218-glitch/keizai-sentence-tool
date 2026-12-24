@@ -647,6 +647,32 @@ def test_a_scene_made_by_hand_is_not_bought_again(russia, monkeypatch):
     assert [len(store.load_library(d)["candidates"][no]) for no in "12"] == [1, 1]
 
 
+def test_the_second_design_is_drawn_after_the_server_stopped_between_the_two(russia, monkeypatch):
+    """2案とも描けなかった場面を描き直す途中で落ちた時。素材選びが取り込んだ1案目を「人が作った物」と見て、2案目を飛ばしていた。"""
+    import deploy_guard
+    russia.pictures.fail = lambda call: "Request timed out." if russia.pictures.scene(call) == "1" else None
+    d = russia.make(candidate_mode="pair")
+    assert saved(d, "job.json")["ai_missing"] == 2
+    monkeypatch.setattr(rd, "effective_concurrency", lambda count: 1)
+    russia.pictures.fail, russia.pictures.calls = (lambda call: None), []
+
+    def stop_before_the_second(call):
+        if russia.pictures.calls:
+            assert russia.post(d, "sync").status_code == 200  # 作っている途中に開いた素材選び
+            raise KeyboardInterrupt
+    russia.pictures.before = stop_before_the_second
+    with pytest.raises(KeyboardInterrupt):
+        press_again(russia, d)
+    assert len(store.load_library(d)["candidates"]["1"]) == 1
+    assert deploy_guard.interrupt_orphaned_jobs(russia.root / "output") == [d.name]
+    app._jobs.clear()
+    russia.pictures.before, russia.pictures.calls = (lambda call: None), []
+    press_again(russia, d)
+    assert [re.search(r"scene 1 view (\w)", call.prompt)[1] for call in russia.pictures.calls] == ["b"]
+    state = saved(d, "job.json")
+    assert (state["ai_missing"], state["message"]) == (0, "図解完了　保存 9 / 予定 9 枚"), state
+
+
 def test_a_finished_run_is_kept_when_the_rest_cannot_even_start(russia, monkeypatch):
     d = lacking(russia, monkeypatch, "12")
     before = {name: (d / name).read_bytes() for name in ("manifest.json", "rows_progress.json")}
