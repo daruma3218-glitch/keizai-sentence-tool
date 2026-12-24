@@ -88,7 +88,7 @@ def test_manual_web_result_keeps_original_and_exports_its_own_credit(studio, mon
     monkeypatch.setattr(web_searcher,'_claude_research_call',research)
     monkeypatch.setattr(web.subscription_runtime, 'api_switch_status', lambda: {'tools':[]})
     buf = BytesIO()
-    Image.new('RGB',(160,90),'blue').save(buf,format='JPEG')
+    Image.linear_gradient('L').resize((160,90)).save(buf,format='JPEG')
     monkeypatch.setattr(web,'_read',lambda url,image=False:buf.getvalue() if image else b'<meta property="og:image" content="https://example.org/test.jpg">')
     for _ in range(2):
         got = post(client,headers,job,original,'web-one','generate',target_type='web_photo')
@@ -105,6 +105,30 @@ def test_manual_web_result_keeps_original_and_exports_its_own_credit(studio, mon
     choose(job,selected)
     handoff=client.get('/api/material-jobs/'+job.name+'/handoff')
     assert 'https://example.org/report' in handoff.text
+
+
+def test_site_logo_is_skipped_for_the_next_source(tmp_path, monkeypatch):
+    """記事に写真が無いと、代表の画像がサイトのロゴのことがある。写真ではないので、次の出典を見る。"""
+    def png(image):
+        buf = BytesIO()
+        image.save(buf, format='PNG')
+        return buf.getvalue()
+    logo = Image.new('RGBA', (300,300), (0,0,0,0))
+    logo.paste((0,72,135,255), (30,110,120,200))
+    portrait = Image.new('L', (200,120), 255)
+    portrait.paste(Image.linear_gradient('L').resize((90,120)), (55,0))
+    pictures = {'https://example.org/logo.png':png(logo), 'https://example.org/photo.png':png(portrait)}
+    pages = {'https://example.org/analysis':'logo', 'https://example.org/archive':'photo'}
+    monkeypatch.setattr(web.subscription_runtime, 'api_switch_status', lambda: {'tools':[]})
+    monkeypatch.setattr(web, '_read', lambda url,image=False: pictures[url] if image else
+                        f'<meta property="og:image" content="https://example.org/{pages[url]}.png">'.encode())
+    row = {'no':6, 'sentence':'かつてのレーニンやスターリンを彷彿とさせます。'}
+    monkeypatch.setattr(web_searcher, '_claude_research_call', lambda *a,**kw: ('', [{'url':url,'title':name} for url,name in pages.items()]))
+    path, info = web.find(row, tmp_path, [])
+    assert info['web_source_url'] == 'https://example.org/archive' and path.read_bytes() == pictures['https://example.org/photo.png']
+    monkeypatch.setattr(web_searcher, '_claude_research_call', lambda *a,**kw: ('', [{'url':'https://example.org/analysis','title':'分析'}]))
+    with pytest.raises(web.PhotoUnavailable, match='見つかりません'):
+        web.find(row, tmp_path, [])
 
 
 def test_no_result_or_paid_switch_preserves_selection(studio, monkeypatch):

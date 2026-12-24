@@ -99,8 +99,19 @@ def exercise_grid(browser, origin, root, width):
             actions.get_by_role("button", name="左右反転").click()
         expect(page.locator("#review-candidate-id option:checked")).to_contain_text("左右反転")
         expect(page.locator("#review-reference-id option:checked")).to_contain_text(before)
+        # 頼んだボタンは押した時に押せなくなり、カーソルが拡大画面の外へ外れる。そのままでも ← → で移れる。
+        assert page.evaluate("document.activeElement === document.body")
+        page.keyboard.press("ArrowRight")
+        expect(page.locator("#review-sentence")).to_have_text("場面3の原稿です。")
+        page.evaluate("document.activeElement.blur()")
+        page.keyboard.press("ArrowLeft")
+        expect(page.locator("#review-sentence")).to_have_text("場面2の原稿です。")
         tools.get_by_role("button", name="別の場面の画像を使う").click()
         expect(page.locator("#reuse-field")).to_be_visible()
+        # 上に別の窓が開いている間は、下の場面を動かさない。
+        page.evaluate("document.activeElement.blur()")
+        page.keyboard.press("ArrowRight")
+        expect(page.locator("#review-sentence")).to_have_text("場面2の原稿です。")
         with page.expect_response(lambda r: r.url.endswith("/variant") and r.ok):
             page.locator("#variant-submit").click()
         expect(page.locator("#review-candidate-id option:checked")).to_contain_text("場面1の画像")

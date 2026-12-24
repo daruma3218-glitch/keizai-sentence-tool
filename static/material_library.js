@@ -993,11 +993,12 @@
   $('comment-next-scene').addEventListener('click', () => moveReview(1));
   // 拡大画面は ← → キーでも前後の場面へ（2026-12-09・図解スタジオと同じ）。文字を書く欄では使わない。
   // 開くと「採用する候補」の選択欄にカーソルが入るので、そこでも ← → は場面の移動（↑↓ は候補の切り替えのまま）。
-  $('preview-dialog').addEventListener('keydown', event => {
-    const step = {ArrowLeft:-1, ArrowRight:1}[event.key];
-    if (!step || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (event.target.closest?.('input, textarea, [contenteditable="true"], #region-overlay')) return;
-    const button = $(($('preview-dialog').dataset.mode === 'comments' ? 'comment-' : 'review-') + (step < 0 ? 'prev' : 'next') + '-scene');
+  // 作り直しなどのボタンは、押すと押せなくなってカーソルが拡大画面の外へ外れるので、画面全体で受ける（2026-12-24）。上に別の窓がある間は動かさない。
+  document.addEventListener('keydown', event => {
+    const dialog = $('preview-dialog'), step = {ArrowLeft:-1, ArrowRight:1}[event.key];
+    if (!step || !dialog.open || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target.closest?.('input, textarea, [contenteditable="true"], #region-overlay') || document.querySelector('dialog[open]:not(#preview-dialog)')) return;
+    const button = $((dialog.dataset.mode === 'comments' ? 'comment-' : 'review-') + (step < 0 ? 'prev' : 'next') + '-scene');
     if (button.disabled) return;
     event.preventDefault();
     moveReview(step);

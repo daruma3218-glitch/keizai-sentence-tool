@@ -59,6 +59,16 @@ def _read(url, image=False):
     raise ValueError("too many redirects")
 
 
+def _is_logo(picture):
+    """ほとんどが同じ1色の絵（サイトのロゴや題字）。写真は、空や壁が広くても色が散る。"""
+    picture.thumbnail((160, 160))
+    picture = picture.convert("RGBA")
+    flat = Image.new("RGB", picture.size, "white")
+    flat.paste(picture, mask=picture.getchannel("A"))
+    colors = flat.point(lambda value: value & 0xF8).getcolors(flat.width * flat.height)
+    return max(count for count, _ in colors) > 0.7 * flat.width * flat.height
+
+
 def find(row, output, candidates):
     sentence = str(row.get("sentence") or "").strip()
     if not sentence:
@@ -87,6 +97,8 @@ def find(row, output, candidates):
                 photo.verify()
             with open_image(BytesIO(data)) as photo:
                 photo.load()
+                if _is_logo(photo):
+                    return ""
             result.update(data=data, ext=ext)
             return thumb
         except (OSError, ValueError, SyntaxError, http.client.HTTPException, Image.DecompressionBombError):
