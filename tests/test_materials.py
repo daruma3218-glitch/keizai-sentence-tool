@@ -786,6 +786,31 @@ def test_different_scenes_generate_while_selection_and_undo_remain_usable(studio
     assert not material_routes.ACTIVE
 
 
+def test_a_candidate_that_could_not_be_drawn_is_told(studio, monkeypatch):
+    """2案を頼んで1案だけ描けた時、足りないことと理由を画面へ渡す（それまでは黙って1案だけ並んだ・2026-12-24）。"""
+    import image_errors
+    client, headers, root = studio
+    d, _, _ = make_job(root)
+    monkeypatch.setenv("KEIZAI_OPENAI_API_KEY", "offline-key")
+    errors = {"one-of-two": "Request timed out.", "both": ""}
+
+    def generate(**kwargs):
+        name = kwargs["output_dir"].name
+        out = [{"success": True, "filename": "1.png", "error": ""}, {"success": not errors[name], "filename": "2.png", "error": errors[name]}]
+        for i, made in enumerate(out):
+            if made["success"]:
+                Image.new("RGB", (32, 18), (i * 90, 80, len(name))).save(kwargs["output_dir"] / made["filename"])
+        return out
+    monkeypatch.setattr("generator.run_parallel_generation", generate)
+    for name, made in (("one-of-two", 1), ("both", 2)):
+        result = client.post("/api/material-jobs/sample/variant", headers=headers, data={
+            "request_id": name, "no": "1", "kind": "generate", "count": "2", "revision": store.load_library(d)["revision"]})
+        assert result.status_code == 200, result.text
+        request = client.get("/api/material-jobs/sample").get_json()["library"]["requests"][name]
+        assert (request["status"], request["created_images"]) == ("completed", made)
+        assert request.get("shortfall") == ("1案は描けませんでした。" + image_errors.plain(errors[name]) if errors[name] else None)
+
+
 def test_old_library_and_undo_migrate_without_rewriting_on_read(studio):
     _, _, root = studio
     d, _, original = make_job(root)

@@ -8,13 +8,15 @@
   const imageNumber = (no, index) => index ? no + '-' + (index + 1) : String(no);
   const normalize = value => String(value || '').normalize('NFKC').toLowerCase();
   // 19-2 は採用の2枚目。生成順の候補番号では探さない。
-  function numberedScene(rows, lib, input) {
-    const match = normalize(input).trim().match(/^(?:no\.?|#|場面|第)?\s*(\d+)(?:\s*[-‐‑‒–—−ー]\s*(\d+))?\s*(?:場面|番)?$/);
+  // first は、書き出しで決めた最初の番号。24b のような印つきは書き出した画像の名前、数字だけは画面の番号 → 表の番号の順に探す。
+  function numberedScene(rows, lib, input, first = 1) {
+    const match = normalize(input).trim().match(/^(?:no\.?|#|場面|第)?\s*(\d+)(?:\s*[-‐‑‒–—−ー]\s*(\d+)|([a-y]))?\s*(?:場面|番)?$/);
     if (!match || !Number(match[1])) return {error:'場面番号を入力してください。例　19、19-2'};
-    const row = rows.find(row => Number(row.no) === Number(match[1]));
+    const at = no => rows.find(row => Number(row.no) === no);
+    const row = !match[3] && at(Number(match[1])) || at(Number(match[1]) - first + 1);
     if (!row) return {error:'この原稿にその場面はありません。'};
-    if (match[2] === undefined) return {row};
-    const id = selectedIds(lib, row.no)[Number(match[2]) - 1];
+    if (match[2] === undefined && !match[3]) return {row};
+    const id = selectedIds(lib, row.no)[match[3] ? match[3].charCodeAt(0) - 97 : Number(match[2]) - 1];
     if (!id || !candidates(lib, row.no).some(c => c.id === id)) {
       return {error:'その番号の採用画像はありません。場面番号だけでも開けます。'};
     }

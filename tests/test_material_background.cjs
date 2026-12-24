@@ -47,7 +47,7 @@ function fixture(saved = [], prepare = () => {}, reopened = null) {
     localStorage:{getItem:key => storage.get(key), setItem:(key,value) => storage.set(key,value), removeItem:key => storage.delete(key)},
     window:{materialJobId:'sample',scrollY:0,scrollTo() {},addEventListener(name, handler) { (windowEvents[name] ||= []).push(handler); }},
     MaterialWaiting:require('../static/material_waiting.js'),
-    document:{getElementById:element,activeElement:null,hidden:false,addEventListener() {},querySelector:() => null,
+    document:{getElementById:element,activeElement:null,hidden:false,addEventListener(name, handler) { (windowEvents[name] ||= []).push(handler); },querySelector:() => null,
       querySelectorAll(selector) { return selector === '.scene' ? scenes : selector.startsWith('#rows button') ? [...scenes.flatMap(s => s.actions), element('review-next')] : []; }},
     MaterialView:require('../static/material_view.js'), StudioStatus:require('../static/studio_status.js'),
     Studio:{escape:value => String(value ?? ''), notice:(...args) => notices.push(args),
@@ -69,7 +69,7 @@ function fixture(saved = [], prepare = () => {}, reopened = null) {
           if (body.note !== now && body.before !== now) throw Object.assign(new Error('ほかの人が書き換えました'), {status:409,code:'edit_note_changed',current:now});
           notes[body.candidate_id] = body.note; latest.library.revision += 1;
         }
-        if (url.endsWith('/handoff')) return {ready_for_editing:false,review_comments:{open:0},missing:[],source_job_status:'completed'};
+        if (url.endsWith('/handoff')) return latest.handoff || {ready_for_editing:false,review_comments:{open:0},missing:[],source_job_status:'completed'};
         return copy(latest);
       }},
     StudioOperation:{resume:(id, options) => new Promise((resolve,reject) => resumes.push({id,options,resolve,reject}))}
@@ -386,6 +386,34 @@ test('a waiting choice never replaces what somebody else chose meanwhile, and st
   assert.equal(next.element('export-dialog').open, true);
 });
 
+test('図解スタジオと同じ作り方の回は、書き出す番号と、その番号を入れた理由を見せる', async () => {
+  const table = {start:1,last:5,chosen:false,images:0,suggested:6,why:'前の章「鉄道」が 1〜5 なので、続きの番号を入れてあります。'};
+  const f = fixture([], ({latest, element}) => {
+    latest.handoff = {ready_for_editing:true,review_comments:{open:0},missing:[],source_job_status:'completed',table};
+    Object.defineProperty(element('export-start'), 'valueAsNumber', {get() { return Number(this.value); }});
+    element('export-start').validity = {valid:true};
+  }); await tick();
+  await f.element('download').events.click({preventDefault() {}});
+  assert.equal(f.element('export-dialog').open, true);  // 確認する事が無くても、番号を確かめてから書き出す
+  assert.deepEqual([f.element('export-start').value, f.element('export-range').textContent, f.element('export-why').textContent], [6, '6〜10', table.why]);
+  assert.match(f.element('export-warning').textContent, /採用した画像はまだ0枚なので、書き出しても画像は入りません/);
+  f.latest.handoff = {...f.latest.handoff, table:{...table,start:31,last:35,chosen:true,images:3,why:'前に書き出した時の番号を入れてあります。'}};
+  await f.element('download').events.click({preventDefault() {}});
+  assert.deepEqual([f.element('export-start').value, f.element('export-range').textContent, f.element('export-warning').textContent], [31, '31〜35', '']);
+});
+
+test('国境のデータから描く地図は、画像代の文と2案の欄を出さない', async () => {
+  const f = fixture([], ({latest}) => { latest.rows[0].route = 'map'; latest.rows[1].route = 'diagram'; }); await tick();
+  const ask = async no => {
+    await f.element('rows').events.click({target:f.element(no + '-generate')});
+    return [f.element('count-field').hidden, /従量料金/.test(f.element('variant-help').textContent), /画像代はかかりません/.test(f.element('variant-help').textContent)];
+  };
+  assert.deepEqual(await ask(1), [false, true, false]);  // ふつうの回の地図は、画像AIが描く
+  f.globals.window.materialByZukai = true;
+  assert.deepEqual(await ask(1), [true, false, true]);
+  assert.deepEqual(await ask(2), [false, true, false]);
+});
+
 test('an unsaved change can be dropped, and choosing again in the scene also clears it', async () => {
   for (const again of [false, true]) {
     const f = fixture(); await tick();
@@ -557,6 +585,65 @@ test('a run that stopped halfway points to its own restart instead of the batch'
   assert.equal(f.element('batch-resume').hidden, false);
   assert.equal(f.element('batch-picking').hidden, true);
   assert.match(f.element('batch-state').textContent, /途中で止まっています.*残りの生成を再開/);
+});
+
+test('採用がまだの場面は、直した最新の案から開く。採用した場面は、採用した案から', async () => {
+  const opened = async selections => {
+    const f = fixture([], ({latest}) => {
+      latest.library.candidates['1'].push({id:'other',label:'第2案'}, {id:'fixed',label:'手直し案',request_id:'r1',parent_id:'one'});
+      latest.library.selections = selections; latest.library.table_start = 23;
+    }); await tick();
+    await f.element('rows').events.click({target:f.element('1-compare')});
+    return [f.element('review-candidate-id').value, f.element('review-reference-id').value, f.element('review-location').textContent];
+  };
+  assert.deepEqual(await opened({}), ['fixed', 'one', '場面 001（表の番号 23） · 章 1']);
+  assert.deepEqual((await opened({'1':'one'})).slice(0, 1), ['one']);
+  const plain = fixture(); await tick();
+  await plain.element('rows').events.click({target:plain.element('1-compare')});
+  assert.deepEqual([plain.element('review-candidate-id').value, plain.element('review-location').textContent], ['one', '場面 001 · 章 1']);
+});
+
+test('描けなかった絵の案内は、採用がまだの場面に残っている間だけ出す', async () => {
+  const lib = {'1':[{id:'one'}], '2':[{id:'two'}]};
+  const at = async (selections, more = {}) => {
+    const f = fixture([], ({latest, element}) => {
+      element('undrawn').firstElementChild = element('undrawn-text');
+      Object.assign(latest, {undrawn:3}, more); latest.library.candidates = more.candidates || lib; latest.library.selections = selections;
+      latest.rows[1].variant_error = 'Request timed out.';
+    }); await tick();
+    return f.element('undrawn').hidden ? '' : f.element('undrawn-text').textContent;
+  };
+  assert.match(await at({}), /^未採用の 2 場面に、描けなかった絵があります。.*（この回の全部で 3 枚）。$/);  // 2は一部の案だけ、3は1枚も無い
+  assert.match(await at({'1':'one', '2':'two'}), /^未採用の 1 場面に/);
+  assert.equal(await at({'1':'one', '2':'two', '3':'three'}, {candidates:{...lib, '3':[{id:'three'}]}}), '');  // 手で足した絵を選び終えた
+  assert.equal(await at({}, {undrawn:0}), '');
+});
+
+test('止まった回で全部を採用した時は、終わるのを待たせず、続きの作り方と書き出しを案内する', async () => {
+  const said = async (status, chosen = {'1':'one', '2':'two'}) => {
+    const f = fixture([], ({latest}) => {
+      latest.status = status; latest.rows.pop(); latest.library.selections = chosen;
+      if (!Object.keys(chosen).length) latest.rows.forEach(row => { row.display = 'none'; });  // 全部「素材なし」
+    }); await tick();
+    return f.element('next-action').textContent;
+  };
+  assert.match(await said('cancelled'), /途中で止まっています。.*残りの生成を再開.*書き出せます/);
+  assert.match(await said('cancelled', {}), /途中で止まっています。.*残りの生成を再開」で作れます。$/);  // 採用が無ければ、書き出しを勧めない
+  assert.match(await said('running'), /生成の完了までお待ちください/);
+  assert.match(await said('completed'), /^選び終わりました/);
+});
+
+test('作っている間に開いた画面は、戻ってきた時に読み直す。終わった回では読み直さない', async () => {
+  const f = fixture([], ({latest}) => { latest.status = 'running'; }); await tick();
+  const reads = () => f.calls.filter(call => call.url.endsWith('/sync')).length, back = () => f.windowEvents.visibilitychange.forEach(handler => handler());
+  assert.equal(reads(), 1);
+  back(); await tick();
+  assert.equal(reads(), 2);
+  f.latest.status = 'completed'; back(); await tick();
+  assert.equal(reads(), 3);
+  assert.match(f.element('next-action').textContent, /あと 3 場面/);
+  back(); await tick();
+  assert.equal(reads(), 3);
 });
 
 test('a batch that was stopped does not start again after a busy answer, and a restarted run pauses it', async () => {

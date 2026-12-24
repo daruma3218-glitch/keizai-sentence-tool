@@ -74,24 +74,28 @@ test('回の削除と再開も、ログイン切れを日本語で知らせる',
 });
 
 // 図解だけを作る画面：ファイル全体を、本物の通信の部品（material_common.js）と一緒に動かす
-function diagram({answers, keys = StartKey}) {
-  const posts = [], handlers = {}, went = [];
+function diagram({answers, keys = StartKey, mode = 'pair', mixed = 2, remembered = {}}) {
+  const posts = [], handlers = {}, went = [], restore = {addEventListener: (name, run) => { restore[name] = run; }}, lastHint = box();
+  const modes = [['single', 1], ['pair', 2], ['mixed', mixed]].map(([value, images]) => ({value, checked: value === mode, dataset: {images: String(images)}}));
+  const hint = {value: '', focus() {}}, storage = {getItem: key => remembered[key] ?? null, setItem: (key, value) => { remembered[key] = value; }};
   const count = {value: '40', max: '', validity: {valid: true}}, text = {value: '原稿'.repeat(80), setCustomValidity() {}};
   const button = box(), errorBox = box(), estimate = box();
-  const form = {elements: {target_count: count, manuscript_text: text, manuscript_file: {files: []}, candidate_mode: {value: 'pair'}}, dataset: {limit: '200'},
+  const form = {elements: {target_count: count, manuscript_text: text, manuscript_file: {files: []}, candidate_mode: modes,
+    extra_instructions: hint, channel_id: {value: 'roshia'}}, dataset: {limit: '200'},
     querySelector: () => button, reportValidity: () => true, addEventListener: (name, run) => { handlers[name] = run; }};
-  const nodes = {'diagram-form': form, estimate, 'diagram-error': errorBox};
+  const nodes = {'diagram-form': form, estimate, 'diagram-error': errorBox, 'last-hint': lastHint, 'restore-hint': restore};
   const root = {StartKey: keys, addEventListener: (name, run) => { handlers[name] = run; }};
   const context = vm.createContext({
-    console, StartKey: keys, window: root, location: {assign: url => went.push(url)}, TypeError, Error,
-    document: {getElementById: id => nodes[id] || null, querySelector: q => q.includes('csrf') ? {content: 't'} : null, querySelectorAll: () => []},
+    console, StartKey: keys, window: root, location: {assign: url => went.push(url)}, TypeError, Error, localStorage: storage,
+    document: {activeElement: null, addEventListener: (name, run) => { handlers['document ' + name] = run; }, getElementById: id => nodes[id] || null, querySelector: q => q.includes('csrf') ? {content: 't'} : null, querySelectorAll: () => []},
     FormData: class extends FormData { constructor() { super(); this.set('manuscript_text', text.value); } },
     fetch: async (url, options) => { posts.push(options.body.get('start_key')); return answers.shift()(); },
   });
   vm.runInContext(read('static/material_common.js'), context);
   context.Studio = root.Studio;
   vm.runInContext(read('static/channel_diagram.js'), context);
-  return {posts, went, count, estimate, errorBox, press: () => handlers.submit({preventDefault() {}}), show: persisted => handlers.pageshow({persisted})};
+  const choose = value => { modes.forEach(mode => { mode.checked = mode.value === value; }); handlers.change({target: {name: 'candidate_mode'}}); };
+  return {posts, went, count, choose, type: value => { count.value = value; handlers.input({target: count}); }, estimate, errorBox, hint, lastHint, remembered, restore: () => restore.click(), document: context.document, wheel: target => handlers['document wheel']({target}), press: () => handlers.submit({preventDefault() {}}), show: persisted => handlers.pageshow({persisted})};
 }
 
 test('通信の失敗は日本語で知らせ、待つのをやめた印はそのまま渡す', async () => {
@@ -122,10 +126,55 @@ test('図解の画面も、ログイン切れを見分け、部品が届かな�
   assert.deepEqual([bare.posts, bare.went], [[''], ['/progress/j']]);
 });
 
+test('数の欄を選んだまま輪を回しても、数を変えない', () => {
+  const page = diagram({answers: []}), left = [];
+  const [field, other, text] = ['number', 'number', 'text'].map((type, at) => ({type, blur: () => left.push(at)}));
+  for (const chosen of [null, field, text]) {
+    page.document.activeElement = chosen;
+    [field, other, text].forEach(page.wheel);
+  }
+  assert.deepEqual(left, [0]);  // 選んである数の欄の上で回した時だけ、欄から離れる
+});
+
 test('図解の画面も、戻った時に欄の中身へ表示を合わせる', () => {
   const page = diagram({answers: []});
   assert.match(page.estimate.textContent, /最大 80 枚/);
   page.count.value = '25';  // ブラウザーが、送った時の数を欄へ戻した
   page.show(false);
   assert.match(page.estimate.textContent, /最大 50 枚（25か所 × 2案）/);
+});
+
+test('案の出し方を試して戻した時は、減らした箇所数も戻す。打ち直した数は変えない', () => {
+  const page = diagram({answers: [], mode: 'single', mixed: 3}), {count} = page;
+  Object.defineProperty(count, 'validity', {get: () => { const over = Number(count.value) > Number(count.max); return {valid: !over, rangeOverflow: over}; }});
+  const after = (...steps) => steps.map(step => { page.choose(step); return Number(count.value); });
+  page.type('150');
+  assert.deepEqual(after('mixed', 'pair', 'single'), [66, 100, 150]);
+  assert.deepEqual(after('mixed'), [66]);
+  page.type('30');
+  assert.deepEqual(after('pair', 'single'), [30, 30]);
+  assert.match(page.estimate.textContent, /最大 30 枚/);
+});
+
+test('型違いが2〜3案のチャンネルでは、いちばん多い枚数で数える', () => {
+  const page = diagram({answers: [], mode: 'mixed', mixed: 3});
+  assert.equal(page.count.max, 66);
+  assert.match(page.estimate.textContent, /最大 120 枚（40か所 × 2〜3案）/);
+  assert.match(diagram({answers: [], mode: 'mixed'}).estimate.textContent, /最大 80 枚（40か所 × 2案）/);
+});
+
+test('前回の画像の指示は、押した時だけ入れる。まとめて作る画面と同じ置き場所に、始められた時だけ覚える', async () => {
+  const key = 'sozai.lastInstructions.v1.roshia', page = diagram({answers: [offline, accepted], remembered: {[key]: '帝政期の服装で'}});
+  assert.equal(page.lastHint.hidden, false);
+  assert.equal(page.hint.value, '');
+  page.restore();
+  assert.equal(page.hint.value, '帝政期の服装で');
+  assert.equal(page.lastHint.hidden, true);
+  page.hint.value = '夜の場面を多めに';
+  await page.press();
+  assert.equal(page.remembered[key], '帝政期の服装で');  // 始まらなかった
+  await page.press();
+  assert.equal(page.remembered[key], '夜の場面を多めに');
+  assert.equal(diagram({answers: []}).lastHint.hidden, true);
+  assert.match(read('templates/upload.html'), /'sozai\.lastInstructions\.v1\.'/);
 });

@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -96,6 +97,38 @@ def test_pictures_are_grouped_by_the_maker(studio):
     ("content policy blocked: 500", False), ("画像の保存先の空きがありません", False), ("", False), ("generate failed", False)])
 def test_only_brief_failures_are_worth_another_try(raw, again):
     assert image_errors.brief(raw) is again
+
+
+@pytest.mark.parametrize("raw, waits", [("Error code: 429 - insufficient_quota", []), ("Error code: 429 - Rate limit reached", [12]),
+                                        ("rate_limit_exceeded", [12]), ("Failed to generate image", [3])])
+def test_waiting_only_when_time_may_heal_it(monkeypatch, tmp_path, raw, waits):
+    """料金の上限は待っても直らない。1枚ごとに12秒待つと、残り全部でずっと待つことになる（2026-12-24）。"""
+    slept = []
+
+    def refuse(**kwargs):
+        raise RuntimeError(raw)
+    monkeypatch.setattr(generator, "time", SimpleNamespace(sleep=slept.append, time=lambda: 0))
+    client = SimpleNamespace(images=SimpleNamespace(generate=refuse))
+    done, error = generator._sync_generate_image_openai(client, "a map", tmp_path / "1.png")
+    assert not done and image_errors.plain(error) == image_errors.plain(raw) and slept == waits * generator.MAX_RETRIES
+
+
+def test_the_reason_is_still_told_after_the_message_is_cut():
+    """料金の上限の文は、見分けの言葉が200字より後ろにある。切った後も「混雑」と間違えない（2026-12-24）。"""
+    quota = ("Error code: 429 - {'error': {'message': 'You exceeded your current quota, please check your plan and billing details. For more "
+             "information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.', "
+             "'type': 'insufficient_quota', 'param': None, 'code': 'insufficient_quota'}}")
+    assert quota.index("insufficient_quota") > 200
+    kept = image_errors.short(quota)
+    assert kept.startswith("insufficient_quota: Error code: 429") and len(kept) < 230
+    for text in (quota, kept):
+        assert image_errors.lasting(text) and not image_errors.busy(text) and not image_errors.brief(text)
+        assert "利用枠（料金）の上限" in image_errors.plain(text)
+    crowded = "Error code: 429 - Rate limit reached for images per minute. " + "x" * 300
+    assert image_errors.short(crowded) == crowded[:200] and image_errors.busy(crowded) and image_errors.brief(crowded)
+    assert not image_errors.lasting(crowded) and image_errors.short(None) == image_errors.short("  ") == ""
+    # 言葉がもう先頭の200字に入っている時は、二重に付けない
+    assert image_errors.short("429 insufficient_quota " + "y" * 300).count("insufficient_quota") == 1
 
 
 def test_a_finished_job_stays_finished_when_the_table_cannot_be_written(studio, monkeypatch):

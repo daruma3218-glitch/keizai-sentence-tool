@@ -31,7 +31,7 @@ def isolate(monkeypatch):
         monkeypatch.setenv(prefix + "_GEMINI_API_KEY", "fake-gemini-" + prefix)
     queue = []
     monkeypatch.setattr(app, "threading", SimpleNamespace(
-        Thread=lambda **kw: SimpleNamespace(start=lambda: queue.append((kw["args"], kw["kwargs"])))))
+        Thread=lambda **kw: SimpleNamespace(start=lambda: queue.append((kw["args"], kw.get("kwargs", {}))))))
     return queue
 
 
@@ -167,6 +167,40 @@ def test_native_end_to_end(studio, monkeypatch, source, style, marker, reference
     calls.clear()
     app._run_pipeline_body(*args)
     assert not calls and store.read(d / "manifest.json")["images_saved"] == 3
+
+
+@pytest.mark.parametrize("source,style", [("otona", "tv_standard"), ("keizai", ""), ("seikou", ""), ("china", ""), ("roshia", "sozai_classic")])
+def test_the_progress_page_still_changes_a_picture_to_another_kind(studio, monkeypatch, source, style):
+    """図解モードの回も、進み具合の画面から、種類を替える・設計を直す・使わないにする、を今までどおりできる。"""
+    client, headers, root = studio
+    queue = isolate(monkeypatch)
+    calls = fake_generation(monkeypatch)
+    job = client.post("/start", headers=headers, data=form(source, style_id=style)).json["job_id"]
+    d = root / "output" / job
+    args, kw = queue[0]
+    app._run_pipeline_body(*args, **kw)
+    monkeypatch.setattr("prompter.generate_all_prompts", lambda client, rows, **kw: [dict(row, prompt="new", character=False) for row in rows])
+    monkeypatch.setattr("generator.run_parallel_generation", lambda **kw: calls.append(kw) or [
+        {"success": True, "filename": Path(kw["edit_image_path"]).name if kw["edit_image_path"] else "1.png"}])
+    monkeypatch.setattr("utils.get_anthropic_client", lambda key: None)
+    assert 'data-diagram-mode="1"' in client.get("/progress/" + job).text
+    path = f"/api/regenerate/{job}/1"
+    before = {p: p.read_bytes() for p in d.rglob("*") if p.is_file()}
+    # 何も選ばない再生成には、描き直す指示文が無い。描けている絵に失敗の印を付けず、直す画面を案内する
+    for body in ({}, {"extra_instruction": "矢印を太く"}, {"diagram_edit": "0"}):
+        answer = client.post(path, data=body)
+        assert answer.status_code == 409 and "候補を比較・採用する" in answer.json["error"]
+    assert {p: p.read_bytes() for p in d.rglob("*") if p.is_file()} == before
+    for body, route in (({"force_route": "illustration"}, "illustration"), ({"force_route": "realphoto"}, "realphoto"),
+                        ({"force_route": "diagram"}, "diagram"),
+                        ({"diagram_edit": "1", "diagram_structure": "timeline", "diagram_labels": "元の金額、手数料"}, "diagram")):
+        calls.clear()
+        answer = client.post(path, data=body)
+        assert answer.status_code == 200 and answer.json["route"] == route, (body, answer.text)
+        (call,), (item,) = calls, calls[0]["prompts"]
+        assert (call["channel_id"], item["index"], item["type"]) == (source, 1, route)
+    assert item["allowed_terms"] == ["元の金額", "手数料"] and "timeline" in item["prompt"]
+    assert client.post(path, data={"force_route": "skip"}).json["skipped"] is True
 
 
 def test_no_paid_substitution_when_geodata_fails(studio, monkeypatch):

@@ -13,7 +13,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, send_file, session
 from PIL import Image, ImageOps
@@ -35,6 +35,7 @@ import material_text
 import material_web_photo
 import material_review
 import material_regions
+import russia_diagram
 import russia_materials
 from character_refs import edit_subject
 from channel_styles import resolve_style, style_choices
@@ -74,10 +75,15 @@ def variant_error(exc):
     if isinstance(exc, OSError) and exc.errno in store.NO_SPACE:
         return STORAGE_FULL
     if isinstance(exc, (VariantFailed, material_photo.PhotoError, material_regions.RegionEditError, russia_materials.MapUnavailable,
-                        material_web_photo.PhotoUnavailable, russia_materials.BlackBackground)):
+                        material_web_photo.PhotoUnavailable, russia_materials.BlackBackground, russia_diagram.SceneFailed)):
         return str(exc)
     logging.warning("A variant could not be made: %s", type(exc).__name__)
     return image_errors.GENERIC
+
+
+def undrawn(state):
+    """完了した回の、描けなかった画像AIの絵の数。同じ設計のまま、足りない絵だけを描ける（図解スタジオの「未生成分だけ再生成」）。"""
+    return state.get("ai_missing") or 0 if state.get("status") == "completed" else 0
 
 
 def last_failures(lib):
@@ -164,6 +170,8 @@ def current_library(d):
 def register(module):
     bp = Blueprint("materials", __name__)
     image_activity = {"count": 0}
+    # ロシアの標準の図解を、素材スタジオで新しく作るか（channels.json の diagram_home）。入口のリンクと案内が変わる
+    module.app.jinja_env.globals["russia_diagrams_here"] = lambda: channel_diagrams.switched(module)
 
     @module.app.before_request
     def track_image_work():
@@ -239,11 +247,16 @@ def register(module):
                 if project["channel_id"] != selected:
                     raise ValueError("このカードは別チャンネルの案件です")
                 history = material_history.index(module, selected)
-                recent = next((j for j in history["jobs"] if j["project_id"] == project["project_id"]), None)
-                return redirect(recent["href"] if recent else
+                mine = [j for j in history["jobs"] if j["project_id"] == project["project_id"]]
+                if sum(j["by_chapter"] for j in mine) > 1:
+                    # 1本を章ごとに作る図解は、回がいくつも並ぶ。最後の1つへ飛ばさず、この案件の一覧を出す
+                    return redirect("/materials?channel=" + selected + "&project=" + project["project_id"] + "#production-history")
+                return redirect(mine[0]["href"] if mine else
                                 "/?channel_id=" + project["source_channel_id"] + "&project_id=" + project["project_id"])
+        history = material_history.index(module, selected) if selected else None
+        only = material_history.of_project(history, request.args.get("project", "")) if selected else None
         return render_template("materials.html", channels=channels(), selected=selected,
-                               history=material_history.index(module, selected) if selected else None, csrf=token(),
+                               history=only or history, only=only, csrf=token(),
                                board=board_snapshot(),
                                prefill_title=request.args.get("title", "")[:160],
                                prefill_trello=card)
@@ -256,22 +269,36 @@ def register(module):
         if "channel" in request.args:
             if diagram_id is not None or "retry" in request.args:
                 raise ValueError("図解の履歴から案件を選んでください。")
-            if request.args.get("channel") != "russia" or request.args.get("style_id") == "sozai_classic":
+            if (request.args.get("channel") != "russia" or request.args.get("style_id") == "sozai_classic"
+                    or channel_diagrams.made_here(module, request.args)):
                 page = channel_diagrams.setup(module, request.args)
-                history = material_history.index(module, page["ch"]["id"])
+                # 切り替えた後も、試しの入口（here=1）を開けば、試しの回が見つかるようにする
+                history = material_history.index(module, page["ch"]["id"], trials=page["trial"] or request.args.get("here") == "1")
                 return render_template("channel_diagram.html", **page, csrf=token(), board=board_snapshot(),
                                        history_only=request.path.endswith("/history"),
-                                       jobs=[j for j in history["jobs"] if j["diagram"]]), 200, {
+                                       # ロシアは作り方が2つある。同じ作り方の回だけを並べる
+                                       jobs=[j for j in history["jobs"] if j["diagram"] and j["by_chapter"] == page["engine"]]), 200, {
                                            "Cache-Control": "private, no-store"}
+        elif (channel_diagrams.switched(module) and "retry" not in request.args
+              and request.path.rstrip("/") == "/materials/diagram"):
+            # 切り替えた後は、前からのリンク（案件カードの「図解を作る」など）も素材スタジオの入口へ。以前の図解は今までどおり開ける
+            return redirect("/materials/diagram?" + urlencode({"channel": "russia", **{
+                key: request.args[key] for key in ("card", "title", "project_id") if request.args.get(key)}}))
         return material_diagram.workspace(diagram_id)
 
+    @bp.route("/api/material-trello-source")
     @bp.route("/api/material-projects/<project_id>/trello-source")
     @module.login_required
-    def trello_source(project_id):
-        """ハブの案件から開いた時、カードにある原稿の本文を読む（画面の原稿欄に入れるだけ・生成はしない）。"""
+    def trello_source(project_id=None):
+        """ハブの案件から開いた時、カードにある原稿の本文を読む（画面の原稿欄に入れるだけ・生成はしない）。
+
+        素材スタジオに案件がまだ無いカードは、チャンネルとカードの番号で読む。
+        """
         import cloudflare_access
         import trello_source as reader
-        project = store.get_project(module.OUTPUT_ROOT, project_id)
+        project = store.get_project(module.OUTPUT_ROOT, project_id) if project_id else {
+            "channel_id": store.channel(request.args.get("channel"))["id"],
+            "trello_url": "https://trello.com/c/" + request.args.get("card", "")}
         try:
             data = reader.load(project["channel_id"], cloudflare_access.verified_email(request.headers),
                                project.get("trello_url", ""), resource=request.args.get("resource", "")[:500])
@@ -303,7 +330,7 @@ def register(module):
             state = store.read(d / "job.json", {}) or {}
             if not isinstance(state, dict) or not isinstance(state.get("status", ""), str):
                 raise ValueError("制作記録を読み込めません。画面を更新して確認してください")
-            if state.get("status") not in {"error", "failed", "interrupted", "cancelled"}:
+            if state.get("status") not in {"error", "failed", "interrupted", "cancelled"} and not undrawn(state):
                 raise ValueError("中断・失敗を確認できたジョブだけ再開できます。画面を更新してください")
             return module.api_resume(job_id)
 
@@ -348,14 +375,23 @@ def register(module):
         ch = store.channel(source_channel)
         from channel_styles import is_suasi_style
         saved = dict((context or {}).get("profile") or {}, **((context or {}).get("generation_settings") or {}))
+        title, own_title = store.job_titles(context or {}, manifest, state)
+        by_zukai = channel_diagrams.by_engine(saved)
+        project_id = (context or {}).get("project_id", "")
+        chapters = material_history.chapters(module, project_id) if by_zukai else []
         return render_template("material_library.html", job_id=job_id, channel=ch, csrf=token(),
+                               own_title=own_title, chapters=chapters,
+                               next_chapter="/materials/diagram?channel=russia&project_id=" + project_id
+                               if chapters and channel_diagrams.switched(module) and not channel_diagrams.trial(saved) else "",
+                               auto_review=not by_zukai,
                                studio_comments=True, storage=store.storage_status(d),
                                google_sheets_client_id=material_review.google_client_id(),
                                suasi_presenter_enabled=is_suasi_style(saved.get("worldview_desc", "")),
                                region_edit_enabled=not is_suasi_style(saved.get("worldview_desc", "")),
                                realphoto_enabled=saved.get("allow_ai_realphoto", True) is not False,
-                               style_name=((context or {}).get("profile") or {}).get("style_name", ""),
-                               title=(context or {}).get("title") or manifest.get("title") or job_id,
+                               style_name=(resolve_style(profile(ch["id"]), channel_diagrams.ENGINE_STYLE) if by_zukai
+                                           else (context or {}).get("profile") or {}).get("style_name", ""),
+                               title=title or job_id,
                                release=release_note(d))
 
     def payload(d):
@@ -372,11 +408,12 @@ def register(module):
         # 操作の履歴も画面は使わない（千回ほど操作した回で数百KB）。どちらも保存した記録には残る
         for unused in ("production_instructions", "history"):
             lib.pop(unused, None)
-        status = (store.read(d / "job.json", {}) or {}).get("status", "unknown")
+        state = store.read(d / "job.json", {}) or {}
+        status = state.get("status", "unknown")
         return {"library": lib, "rows": rows, "storage": store.storage_status(d), "failures": failures,
                 "context": store.read(d / "material_context.json"),
                 "export": {"last": receipt, "changed": bool(receipt and receipt.get("selection_hash") != store.selection_hash(d, lib))},
-                "status": status,
+                "status": status, "undrawn": undrawn(state),
                 # 途中で止まった回。残りは「残りの生成を再開」で作る（まとめて作ると、再開した時に同じ場面をまた描く）
                 "resumable": status in ("error", "failed", "interrupted", "cancelled") and not (d / "manifest.json").exists()
                              and (d / "manuscript.txt").exists()}
@@ -738,6 +775,7 @@ def register(module):
             raise ValueError("修正範囲と人物の指定を確認してください")
         from channel_styles import is_suasi_style
         defaults = dict(context["profile"], **context.get("generation_settings", {}))
+        by_zukai = channel_diagrams.by_engine(defaults)  # 図解スタジオと同じ作り方の回（russia_diagram.py）
         suasi = is_suasi_style(defaults.get("worldview_desc", ""))
         if ((scope == "regions" or "regions" in body) and (kind != "edit" or suasi)
                 or person != "auto" and (kind != "edit" or ch["id"] != "economy")):
@@ -794,13 +832,14 @@ def register(module):
             source_type = (source or {}).get("route") or row.get("route")
             variant_offset = sum(c.get("route") == target_type for c in lib["candidates"].get(no, [])) if target_type else 0
             route = target_type or source_type
-            if route not in {"diagram", "illustration", "realphoto"}:
+            if route not in (russia_diagram.LABELS if by_zukai else {"diagram", "illustration", "realphoto"}):
                 route = "diagram"
             if route == "realphoto" and not defaults.get("allow_ai_realphoto", True):
                 if target_type:
                     raise ValueError("この案件の設定では実写風を生成できません")
                 route = "illustration"
-            uses_image_ai = kind in {"generate", "edit"} and target_type not in {"map", "web_photo"}
+            uses_image_ai = (kind in {"generate", "edit"} and target_type not in {"map", "web_photo"}
+                             and not (kind == "generate" and route == "map"))
             if uses_image_ai:
                 type_providers, _ = module._effective_type_providers(defaults, keys)
                 provider = type_providers.get(route) or defaults.get("provider") or "gpt-image"
@@ -828,11 +867,57 @@ def register(module):
                     raise
                 return jsonify(store.CAPACITY_ERROR), 507
             ACTIVE[scene_key] = request_id
+        if by_zukai and source and target_type in russia_diagram.LABELS and not channel_diagrams.trial(defaults):
+            # 「この文はこの種類ではなかった」を、次の回の要所選びの例として残す
+            # （絵を見て直した時だけ。描けなかった場面と、試しの回は数えない）
+            russia_diagram.remember_type(d.parent, row, store.first_version(lib, no, source).get("route") or row.get("route"),
+                                         target_type, job_id)
+
+        def record_prompts(texts):
+            """画像AIに実際に渡す指示を、描く前に残す。"""
+            with store.LOCK:
+                latest = store.load_library(d)
+                latest["production_instructions"][request_id]["prompts"] = list(texts)
+                store.save(d / "material_library.json", latest)
+
+        def label(region=False):
+            """候補の名前。"""
+            if preset:
+                return russia_materials.EDIT_PRESETS[preset][0]
+            if target_type:
+                return russia_materials.TYPE_LABELS[target_type] + "の別案" if source else "追加の候補"
+            if combine:
+                return "組み合わせ案"
+            if region:
+                return "部分修正案"
+            if photo_edit:
+                return "写真の加工案"
+            return "手直し案" if kind == "edit" else "追加の候補"
+
+        def drawn_by_ai(presenter=None):
+            """画像AIの絵に付ける記録。"""
+            credit = {}
+            if photo_edit:
+                credit = material_photo.credits(source, artwork or {})
+                credit["photo_edit"] = True
+                if artwork:
+                    credit["combined_with"] = artwork["id"]
+            elif ch["id"] == "russia":
+                credit = {k: (source or {}).get(k, "") if kind == "edit" else ""
+                          for k in ("web_source_url", "attribution", "license")}
+            return {**credit, "parent_id": source["id"] if source else None, "origin": "ai",
+                    "route": source_type if kind == "edit" and source_type else route,
+                    "provider": provider, "request_id": request_id, "presenter": presenter}
+
+        def drawn_from_data(**notes):
+            """国境のデータで描いた地図に付ける記録。"""
+            return {"parent_id": source["id"] if source else None, "route": "map", "origin": "data_map",
+                    "request_id": request_id, "attribution": russia_diagram.MAP_CREDIT, "web_source_url": "", **notes}
 
         def produce(output):
             nonlocal source
             output.mkdir()
-            produced = []
+            produced, missed = [], []
             if kind == "upload":
                 target = material_photo.save_upload(request.files.get("image"), output, "uploaded")
                 with open_image(target) as im:
@@ -858,13 +943,18 @@ def register(module):
             elif target_type == "web_photo":
                 path, metadata = material_web_photo.find(row, output, lib["candidates"].get(no, []))
                 produced.append((path, "Web写真", {**metadata, "parent_id": source["id"] if source else None, "request_id": request_id}))
+            elif by_zukai and (kind == "generate" or not (photo_edit or combine or polygons)):
+                # 設計からやり直すか、絵をそのまま直す。どちらも図解スタジオと同じ頼み方
+                same = dict(key=keys["openai"], output=output, slot=IMAGE_SLOTS, sent=record_prompts, extra=extra, count=count)
+                made, missed = (russia_diagram.touch_up(material_photo.candidate_path(d, source), defaults, preset=preset, **same)
+                                if kind == "edit" else russia_diagram.remake(d, row, route, defaults, lib, source=source, **same))
+                for path, notes in made:
+                    produced.append((path, label(), drawn_by_ai() if uses_image_ai else drawn_from_data(notes=notes)))
             elif target_type == "map":
                 target = output / "map.png"
                 notes = russia_materials.make_map(row["sentence"], target, no_text=bool(defaults.get("no_image_text")),
                                                   channel="roshia" if ch["id"] == "russia" else ch["id"])
-                produced.append((target, "地図", {"parent_id": source["id"] if source else None, "route": "map", "origin": "data_map",
-                                                 "request_id": request_id, "attribution": "Natural Earth（日本の立場版）",
-                                                 "web_source_url": "", "map_notes": notes}))
+                produced.append((target, "地図", drawn_from_data(map_notes=notes)))
             else:
                 source_path = None
                 second = None
@@ -914,19 +1004,15 @@ def register(module):
                     **({"edit_subject": subject} if subject else {}),
                     "allowed_terms": module._scene_fix_allowed_terms(row.get("sentence", ""), route)}
                     for i in range(1, count + 1)]
-                with store.LOCK:
-                    latest = store.load_library(d)
-                    note = latest["production_instructions"][request_id]
-                    note["prompts"] = [x["edit_instruction"] if x.get("edit_mode") == "instruction_only"
-                                       else x["prompt"] for x in prompts]
-                    store.save(d / "material_library.json", latest)
+                record_prompts(x["edit_instruction"] if x.get("edit_mode") == "instruction_only" else x["prompt"] for x in prompts)
                 reference = (None if combine or (photo_edit and subject != "professor")
                              else character_reference(defaults, config, subject))
                 with IMAGE_SLOTS:
                     region = material_regions.prepare(source_path, polygons, provider) if polygons else None
                     composition = (second.read_bytes(), "image/jpeg" if second.suffix == ".jpg" else "image/png") if second else None
                     results = draw_images(
-                        output, prompts, channel_id=ch["id"], defaults=defaults, keys=keys, provider=provider, route=route,
+                        # 図解スタジオと同じ作り方の回には、ロシアの背景の決まりと黒い背景の見張りを付けない（夜・地下の絵がある）
+                        output, prompts, channel_id="" if by_zukai else ch["id"], defaults=defaults, keys=keys, provider=provider, route=route,
                         locked=locked, reference=reference, source_path=source_path,
                         **({"composition_reference": composition} if composition else {}),
                         **({"region_edit": region} if region else {}))
@@ -935,29 +1021,8 @@ def register(module):
                         path = store.safe_path(output, result["filename"])
                         if region:
                             material_regions.restore_outside(source_path, path, region, polygons)
-                        label = "部分修正案" if region else ("手直し案" if kind == "edit" else "追加の候補")
-                        if combine:
-                            label = "組み合わせ案"
-                        elif photo_edit and not region:
-                            label = "写真の加工案"
-                        if preset:
-                            label = russia_materials.EDIT_PRESETS[preset][0]
-                        elif target_type:
-                            label = russia_materials.TYPE_LABELS[target_type] + "の別案" if source else "追加の候補"
-                        credit = {}
-                        if ch["id"] == "russia":
-                            credit = {k: (source or {}).get(k, "") if kind == "edit" else ""
-                                      for k in ("web_source_url", "attribution", "license")}
-                        if photo_edit:
-                            credit = material_photo.credits(source, artwork or {})
-                            credit["photo_edit"] = True
-                            if artwork:
-                                credit["combined_with"] = artwork["id"]
-                        produced.append((path, label,
-                                         {**credit, "parent_id": source["id"] if source else None, "origin": "ai",
-                                          "route": source_type if kind == "edit" and source_type else route,
-                                          "provider": provider, "request_id": request_id,
-                                          "presenter": result.get("presenter")}))
+                        produced.append((path, label(bool(region)), drawn_by_ai(result.get("presenter"))))
+                missed = [r["error"] for r in results if r.get("error")]
                 if not produced:
                     if any(r.get("error") == STORAGE_FULL for r in results) or store.storage_status(d)["level"] == "full":
                         raise OSError(errno.ENOSPC, STORAGE_FULL)
@@ -968,22 +1033,27 @@ def register(module):
                     if new_photo:
                         raise VariantFailed("元画像は取り込みました。加工だけができませんでした。" + image_errors.plain(raw))
                     raise VariantFailed(image_errors.plain(raw))
-            return produced
+            return produced, missed
 
         try:
             # Only this request's scratch files are disposable. The snapshot
             # is independent of mutable originals and of legacy operation paths.
             with tempfile.TemporaryDirectory(dir=d, prefix=".variant-", ignore_cleanup_errors=True) as scratch:
-                produced = produce(Path(scratch) / request_id)
+                produced, missed = produce(Path(scratch) / request_id)
                 with store.LOCK:
                     lib = store.load_library(d)
                     added = [store.snapshot(d, lib, no, path, label, metadata) for path, label, metadata in produced]
+                    if by_zukai and route == "map" and kind == "generate" and all(c.get("request_id") != request_id for c in added):
+                        raise VariantFailed("前の候補とまったく同じ地図になりました。見せたい地域や地名を「どんな案にするか」に書くと、別の地図になります。")
                     if kind == "text":
                         # 絵は同じで文字だけを直したので、編集への指示・出典の URL もそのまま使う
                         note = lib["edit_notes"].get(source["id"])
                         if note and added[0]["id"] != source["id"]:
                             lib["edit_notes"].setdefault(added[0]["id"], note)
+                    # 2案を頼んで1案だけ描けた時は、足りないことと理由を画面に出す
+                    short = image_errors.shortfall(produced, missed)["error"]
                     lib["requests"][request_id].update(status="completed", finished_at=store.now(), created_images=len(produced),
+                                                       **({"shortfall": short} if short else {}),
                                                        **({"candidate_id": added[0]["id"]} if kind == "text" else {}))
                     store.commit_library(d, lib, "operation_completed", {"request_id": request_id})
         except Exception as exc:
@@ -1003,7 +1073,7 @@ def register(module):
         finally:
             with store.LOCK:
                 ACTIVE.pop(scene_key, None)
-        if uses_image_ai:
+        if uses_image_ai and not by_zukai:  # 図解スタジオと同じ作り方の回は、自動の見直しと描き直しをしない
             # 囲んだ部分だけ・写真の加工・組み合わせは、見直しの結果だけ出す（描き直すと指定の外まで変わりうるため）
             simple = not (polygons or photo_edit)
             review_later(d, no, row, added, ch=ch, source=source if kind == "edit" else None, instruction=extra,
@@ -1018,6 +1088,12 @@ def register(module):
         with store.LOCK:
             data = store.handoff(d, verify=False)
         store.check_images(d, data)  # 絵を読むのは鍵の外（ほかの人の採用を待たせない）
+        if table := data.get("table"):  # どの番号を入れてあるかは、窓に理由も出す
+            if table["chosen"]:
+                table["why"] = "前に書き出した時の番号を入れてあります。"
+            else:
+                table["suggested"], table["why"] = store.suggested_table_start(
+                    module.OUTPUT_ROOT, d, data["context"].get("project_id", ""))
         return jsonify(data)
 
     @bp.route("/materials/jobs/<job_id>/download")
@@ -1030,7 +1106,7 @@ def register(module):
     def export(job_id):
         body = request.get_json(silent=True) or {}
         return build_download(job_id, record=True, expected_revision=body.get("revision"),
-                              expected_hash=body.get("selection_hash"))
+                              expected_hash=body.get("selection_hash"), table_start=body.get("table_start"))
 
     @bp.route("/api/material-jobs/<job_id>/review.csv")
     @module.login_required
@@ -1060,7 +1136,7 @@ def register(module):
             stream.close()
             raise
 
-    def build_download(job_id, record=False, expected_revision=None, expected_hash=None):
+    def build_download(job_id, record=False, expected_revision=None, expected_hash=None, table_start=None):
         """採用素材の ZIP。鍵（全部の回で1つ）を持つのは、内容を決める時と記録する時だけ。
 
         絵を読んで ZIP に書く間も持っていたので、誰かが書き出すと、ほかの人の採用・メモまで返ってこなかった（2026-12-23）。
@@ -1072,6 +1148,8 @@ def register(module):
             data = store.handoff(d, verify=False)
             if record and (expected_revision != data["material_revision"] or expected_hash != data["selection_hash"]):
                 raise ValueError("書き出す内容が更新されました。もう一度内容を確認してください")
+            if table_start is not None and data.get("table") and store.set_table_start(d, table_start):
+                data = store.handoff(d, verify=False)
             memos = flag_memos(d)
         tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
         tmp.close()
@@ -1087,7 +1165,7 @@ def register(module):
         except BaseException:
             Path(tmp.name).unlink(missing_ok=True)
             raise
-        return module._send_temp_zip(tmp.name, "materials_" + job_id + ".zip")
+        return module._send_temp_zip(tmp.name, data["table"]["archive_name"] if data.get("table") else "materials_" + job_id + ".zip")
 
     module.app.register_blueprint(bp)
 
@@ -1115,7 +1193,9 @@ def write_export(d, data, target, record, memos=None):
     with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
         stream = io.StringIO()
         writer = csv.writer(stream)
-        writer.writerow(["章", "番号", "原稿", "表示", "採用画像", "編集への指示", "出典", "クレジット", "版", "要修正メモ", "コメント"])
+        table = data.get("table")  # 図解スタジオと同じ作り方の回：番号・章・種類を、ディレクターの表に合わせて書く
+        writer.writerow(["章", "番号", "原稿", "表示", "採用画像", "編集への指示", "出典", "クレジット", "版", "要修正メモ", "コメント",
+                         *(["種類"] if table else [])])
         written = set()
         for row in data["rows"]:
             for item in store.row_images(row):
@@ -1127,11 +1207,16 @@ def write_export(d, data, target, record, memos=None):
                 if asset:
                     asset["filename"] = name  # References in the ZIP resolve inside this ZIP.
                 writer.writerow([material_review.csv_text(v) for v in [
-                    row["chapter_index"], item["number"], row["sentence"], row["display"], name,
+                    row["chapter_title"] if table else row["chapter_index"],
+                    item.get("table_number") or row["table_number"] if table else item["number"],
+                    row["sentence"], material_review.DISPLAY.get(row["display"], row["display"]) if table else row["display"], name,
                     item["edit_note"], asset.get("web_source_url", ""), asset.get("attribution", ""),
-                    asset.get("sha256", ""), review_notes.get(str(item["number"]), ""), ""]])
+                    asset.get("sha256", ""), review_notes.get(str(item["number"]), ""), "",
+                    *([material_review.ROUTES.get(asset.get("route"), "")] if table else [])]])
         archive.writestr("採用素材.csv", "\ufeff" + stream.getvalue())
         archive.writestr("material-handoff.json", json.dumps(data, ensure_ascii=False, indent=2))
-        archive.writestr("README.txt", "採用した素材と原稿の対応です。推定時刻は音声に未同期です。\n"
+        archive.writestr("README.txt", ("" if not table else "採用した画像 {images} 枚（番号 {start}〜{last}）。採用の無い場面は番号を空け、"
+                                        "同じ場面の2枚以上は a・b で区別します。\n".format(**table)) +
+                         "採用した素材と原稿の対応です。推定時刻は音声に未同期です。\n"
                          "ready_for_editing は素材の準備状態で、動画の最終承認ではありません。\n" +
                          ("" if record else "この旧ダウンロード経路は、素材画面の書き出し記録・変更照合の対象外です。\n"))

@@ -24,19 +24,26 @@ def test_second_job_waits_until_the_first_finishes(isolated, monkeypatch):
     def body(job_id, *a, **k):
         order.append(("start", job_id))
         if job_id == "20260928_100000":
-            release_first.wait(5)
+            release_first.wait(30)
         order.append(("end", job_id))
 
     monkeypatch.setattr(appmod, "_run_pipeline_body", body)
     for jid in ("20260928_100000", "20260928_100100"):
         (isolated / jid).mkdir()
         appmod._set_job_state(jid, status="queued", title=f"回{jid[-4:]}", creator="新居", channel_id="keizai")
-    t1 = threading.Thread(target=appmod._run_pipeline_thread, args=("20260928_100000",))
+
+    def until(ready):
+        # 決まった秒数を待つと、混んだサーバーのビルドで落ちる。落ちた時に残るスレッドは、試験の終わりを止めない（daemon）
+        deadline = time.monotonic() + 20
+        while not ready() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    t1 = threading.Thread(target=appmod._run_pipeline_thread, args=("20260928_100000",), daemon=True)
     t1.start()
-    time.sleep(0.3)
-    t2 = threading.Thread(target=appmod._run_pipeline_thread, args=("20260928_100100",))
+    until(lambda: order)
+    t2 = threading.Thread(target=appmod._run_pipeline_thread, args=("20260928_100100",), daemon=True)
     t2.start()
-    time.sleep(0.5)
+    until(lambda: "message" in appmod._get_job_state("20260928_100100"))
     # 2件目は順番待ち（いま作成中の回と作る人が出る）
     st = appmod._get_job_state("20260928_100100")
     assert st["status"] == "queued" and "前に 1 件" in st["message"] and "新居さん" in st["message"]

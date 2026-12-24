@@ -17,17 +17,18 @@
 </nav>
 {% if selected %}
 {% set chosen = (channels | selectattr('id','equalto',selected) | first) %}
+{% set diagrams_here = selected != 'russia' or russia_diagrams_here() %}
 <section class="workspace-heading"><div><p class="eyebrow">YOUR WORKSPACE</p><h1>{{ chosen.name }}</h1><p class="subtle">前回の続きから、制作を始めましょう。</p></div><div class="workspace-quick-actions"><a class="button" href="#production-history">制作履歴へ ↓</a><button class="button dark new-project-action" type="button" data-open-project>＋ 新しく作る</button></div></section>
 {% if history.jobs %}
 {% set recent = history.jobs[0] %}
 <section class="continue-card" data-tone="{{ recent.tone }}" aria-label="直近の作業">
   <div class="continue-top"><p class="eyebrow">CONTINUE</p><span class="status-badge" data-studio-status="{{ recent.status }}" data-tone="{{ recent.tone }}">{{ recent.status_label }}</span></div>
-  <p class="hint">直近の作業 · {{ recent.date }} 更新（日本時間）</p><h2>{{ recent.title }}</h2>
+  <p class="hint">直近の作業 · {{ recent.date }} 更新（日本時間）</p><h2>{{ recent.title }}{% if recent.own_title %}<span class="own-title">{{ recent.own_title }}</span>{% endif %}</h2>
   <div class="continue-bottom"><p class="subtle">{% if recent.bucket == 'completed' %}保存した候補と採用状態から、素材選びを続けられます。{% else %}途中までの素材と、制作の進み具合を確認できます。{% endif %}</p><a class="button dark" href="{{ recent.href }}">続きから開く →</a></div>
 </section>
 {% endif %}
 {% include "material_queue.html" %}
-{% set diagram_query = '' if selected == 'russia' else '?channel=' ~ selected %}
+{% set diagram_query = '?channel=' ~ selected if diagrams_here else '' %}
 <section class="diagram-entry" aria-label="図解モード">
   {% if selected == 'russia' %}
   <div><h2>図解モード</h2><p>原稿の要所に図解や地図をまとめて作れます。以前の図解も、採用や手直しの続きから開けます。</p></div>
@@ -48,9 +49,10 @@
 </nav></details>
 {% if history.warning %}<p class="info" role="status">一部の制作記録を読み込めませんでした。表示できた履歴は下に残しています。少し待って画面を更新してください。</p>{% endif %}
 <section class="workspace-layout history-only">
-<div class="workspace-history" id="production-history" data-history-channel="{{ selected }}">
+<div class="workspace-history" id="production-history" data-history-channel="{{ selected }}{{ '.' ~ history.jobs[0].project_id if only }}">
 <p class="hint"><a class="quiet-link" href="/production-history">設定・指示の履歴を見る →</a>　動画公開から30日後以降は、採用画像も整理対象です。画像を残す案件は履歴から保存指定できます。</p>
-<div class="history-heading"><h2>制作履歴 <span class="count">{{ history.jobs | length }} 件</span></h2><a class="quiet-link" href="/materials?channel={{ selected }}">最新の状態に更新</a></div>
+<div class="history-heading"><h2>{% if only %}「{{ only.title }}」の{% endif %}制作履歴 <span class="count">{{ history.jobs | length }} 件</span></h2><a class="quiet-link" href="/materials?channel={{ selected }}{% if only %}#production-history">すべての制作履歴を見る →{% else %}">最新の状態に更新{% endif %}</a></div>
+{% if only and selected == 'russia' and diagrams_here and history.jobs[0].trello_url %}<p class="hint"><a class="quiet-link" href="/materials/diagram/history?card={{ history.jobs[0].trello_url.split('/')[-1] }}">このカードの、以前に図解スタジオで作った図解を開く →</a></p>{% endif %}
 {% if history.jobs %}
 <div class="history-tools"><div class="filters history-filters" role="group" aria-label="制作履歴の状態">
   <button type="button" class="active" data-history-filter="all" aria-pressed="true">すべて</button>
@@ -60,16 +62,17 @@
 <p id="history-search-hint" class="hint history-search-hint">スペースで区切ると、複数の言葉で絞り込めます。<kbd>/</kbd> キーで検索へ。</p>
 <div id="job-history" class="job-history">
 {% for j in history.jobs %}
-<article class="job-row" data-tone="{{ j.tone }}" data-job="{{ j.id }}" data-bucket="{{ j.bucket }}" data-search="{{ j.title }} {{ j.id }} {{ j.project_id }}">
+<article class="job-row" data-tone="{{ j.tone }}" data-job="{{ j.id }}" data-bucket="{{ j.bucket }}" data-search="{{ j.title }} {{ j.own_title }} {{ j.id }} {{ j.project_id }}">
   <div class="job-row-main"><div class="job-meta"><span class="status-badge" data-studio-status="{{ j.status }}" data-tone="{{ j.tone }}">{{ j.status_label }}</span><span>{{ j.source_label }}</span><time>{{ j.date }}</time></div>
-    <h3><a href="{{ j.href }}">{{ j.title }}</a></h3>
+    <h3><a href="{{ j.href }}">{{ j.title }}{% if j.own_title %}<span class="own-title">{{ j.own_title }}</span>{% endif %}</a></h3>
     <p class="job-detail">{% if j.generated %}画像 {{ j.generated }} 枚{% if j.total %} · 原稿 {{ j.total }} 文{% endif %} · {% endif %}{% if j.selected %}採用 {{ j.selected }} 件 · {% endif %}<span class="job-id">{{ j.id }}</span></p>
   </div>
   <div class="job-row-actions"><a class="button compact" href="{{ j.href }}">{{ j.action }}</a>
     {% if j.bucket == 'completed' %}<a class="quiet-link" href="/progress/{{ j.id }}">詳しい進捗・手直し</a>{% endif %}
-    {% if j.resumable %}<button type="button" class="text-button resume-job" data-job-id="{{ j.id }}" data-job-title="{{ j.title }}">残りの生成を再開</button>{% endif %}
+    {% if j.resumable %}<button type="button" class="text-button resume-job" data-job-id="{{ j.id }}" data-job-title="{{ j.title }}{{ '　' ~ j.own_title if j.own_title }}">残りの生成を再開</button>{% endif %}
     {% if j.trello_url %}<a class="quiet-link" href="{{ j.trello_url }}" target="_blank" rel="noopener">案件カード ↗</a>{% endif %}
-    {% if j.project_id %}<a class="quiet-link" href="/?channel_id={{ chosen.source_id }}&amp;project_id={{ j.project_id }}">同じ案件に原稿を追加</a>{% endif %}
+    {% if j.project_id and j.by_chapter %}{% if diagrams_here %}<a class="quiet-link" href="/materials/diagram?channel={{ selected }}&amp;project_id={{ j.project_id }}">同じ案件で次の章を作る</a>{% endif %}
+    {% elif j.project_id %}<a class="quiet-link" href="/?channel_id={{ chosen.source_id }}&amp;project_id={{ j.project_id }}">同じ案件に原稿を追加</a>{% endif %}
   </div>
 </article>
 {% endfor %}
@@ -83,7 +86,7 @@
 {% for p in history.drafts %}<article class="draft-row"><div><h3>{{ p.title }}</h3><p class="hint">{% if p.missing_jobs %}過去の制作データが見つかりません。案件の設定は保存されています。{% else %}案件を作成済み · 原稿の入力待ち{% endif %}</p></div><div class="draft-actions">{% if p.removable %}<button type="button" class="text-button remove-project" data-project-id="{{ p.project_id }}" data-project-title="{{ p.title }}" aria-label="「{{ p.title }}」を削除">削除</button>{% endif %}<a class="button compact" href="/?channel_id={{ p.source_channel_id }}&amp;project_id={{ p.project_id }}">原稿を入れる →</a></div></article>{% endfor %}
 </section>{% endif %}
 </div>
-<dialog id="new-project-dialog" aria-labelledby="new-project-title"><form id="new-project" class="panel new-project" data-channel="{{ selected }}">
+<dialog id="new-project-dialog" aria-labelledby="new-project-title"><form id="new-project" class="panel new-project" data-channel="{{ selected }}"{% if diagrams_here %} data-diagrams-here="1"{% endif %}>
   <div class="dialog-heading"><h2 id="new-project-title">新しく作る</h2><button class="icon-button" type="button" data-close-project aria-label="閉じる">×</button></div><p class="hint">チャンネルの画風と設定を引き継ぎます。</p>
   <fieldset class="style-choices diagram-choices"><legend>作り方</legend>
     <label class="style-choice"><input type="radio" name="studio_mode" value="normal" checked><span><strong>通常モード</strong><small>原稿を文ごとに確認し、素材と編集指示を渡す</small></span></label>
@@ -113,4 +116,4 @@
 {% endif %}
 <footer>素材の採用情報は、原稿とセットでAI編集へ渡せます。動画の確認・最終承認は編集後に行います。</footer>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='material_home.js', v='20261222') }}"></script><script src="{{ url_for('static', filename='material_queue.js', v='20261223') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='material_home.js', v='20261225') }}"></script><script src="{{ url_for('static', filename='material_queue.js', v='20261223') }}"></script>{% endblock %}

@@ -152,7 +152,11 @@ def card_url(trello_url):
     return trello_url
 
 
-def create_project(output_root, channel_id, title, defaults, trello_url=""):
+def create_project(output_root, channel_id, title, defaults, trello_url="", untitled=False, trial=False):
+    """untitled は、題を入れずに始めた案件（title は仮の題）。原稿から題が決まったら settle_title で付け替える。
+
+    trial は、試しの入口から作った案件（スタッフの一覧に出さない）。
+    """
     ch = channel(channel_id)
     title = str(title).strip()[:160]
     if not title:
@@ -172,7 +176,7 @@ def create_project(output_root, channel_id, title, defaults, trello_url=""):
         result = {"schema_version": 1, "project_id": project_id, "channel_id": ch["id"],
                   "source_channel_id": ch["source_id"], "title": title, "trello_url": trello_url,
                   "profile_version": VERSION, "profile_sha256": profile_hash, "profile": profile,
-                  "created_at": now(), "jobs": []}
+                  "created_at": now(), "jobs": [], **({"untitled": True} if untitled else {}), **({"trial": True} if trial else {})}
         save(path, result)
         return result
 
@@ -207,10 +211,41 @@ def bind_job(output_root, job_dir, project):
         return context
 
 
+def settle_title(job_dir, own):
+    """この回の案件の題を返す。題を入れずに始めた案件には、原稿から決めた題を付ける（人が入れた題は変えない）。"""
+    job_dir = Path(job_dir)
+    with LOCK:
+        context = read(job_dir / "material_context.json", {}) or {}
+        if not own or not context.pop("untitled", False):
+            return context.get("title", "")
+        path = project_file(job_dir.parent.parent, context["project_id"])
+        project = read(path, {}) or {}
+        if project and not project.get("untitled"):
+            context["title"] = project["title"]  # 先に作った章が、もう題を付けている
+        else:
+            context["title"] = own[:160]
+            if project:
+                del project["untitled"]
+                save(path, dict(project, title=context["title"]))
+        save(job_dir / "material_context.json", context)
+        return context["title"]
+
+
 def source_rows(job_dir):
     data = read(Path(job_dir) / "rows_progress.json", {}) or {}
     rows = data.get("rows") or (read(Path(job_dir) / "manifest.json", {}) or {}).get("rows", [])
     return sorted(rows, key=lambda r: int(r.get("no") or 0))
+
+
+def job_titles(*records):
+    """画面に出す題（案件の題）と、この回の題。
+
+    1つの案件を章ごとに作る図解の回は、原稿から決めた題（diagram_title）が無いと見分けられない。題と同じ時は空を返す。
+    records は、題を探す順に並べた記録（material_context・manifest・job など）。
+    """
+    title = next((r[key] for r in records for key in ("title", "title_override") if r.get(key)), "")
+    own = next((r["diagram_title"] for r in records if r.get("diagram_title")), "")
+    return title, own if own != title else ""
 
 
 def display_mode(row, lib):
@@ -317,10 +352,11 @@ def sync_originals(job_dir, library, unreadable=None):
 
 
 def _originals(row):
-    """その場面のために最初に作った絵。(ファイル名, 候補の名前, 記録) を順に返す。"""
+    """その場面のために最初に作った絵。(ファイル名, 候補の名前, 記録) を順に返す。案の番号は計画の順（できた順ではない）。"""
     variants = row.get("diagram_variants") or []
     for i, variant in enumerate(variants, 1):
-        yield variant["filename"], f"{variant['label']}・第{i}案", {"route": variant["route"]}
+        yield variant["filename"], f"{variant['label']}・第{variant.get('case') or i}案", {k: variant[k] for k in ("route", "notes", "attribution")
+                                                                   if variant.get(k)}
     filename = row.get("filename") or row.get("web_local_file")
     listed = any(v["filename"] == row.get("filename") for v in variants)
     if filename and not (row.get("filename") and listed):
@@ -348,6 +384,15 @@ def edit_steps(library, no, picked):
         steps[:0] = note.get("steps") or [note["effective"]]
         picked = by_id[picked["parent_id"]]
     return picked, steps
+
+
+def first_version(library, no, picked):
+    """作り直しや手直しを重ねた候補の、いちばん最初の絵。"""
+    by_id, seen = {c["id"]: c for c in library["candidates"].get(str(no), [])}, set()
+    while picked and picked.get("parent_id") in by_id and picked["id"] not in seen:
+        seen.add(picked["id"])
+        picked = by_id[picked["parent_id"]]
+    return picked or {}
 
 
 def candidate(library, no, candidate_id):
@@ -381,6 +426,98 @@ def adopted_filename(number, path, selected_count):
     if selected_count >= 1:
         return f"{number}{path.suffix.lower()}"
     return ""
+
+
+TABLE_START_MAX = 99999
+
+
+def short_label(row):
+    """ファイル名に付ける短い見出し（要点 → 章 → 抜粋の先頭）。図解スタジオの採用ZIPと同じ決め方。"""
+    for key in ("keypoint", "chapter_title", "sentence"):
+        text = re.sub(r'[\\/:*?"<>|\s\x00-\x1f\x7f]+', "", str(row.get(key) or "")).strip("._")
+        if text:
+            return text[:20]
+    return ""
+
+
+def table_mark(index, count):
+    """同じ場面で2枚以上を採用した時の印（a・b…。26枚目からは za・zb…）。1枚の時は付けない。"""
+    return "z" * (index // 25) + chr(ord("a") + index % 25) if count > 1 else ""
+
+
+def name_for_table(row, images, start, width):
+    """採用した画像に、ディレクターの表に合わせた番号と名前を付ける（例 105_シベリア鉄道の建設.png）。戻り値は番号。
+
+    番号は「最初の番号＋場面−1」。採用の無い場面は番号を空け、同じ場面で2枚以上の時は a・b を付けるので、
+    どこかで1枚増えても減っても、その後ろの番号は表とずれない（図解スタジオの採用ZIPと同じ・2026-12-24）。
+    """
+    place, label = str(start + int(row["no"]) - 1), short_label(row)
+    for i, image in enumerate(images):
+        mark = table_mark(i, len(images))
+        image["table_number"] = place + mark
+        name = place.zfill(width) + mark + ("_" + label if label else "")
+        image["asset"]["archive_filename"] = "images/" + name + Path(image["asset"]["filename"]).suffix.lower()
+    return place
+
+
+def set_table_start(job_dir, value):
+    """書き出しの最初の番号を残す。変わった時だけ保存し、変わったかを返す。"""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= TABLE_START_MAX:
+        raise ValueError(f"最初の番号は、1〜{TABLE_START_MAX}の数字で入れてください。")
+    lib = load_library(job_dir)
+    if lib.get("table_start") == value:
+        return False
+    lib["table_start"] = value
+    commit_library(job_dir, lib, "table_start", {"start": value})
+    return True
+
+
+def _sentences(job_dir):
+    """その回の原稿の、文の集まり（空白の違いは見ない）。"""
+    try:
+        text = (Path(job_dir) / "manuscript.txt").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return set()
+    return {part for part in re.split(r"[。！？\n]", re.sub(r"[^\S\n]+", "", text)) if part}
+
+
+def suggested_table_start(output_root, job_dir, project_id):
+    """まだ番号を決めていない回の、最初の番号の見込みと、その理由（書き出しの窓に出す）。
+
+    1本を章ごとに作るので、前の章の続きの番号にする。原稿の文の半分以上が同じ回は、同じ章の作り直しとみなして1つに数え
+    （番号を決めた回を優先し、無ければ新しい回）、どれかで番号を決めていれば、その番号を使う。
+    """
+    from channel_diagrams import by_engine
+    job_dir, chapters, mine = Path(job_dir), [], None
+    try:
+        jobs = get_project(output_root, project_id)["jobs"]
+    except (ValueError, OSError, KeyError):
+        jobs = []
+    for job_id in jobs:  # 作った順。同じ秒に作った回もあるので、番号では並べ直さない
+        folder = job_dir.parent / job_id
+        state = read(folder / "job.json", {}) or {}
+        if not by_engine(state) or not (scenes := len(source_rows(folder))):
+            continue
+        text, start = _sentences(folder), load_library(folder).get("table_start")
+        chapter = next((c for c in chapters if len(c["text"] & text) * 2 >= max(len(c["text"]), len(text), 1)), None)
+        if chapter is None:
+            chapter = {"start": None}
+            chapters.append(chapter)
+        if start or not chapter["start"]:
+            title, own_title = job_titles(state)
+            chapter.update(text=text, scenes=scenes, start=start, title=own_title or title)
+        if job_id == job_dir.name:
+            mine = chapter
+    following, why = 1, ""
+    for chapter in chapters:
+        start = chapter["start"] or following
+        if chapter is mine:
+            if chapter["start"]:
+                return start, "同じ原稿の別の回で決めた番号を入れてあります。"
+            break
+        following = start + chapter["scenes"]
+        why = f"前の章「{chapter['title']}」が {start}〜{following - 1} なので、続きの番号を入れてあります。"
+    return min(following, TABLE_START_MAX), why
 
 
 def set_selection(lib, no, ids):
@@ -630,6 +767,8 @@ def selection_hash(job_dir, lib=None):
             no: [(candidate(lib, no, cid), lib["edit_notes"].get(cid, "")) for cid in tail]
             for no, tail in lib["additional_selections"].items() if tail
         }
+    if lib.get("table_start", 1) != 1:
+        contents["table_start"] = lib["table_start"]
     return hashlib.sha256(json.dumps(contents, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -669,6 +808,7 @@ def check_images(job_dir, data):
 
 def handoff(job_dir, verify=True):
     """編集へ渡す内容。verify=False は中身の照合を省く（件数を見るだけの時・鍵の外で照合する時）。"""
+    from channel_diagrams import by_engine
     from material_comments import counts
     context = read(Path(job_dir) / "material_context.json")
     if not context:
@@ -676,13 +816,20 @@ def handoff(job_dir, verify=True):
     lib = load_library(job_dir)
     state = read(Path(job_dir) / "job.json", {}) or {}
     rows, missing, previous, previous_chapter = [], [], None, None
-    for r in source_rows(job_dir):
+    source, table = source_rows(job_dir), None
+    if by_engine(context.get("generation_settings")) and source:
+        start = lib.get("table_start") or 1
+        table = {"start": start, "last": start + max(int(r["no"]) for r in source) - 1, "chosen": "table_start" in lib, "images": 0}
+    for r in source:
         if previous_chapter != r.get("chapter_index", 0):
             previous = None
         previous_chapter = r.get("chapter_index", 0)
         no = str(r["no"])
         display = display_mode(r, lib)
         images = handoff_images(job_dir, lib, r["no"], verify) if display == "image" else []
+        if table:
+            place = name_for_table(r, images, table["start"], max(3, len(str(table["last"]))))
+            table["images"] += len(images)
         first = images[0] if images else {}
         if display == "image":
             if not images:
@@ -704,6 +851,11 @@ def handoff(job_dir, verify=True):
                      "estimated_start": r.get("est_start"), "timing_status": "narration_alignment_required"})
         if len(images) > 1:
             rows[-1]["image_sequence"] = images
+        if table:
+            rows[-1].update(table_number=place, chapter_title=r.get("chapter_title", ""))
+    if table:
+        title = re.sub(r'[\\/:*?"<>|]', "", str(state.get("diagram_title") or context.get("title") or "")).strip()[:50]
+        table["archive_name"] = "_".join(filter(None, (title, Path(job_dir).name, f"採用{table['images']}枚"))) + ".zip"
     status = state.get("status", "unknown")
     ready = bool(rows) and not missing and status == "completed"
     return {"schema": "material-studio-handoff", "schema_version": 1,
@@ -713,5 +865,5 @@ def handoff(job_dir, verify=True):
             "source_job_status": status, "status": "materials_ready" if ready else "selection_pending",
             "ready_for_editing": ready, "missing": missing, "rows": rows, "exported_at": now(),
             "approval": {"video_approved": False, "note": "素材の採用は動画の最終承認とは別"},
-            "cost": {"amount": None, "status": "not_measured"},
+            "cost": {"amount": None, "status": "not_measured"}, **({"table": table} if table else {}),
             "operations": [{"request_id": key, **value} for key, value in lib["requests"].items()]}

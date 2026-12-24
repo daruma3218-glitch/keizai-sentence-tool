@@ -1,9 +1,13 @@
 """Reconcile abandoned bulk jobs once in the serving worker; never regenerate."""
 import os
+from pathlib import Path
+import re
+import shutil
 import threading
 import time
 import uuid
 
+import channel_diagrams
 import material_store as store
 
 _OWNER = None
@@ -14,15 +18,21 @@ REDRAW_STOPPED = "サーバーの再起動で、作り直しが途中で止ま�
 def completed_state(manifest):
     """完成の記録（manifest.json）から作る、回の状態。"""
     failed, simple = manifest.get("failed", 0), manifest.get("simple_prompts", 0)
-    if "images_saved" in manifest:  # 図解モード
-        message = f"図解完了　保存 {manifest['images_saved']} / 予定 {manifest['images_planned']} 枚"
+    # ai_missing：描けなかった画像AIの絵の数。同じ設計のまま、足りない絵だけを後から描ける（ロシアの標準の図解）
+    counts = {key: manifest[key] for key in ("images_saved", "images_planned", "ai_missing") if key in manifest}
+    if counts:  # 図解モード
+        message = (f"図解完了　保存 {manifest['images_saved']} / 予定 {manifest['images_planned']} 枚"
+                   + (f"・簡易の指示で描いた絵 {simple} 枚" if simple else ""))
+        asked, found = (manifest.get("diagram_options") or {}).get("target_count") or 0, len(manifest.get("rows") or [])
+        if channel_diagrams.by_engine(manifest) and found < asked:  # 頼んだ数より少ないことに、画面だけでは気づけない
+            message += f"。頼んだ{asked}か所のうち、原稿から選べたのは{found}か所でした"
     else:
         message = (f"完了: 生成 {manifest.get('generated', 0)} / 全 {manifest.get('total_sentences', 0)} 文"
                    + (f"・描けなかった {failed} 枚" if failed else "")
                    + (f"・簡易の指示で描いた絵 {simple} 枚" if simple else ""))
     return dict(status="completed", phase=4, message=message, percent=100, title=manifest.get("title", ""),
                 generated=manifest.get("generated", 0), failed=failed, simple_prompts=simple,
-                total_sentences=manifest.get("total_sentences", 0))
+                total_sentences=manifest.get("total_sentences", 0), **counts)
 
 
 def finished_state(folder):
@@ -61,6 +71,38 @@ def settle_rows(folder, will_resume=False, clock=time.time):
         return len(stuck)
     except (OSError, ValueError, AttributeError):
         return 0
+
+
+# 書きかけのファイルと作業用のフォルダーの名前。この道具が作る形と、全部が一致する物だけ
+_LEFT = re.compile(r"\.variant-[a-z0-9_]{8}|\.j[a-z0-9_]{8}"  # 候補づくりの作業場所・記録
+                   r"|(\..+\.)?[0-9a-f]{32}\.tmp|\..+\.[a-z0-9_]{8}\.tmp|.+_w\d+\.tmp"  # 画像と採用素材・地図・縮小画像
+                   r"|\.(sealed|verified)-[0-9a-f]{32}")  # 同じ中身の画像をまとめる作業
+
+
+def clear_leftovers(output, before):
+    """前のプロセスが途中で落ちて残した、書きかけを消す。戻り値は消した数。
+
+    残ったままだと、控えと「公開から30日の片付け」が書き込み中とみなし、その回をずっと見送る（2026-12-24）。
+    before（このプロセスが始まった時刻）より前の物だけを消すので、いま書いている物には触らない。
+    """
+    cleared = 0
+    for job in output.iterdir() if output.is_dir() else ():
+        if not store.ID.fullmatch(job.name) or job.is_symlink():
+            continue
+        for parent, folders, names in os.walk(job):
+            left = [name for name in (*folders, *names) if _LEFT.fullmatch(name)]
+            folders[:] = [name for name in folders if name not in left]
+            for item in (Path(parent, name) for name in left):
+                try:
+                    seen = item.lstat()
+                    # まとめる作業の物は元の画像と同じ更新時刻を持つので、名前を付けた時刻（ctime）でも見る
+                    if max(seen.st_mtime, seen.st_ctime) >= before:
+                        continue
+                    shutil.rmtree(item) if item.is_dir() and not item.is_symlink() else item.unlink()
+                    cleared += 1
+                except OSError:  # 消せなくても、起動は続ける
+                    continue
+    return cleared
 
 
 def runtime_owner():

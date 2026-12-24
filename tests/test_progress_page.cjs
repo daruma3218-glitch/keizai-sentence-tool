@@ -7,7 +7,7 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const settle = async () => { for (let i = 0; i < 12; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-function page({status = {status:'completed'}, rows, logs = []}) {
+function page({status = {status:'completed'}, rows, logs = [], body = {}}) {
   const html = fs.readFileSync(path.join(root, 'templates/progress.html'), 'utf8').replaceAll('\r\n', '\n');
   const at = html.indexOf('<script>\n    const JOB_ID') + 8, code = html.slice(at, html.indexOf('</script>', at)).replace('{{ job_id }}', 'job');
   const shared = fs.readFileSync(path.join(root, 'templates/_ask.html'), 'utf8').replace(/<\/?script>/g, '');
@@ -39,7 +39,7 @@ function page({status = {status:'completed'}, rows, logs = []}) {
   const answer = body => ({ok:true, status:200, headers:{get:n => n === 'ETag' ? String(server.version) : null}, json:async () => JSON.parse(JSON.stringify(body)), text:async () => JSON.stringify(body)});
   const context = vm.createContext({console, window:{}, FormData, AbortController, URL, location:{href:''}, StudioStatus:require('../static/studio_status.js'),
     alert:text => alerts.push(text), confirm:() => true, prompt:() => '',
-    document:{title:'', hidden:false, body:plain('body'), getElementById:element, createElement:() => plain('new'), querySelectorAll:() => [],
+    document:{title:'', hidden:false, body:{...plain('body'), dataset:body}, getElementById:element, createElement:() => plain('new'), querySelectorAll:() => [],
       querySelector:s => s.startsWith('tr[data-no') ? element('rowsTbody').querySelector(s) : s.startsWith('meta') ? {content:'csrf'} : null,
       addEventListener(n, h) { (documentEvents[n] ||= []).push(h); }},
     setTimeout:(fn, ms) => { timers.push({fn, ms}); return timers.length; }, clearTimeout(id) { if (timers[id - 1]) timers[id - 1].fn = null; },
@@ -54,6 +54,22 @@ function page({status = {status:'completed'}, rows, logs = []}) {
   return {element, timers, requests, alerts, server, documentEvents, run:text => vm.runInContext(text, context), row:no => table.find(tr => tr.dataset.no === String(no))};
 }
 const scene = (no, more = {}) => ({no, sentence:'文' + no, chapter_title:'第1章', status:'ok', filename:no + '.png', route:'diagram', engine:'ai', display:'image', ...more});
+
+test('the way to make a run again from its settings appears only after it is over', async () => {
+  for (const [status, shown] of [['queued', false], ['running', false], ['cancelling', false], ['completed', true], ['error', true], ['interrupted', true], ['cancelled', true]]) {
+    const p = page({status:{status}, rows:[scene(1)]}); await settle();
+    assert.equal(!p.element('againBox').classList.contains('hidden'), shown, status);
+  }
+});
+
+test('場面がまだ無い間も、いまの状態を案内する', async () => {
+  const said = async state => { const p = page({status:state, rows:[]}); await settle(); return p.element('progress-next-action').textContent; };
+  assert.match(await said({status:'queued'}), /^順番を待っています/);
+  assert.match(await said({status:'running'}), /^原稿を読み、場面を選んでいます/);
+  assert.match(await said({status:'cancelled'}), /^生成は途中で止まりました。.*残りの生成を再開/);
+  const p = page({status:{status:'running'}, rows:[scene(1, {status:'pending', filename:''})]}); await settle();
+  assert.match(p.element('progress-next-action').textContent, /^素材を生成しています/);
+});
 
 test('a scene being made again is not asked for twice, and keeps its mark until it is done', async () => {
   const p = page({rows:[scene(1), scene(2)]}); await settle();
@@ -73,6 +89,46 @@ test('a scene being made again is not asked for twice, and keeps its mark until 
   assert.match(p.row(1).cells['.thumb-cell'].innerHTML, /1_new\.png/);
   p.run("regenerateSceneWithRoute(1, 'diagram')"); await settle();
   assert.equal(p.requests.length, 3);  // 終わった後は、また頼める
+});
+
+test('a run that ends while the page is open shows every scene, not an empty list of problems', async () => {
+  const begin = () => page({status:{status:'running'}, rows:[scene(1), scene(2, {status:'pending', filename:''})]});
+  const finish = p => { p.server.rows = [scene(1), scene(2)]; p.server.version = 2; };
+  const shown = p => [p.run('rowFilter'), ...[1, 2].filter(no => !p.row(no).classList.contains('hidden'))];
+  const p = begin(); await settle();
+  p.server.status = {status:'completed'}; await p.run('pollStatus()');  // 「状態」だけが先に届いた
+  assert.deepEqual(shown(p), ['issues', 2]);
+  finish(p); await p.run('pollRows()');
+  assert.deepEqual(shown(p), ['all', 1, 2]);
+  const q = begin(); await settle();
+  finish(q); q.server.status = {status:'completed'}; await q.run('pollStatus()');  // 行は、画面が次に読む前に終わっている
+  assert.deepEqual(shown(q), ['all', 1, 2]);
+  assert.match(q.element('progress-next-action').textContent, /^生成が終わりました/);
+  q.run("setRowFilter('issues')"); await q.run('pollRows()');  // 人が選んだ絞り込みは、変えない
+  assert.deepEqual(shown(q), ['issues']);
+});
+
+test('種類を替えた直後の札からも、その場面の「ルート違い」を開ける', async () => {
+  const p = page({rows:[scene(4)]}); await settle();
+  p.run('pollRows = async () => true');  // 表の読み直しより前の、書き換えた札だけを見る
+  const made = p.run("regenerateSceneWithRoute(4, 'illustration')"); await settle();
+  p.requests[0].done({ok:true, no:4, filename:'4.png', route:'illustration', ts:'1'}); await made;
+  assert.match(p.row(4).cells['.route-cell'].innerHTML, /イラスト.*reportRouteError\(4, event\)/);
+});
+
+test('完成した直後に表を読めなければ、読めるまで間をあけて取り直す', async () => {
+  const p = page({status:{status:'running'}, rows:[scene(1), scene(2, {status:'pending', filename:''})]}); await settle();
+  const again = () => { const timer = p.timers.filter(t => t.fn && t.ms === 3000).at(-1), go = timer?.fn; if (timer) timer.fn = null; return go; };
+  Object.assign(p.server, {rows:[scene(1), scene(2)], version:2, offline:true});
+  await p.run('lastRead(2)'); await again()(); await settle();
+  assert.doesNotMatch(p.row(2).cells['.thumb-cell'].innerHTML, /2\.png/);
+  p.server.offline = false;
+  await again()(); await settle();
+  assert.match(p.row(2).cells['.thumb-cell'].innerHTML, /2\.png/);
+  assert.equal(again(), undefined);  // 読めたら終わり
+  p.server.offline = true;
+  await p.run('lastRead(0)');
+  assert.equal(again(), undefined);  // いつまでも頼み続けない
 });
 
 test('the button for all failed scenes stays off until the last one is done', async () => {
@@ -131,4 +187,59 @@ test('a photo turned into a drawing can still be changed back from the found pho
   assert.match(p.row(1).cells['.web-cell'].innerHTML, /候補\(2\)/);
   assert.doesNotMatch(p.row(2).cells['.web-cell'].innerHTML, /候補/);
   assert.match(p.row(3).cells['.web-cell'].innerHTML, /―/);
+});
+
+test('描けなかった絵がある完了の回にだけ、足りない絵だけを描くボタンと理由を出す', async () => {
+  const rows = [scene(1, {error:'1案は描けませんでした。混み合っています。', variant_error:'429'}), scene(2, {error:''})];
+  const p = page({rows, body:{diagramMode:'1'}, status:{status:'completed', title:'第7回', ai_missing:3}}); await settle();
+  assert.equal(p.element('resumeBox').classList.contains('hidden'), false);
+  assert.equal(p.element('resumeBtn').textContent, '描けなかった 3 枚だけを描く');
+  assert.match(p.element('resumeNote').textContent, /できている絵と選んだ絵は残し、同じ設計のまま/);
+  assert.match(p.row(1).cells['.thumb-cell'].innerHTML, /fail-reason">1案は描けませんでした。混み合っています。/);
+  assert.doesNotMatch(p.row(2).cells['.thumb-cell'].innerHTML, /fail-reason/);
+  for (const status of [{status:'completed'}, {status:'completed', ai_missing:0}, {status:'running', ai_missing:3}, {status:'queued'}]) {
+    const other = page({rows, status}); await settle();
+    assert.equal(other.element('resumeBox').classList.contains('hidden'), true, JSON.stringify(status));
+  }
+  const stopped = page({rows, status:{status:'error', ai_missing:0}}); await settle();
+  assert.equal(stopped.element('resumeBox').classList.contains('hidden'), false);
+  assert.equal(stopped.element('resumeBtn').textContent, '残りの生成を再開');
+  assert.match(stopped.element('resumeNote').textContent, /残りだけを作ります/);
+});
+
+test('図解モードの回は、1枚ごとの作り直しを候補を選ぶ画面へ案内し、文ごとの回のしくみを出さない', async () => {
+  const rows = [scene(1, {route:'map', prompt_fallback:true}), scene(2, {status:'failed', filename:'', error:'画像AIが混み合っています'})];
+  const p = page({rows, body:{diagramMode:'zukai'}, status:{status:'completed', title:'第7回', diagram_title:'シベリア鉄道の建設'}}); await settle();
+  const text = [1, 2].map(no => Object.values(p.row(no).cells).map(cell => cell.innerHTML).join('')).join('');
+  assert.match(text, /href="\/materials\/jobs\/job\?scene=1"/);
+  assert.match(text, /href="\/materials\/jobs\/job\?scene=2"/);
+  assert.match(text, /画像AIが混み合っています/);
+  assert.doesNotMatch(text, /regenerateScene|reportRouteError|generateSkippedScene|旧:地図|「再生成」/);
+  assert.match(text, /> ?🧭 地図</);
+  assert.match(text, /簡易の指示で作画/);
+  assert.equal(p.element('regenIssuesBtn').hidden, true);
+  assert.equal(p.element('jobTitle').textContent, '第7回　シベリア鉄道の建設');
+  assert.match(p.element('generationReviewText').textContent, /1 枚は、AIの指示文が間に合わず簡易の指示で描いた絵です。「比べる・直す」の画面で/);
+  // 前からの図解モードの回：何も選ばない再生成だけを案内に替え、種類の替えと設計の直しは今までどおり使える
+  const mode = page({rows:[...rows, scene(3, {route:'chart'}), scene(4, {status:'skipped', route:'skip', filename:''})], body:{diagramMode:'1'}}); await settle();
+  const cells = no => Object.values(mode.row(no).cells).map(cell => cell.innerHTML).join('');
+  for (const no of [1, 2, 3]) {
+    assert.match(cells(no), new RegExp('href="/materials/jobs/job\\?scene=' + no + '"'));
+    assert.match(cells(no), new RegExp('reportRouteError\\(' + no + ','));
+    assert.doesNotMatch(cells(no), /regenerateScene\(/);
+  }
+  assert.match(cells(3), /regenerateSceneAs\(3, "diagram"/);
+  assert.match(cells(4), /generateSkippedScene\(4/);
+  assert.match(cells(1), /> ?🧭 地図</);
+  assert.equal(mode.element('regenIssuesBtn').hidden, true);
+  for (const [value, hidden] of [['1', false], ['zukai', true]]) {
+    const one = page({rows:[scene(1)], body:{diagramMode:value}}); await settle();
+    one.run('openModal(1)');
+    assert.equal(one.element('diagramEditor').classList.contains('hidden'), hidden, value);
+  }
+  const usual = page({rows, status:{status:'completed', title:'第7回', diagram_title:'第7回'}}); await settle();
+  assert.match(usual.row(2).cells['.thumb-cell'].innerHTML, /regenerateScene\(2/);
+  assert.match(usual.row(1).cells['.route-cell'].innerHTML, /旧:地図.*reportRouteError\(1/s);
+  assert.equal(usual.element('regenIssuesBtn').hidden, false);
+  assert.equal(usual.element('jobTitle').textContent, '第7回');
 });

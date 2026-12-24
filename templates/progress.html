@@ -36,12 +36,12 @@
     body[data-generating="true"] :is(.regen-btn, .chart-variant button, .web-pick-btn, #regenIssuesBtn, #modalRegenBtn) { display: none; }
     .editor-field:focus { outline: none; border-color: #0891b2; box-shadow: 0 0 0 2px rgba(8,145,178,0.15); }
   </style>
-  <link rel="stylesheet" href="{{ url_for('static', filename='studio_status.css', v='20261223') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio_status.css', v='20261225') }}">
   <script src="{{ url_for('static', filename='studio_status.js', v='20261223') }}"></script>
   <script src="{{ url_for('static', filename='studio_operation.js') }}"></script>
 {% include '_studio_icons.html' %}
 </head>
-<body class="bg-gray-50 min-h-screen">
+<body class="bg-gray-50 min-h-screen"{% if diagram_mode %} data-diagram-mode="{{ 'zukai' if by_zukai else '1' }}"{% endif %}>
 
   <nav class="bg-white/90 backdrop-blur border-b border-gray-200 sticky top-0 z-50">
     <div class="max-w-[1600px] mx-auto px-6 min-h-14 py-2 flex flex-wrap gap-2 items-center justify-between">
@@ -78,8 +78,9 @@
       <div id="cancelBox" class="hidden mt-3"><button id="cancelBtn" type="button" class="px-4 py-2 rounded-lg border border-rose-300 text-rose-700 text-sm font-bold">生成を止める</button><span class="ml-2 text-xs text-gray-500">作り終えた素材は残ります。続きは後で再開できます。</span></div>
       <div id="resumeBox" class="hidden mt-3 flex flex-wrap items-center gap-2">
         <button id="resumeBtn" type="button" class="px-4 py-2 rounded-lg bg-gray-900 text-white text-sm font-bold">残りの生成を再開</button>
-        <span class="text-xs text-gray-500">保存済みの素材は残し、残りだけを作ります（追加の画像には利用料金がかかります）。</span>
+        <span id="resumeNote" class="text-xs text-gray-500">保存済みの素材は残し、残りだけを作ります（追加の画像には利用料金がかかります）。</span>
       </div>
+      {% if again_href %}<p id="againBox" class="hidden mt-3 mb-4 text-sm"><a href="{{ again_href }}" class="text-cyan-700 hover:underline">設定を直して作り直す →</a><span class="ml-2 text-xs text-gray-500">この回の原稿と設定を引き継いで、新しい回を作ります。</span></p>{% endif %}
       <div class="mb-4">
         <div class="flex items-center justify-between mb-2">
           <div class="flex gap-3 text-xs text-gray-500">
@@ -289,6 +290,9 @@
   {% include '_ask.html' %}
   <script>
     const JOB_ID = "{{ job_id }}";
+    // 図解モードの回：何も選ばない「再生成」は「候補を比較・採用する」の画面でする（文ごとの指示文が無い）。
+    // 図解スタジオと同じ作り方の回（byZukai）は、描き方が別なので、種類の替えと設計の直しもその画面だけでする
+    const diagramMode = Boolean(document.body.dataset.diagramMode), byZukai = document.body.dataset.diagramMode === 'zukai';
     let logsSince = 0;
     let stopped = false;
     let lastRows = [];
@@ -330,8 +334,9 @@
     }
 
     function regenBtn(no, route = '') {
-      const normal = `<button onclick='regenerateScene(${no}, event)' class="regen-btn mt-1 text-[10px] text-cyan-600 hover:text-cyan-800 hover:underline">🔄 再生成</button>`;
-      const asDiagram = route === 'chart'
+      const normal = diagramMode ? `<a href="/materials/jobs/${encodeURIComponent(JOB_ID)}?scene=${Number(no)}" class="regen-btn mt-1 inline-block text-[10px] text-cyan-600 hover:text-cyan-800 hover:underline">比べる・直す →</a>`
+        : `<button onclick='regenerateScene(${no}, event)' class="regen-btn mt-1 text-[10px] text-cyan-600 hover:text-cyan-800 hover:underline">🔄 再生成</button>`;
+      const asDiagram = route === 'chart' && !byZukai
         ? `<br><button onclick='regenerateSceneAs(${no}, "diagram", event)' class="regen-btn mt-0.5 text-[10px] text-blue-600 hover:text-blue-800 hover:underline">📊 図解で再生成</button>`
         : '';
       return normal + asDiagram;
@@ -386,7 +391,8 @@
       const view = StudioStatus.row(status, rowHasIssue(row));
       const label = '<span class="row-state-label">' + StudioStatus.html(view) + '</span>';
       if (status === 'ok' && filename) {
-        return label + thumbImg(filename, 'onclick="openModal(' + row.no + ')"') + chartVariantHtml(row) + '<br>' + regenBtn(row.no, row.route || '');
+        return label + thumbImg(filename, 'onclick="openModal(' + row.no + ')"') + chartVariantHtml(row) +
+          (row.variant_error ? '<p class="fail-reason">' + escapeHtml(row.error) + '</p>' : '<br>') + regenBtn(row.no, row.route || '');
       }
       if (status === 'generating') {
         return '<div class="status-preview" data-tone="working"><span class="state-spinner" aria-hidden="true"></span><span>生成中</span></div>';
@@ -397,7 +403,7 @@
       }
       if (lastJobStatus !== 'running' && lastJobStatus !== 'queued' &&
           (['skipped', 'thinned', 'skipped_limit', 'hold', 'none'].includes(status) || row.route === 'skip' || ['hold', 'none'].includes(row.display))) {
-        return label + '<br><button onclick="generateSkippedScene(' + Number(row.no) + ', event)" class="regen-btn mt-1 text-[10px] text-cyan-700 hover:underline">＋ 画像を生成</button>';
+        return byZukai ? label + '<br>' + regenBtn(row.no) : label + '<br><button onclick="generateSkippedScene(' + Number(row.no) + ', event)" class="regen-btn mt-1 text-[10px] text-cyan-700 hover:underline">＋ 画像を生成</button>';
       }
       return label;
     }
@@ -583,6 +589,7 @@
       const filterLabel = ({all:'全て',issues:'失敗・要確認',pending:'生成待ち',generating:'生成中',ok:'生成済み',attention:'要確認',failed:'失敗',other:'対象外・その他'})[rowFilter] || '全て';
       const chLabel = chapterFilter !== null ? ` / 章 ${chapterFilter}` : '';
       if (els.activeFilterLabel) els.activeFilterLabel.textContent = `${filterLabel}${chLabel}: ${visible}件`;
+      if (els.regenIssuesBtn) els.regenIssuesBtn.hidden = diagramMode;
       if (els.regenIssuesBtn) els.regenIssuesBtn.disabled = redoingAll || issuesVisible === 0;
       if (els.regenIssuesBtn) els.regenIssuesBtn.classList.toggle('opacity-40', issuesVisible === 0);
     }
@@ -696,12 +703,15 @@
       `;
     }
 
+    const redoHint = diagramMode ? '「比べる・直す」の画面で「候補を生成」を押すと、指示文から作り直します。' : '「再生成」を押すと、指示文から作り直します。';
+
     function routeBadgeHtml(row) {
       const route = row.route || '';
       const map = {
         web_photo:    { icon: '🌐', label: 'Web写真', cls: 'bg-purple-50 text-purple-700' },
         realphoto:    { icon: '📷', label: '実写風',   cls: 'bg-teal-50 text-teal-700' },
-        map:          { icon: '🧭', label: '旧:地図',  cls: 'bg-gray-50 text-gray-500' },
+        map:          diagramMode ? { icon: '🧭', label: '地図', cls: 'bg-lime-50 text-lime-700' }
+                                  : { icon: '🧭', label: '旧:地図',  cls: 'bg-gray-50 text-gray-500' },
         diagram:      { icon: '📊', label: '図解',     cls: 'bg-blue-50 text-blue-700' },
         chart:        { icon: '📈', label: 'グラフ',   cls: 'bg-amber-50 text-amber-700' },
         illustration: { icon: '🎨', label: 'イラスト', cls: 'bg-pink-50 text-pink-700' },
@@ -718,9 +728,9 @@
           ? `<div class="mt-0.5 text-[9px] text-emerald-600 leading-tight">検証修正済み</div>`
         : '';
       const simpleHtml = row.prompt_fallback && row.filename
-        ? `<div class="mt-0.5 text-[9px] status-text leading-tight" data-tone="attention" title="AIの指示文が間に合わず、簡易の指示で描いた絵です。「再生成」を押すと、指示文から作り直します。">簡易の指示で作画</div>` : '';
-      // ルート違いフィードバック（次回以降のルーター学習に反映）
-      const fb = `<br><button onclick='reportRouteError(${row.no}, event)' class="mt-0.5 text-[9px] text-gray-400 hover:text-rose-500 hover:underline" title="このルート判定が違う場合に正しいルートを教えると、次回以降のルーターが学習します">✎ ルート違い</button>`;
+        ? `<div class="mt-0.5 text-[9px] status-text leading-tight" data-tone="attention" title="AIの指示文が間に合わず、簡易の指示で描いた絵です。${redoHint}">簡易の指示で作画</div>` : '';
+      // ルート違いフィードバック（次回以降のルーター学習に反映）。図解スタジオと同じ作り方の回は、要所の選び方が別なので出さない
+      const fb = byZukai ? '' : `<br><button onclick='reportRouteError(${row.no}, event)' class="mt-0.5 text-[9px] text-gray-400 hover:text-rose-500 hover:underline" title="このルート判定が違う場合に正しいルートを教えると、次回以降のルーターが学習します">✎ ルート違い</button>`;
       return badge + verifyHtml + simpleHtml + fb;
     }
 
@@ -739,23 +749,26 @@
       notice.dataset.tone = failed ? 'error' : 'attention';
       const simple = rows.filter(row => row.prompt_fallback && row.filename).length;
       document.getElementById('generationReviewText').textContent = '生成処理は完了しました。失敗 ' + failed + ' 件・要確認 ' + attention + ' 件の素材を確認してください。' +
-        (simple ? '（うち ' + simple + ' 枚は、AIの指示文が間に合わず簡易の指示で描いた絵です。「再生成」を押すと、指示文から作り直します）' : '');
+        (simple ? '（うち ' + simple + ' 枚は、AIの指示文が間に合わず簡易の指示で描いた絵です。' + redoHint.replace(/。$/, '') + '）' : '');
       document.querySelectorAll('[data-summary-filter]').forEach(button => {
         const key = button.dataset.summaryFilter;
         const count = key === 'all' ? rows.length : counts[key];
         button.classList.toggle('is-empty', !count);
       });
-      if (!initialFilterChosen && rows.length && lastJobStatus === 'completed') setRowFilter(failed + attention ? 'issues' : 'all');
+      if (!initialFilterChosen && rows.length && lastJobStatus === 'completed') setRowFilter(failed + attention ? 'issues' : 'all', true);
       document.getElementById('progress-next-action').textContent = lastJobStatus === 'completed'
         ? (failed + attention ? '次は、確認が必要な ' + (failed + attention) + ' 場面を見直し、使う候補を採用します。' : '生成が終わりました。次は、候補を比較して動画に使う素材を採用します。')
         : restarting === 'soon' ? 'サーバーの再起動で止まりました。1〜2分ほどで、続きを自動で始めます。このままお待ちください。'
-        : ['error','failed','interrupted','cancelled'].includes(lastJobStatus) ? '生成は途中で止まりました。下の「残りの生成を再開」で続きを作れます。' : '素材を生成しています。完成した画像から確認できます。';
+        : ['error','failed','interrupted','cancelled'].includes(lastJobStatus) ? '生成は途中で止まりました。下の「残りの生成を再開」で続きを作れます。'
+        : lastJobStatus === 'queued' ? '順番を待っています。前の制作が終わりしだい、自動で始まります。'
+        : rows.length ? '素材を生成しています。完成した画像から確認できます。' : '原稿を読み、場面を選んでいます。場面が決まると、下の表に並びます。';
       document.getElementById('jobOverview').dataset.tone = lastJobStatus === 'completed' && failed + attention ? 'attention' : StudioStatus.describe(lastJobStatus).tone;
       updateChapterCards(rows);
     }
 
     // 再起動で止まった回：''＝違う／'soon'＝まもなく自動で続きが始まる／'waiting'＝人が再開を押すのを待っている
     let restarting = '';
+    let undrawn = 0;  // 完了した回の、描けなかった枚数（図解スタジオと同じ作り方の回だけ）
     let connectionFailures = 0;
     function connectionProblem(status) {
       const box = document.getElementById('connectionNotice');
@@ -769,7 +782,8 @@
     }
 
     document.getElementById('resumeBtn').addEventListener('click', async () => {
-      if (!confirm('残りの生成を再開しますか？\n保存済みの素材は残し、残りだけを作ります。追加の画像には利用料金がかかります。')) return;
+      if (!confirm(undrawn ? '描けなかった ' + undrawn + ' 枚だけを、同じ設計のまま描きますか？\nできている絵と、選んだ絵はそのまま残ります。描いた枚数ぶんの利用料金がかかります。'
+        : '残りの生成を再開しますか？\n保存済みの素材は残し、残りだけを作ります。追加の画像には利用料金がかかります。')) return;
       const btn = document.getElementById('resumeBtn');
       btn.disabled = true;
       try {
@@ -807,8 +821,14 @@
         if (!res.ok) { connectionProblem(res.type === 'opaqueredirect' ? 401 : res.status); return; }
         connectionProblem(0);
         const state = await res.json();
-        document.getElementById('resumeBox').classList.toggle('hidden', !['error','failed','interrupted','cancelled'].includes(state.status));
+        undrawn = state.status === 'completed' && state.ai_missing || 0;
+        document.getElementById('resumeBox').classList.toggle('hidden', !undrawn && !['error','failed','interrupted','cancelled'].includes(state.status));
+        document.getElementById('resumeBtn').textContent = undrawn ? '描けなかった ' + undrawn + ' 枚だけを描く' : '残りの生成を再開';
+        document.getElementById('resumeNote').textContent = undrawn ? 'できている絵と選んだ絵は残し、同じ設計のまま、足りない絵だけを描きます（描いた枚数ぶんの利用料金がかかります）。'
+          : '保存済みの素材は残し、残りだけを作ります（追加の画像には利用料金がかかります）。';
         document.getElementById('cancelBox').classList.toggle('hidden', !['running','queued'].includes(state.status));
+        // 終わった時は、行も読み直してから数える（少し前の行のままだと、できた絵まで「要確認」に数える）
+        if (state.status === 'completed' && lastJobStatus !== 'completed' && lastRows.length) await pollRows(true);
         lastJobStatus = state.status || 'unknown';
         restarting = state.status !== 'interrupted' ? '' : state.resuming_soon ? 'soon' : 'waiting';
         document.body.dataset.generating = String(['running','queued'].includes(state.status));
@@ -821,7 +841,9 @@
             ? `${state.openai_model || 'GPT Image'} (${state.openai_quality || 'medium'})`
             : 'nanobanana';
         }
-        els.jobTitle.textContent = state.title || state.title_override || JOB_ID;
+        const jobTitle = state.title || state.title_override || JOB_ID;
+        // 1本を章ごとに作る図解は、この回の題も出す
+        els.jobTitle.textContent = state.diagram_title && state.diagram_title !== jobTitle ? jobTitle + '　' + state.diagram_title : jobTitle;
         document.title = els.jobTitle.textContent + ' - 制作の進捗';
 
         StudioStatus.apply(els.statusBadge, state.status);
@@ -829,8 +851,10 @@
         document.getElementById('step-generation').setAttribute('aria-current', state.status === 'completed' ? 'false' : 'step');
         document.getElementById('step-selection').setAttribute('aria-current', state.status === 'completed' ? 'step' : 'false');
         document.getElementById('jobOverview').dataset.tone = StudioStatus.describe(state.status).tone;
-        if (lastRows.length) { rebuildTable(lastRows); updateSummary(lastRows); }
+        if (lastRows.length) rebuildTable(lastRows);
+        updateSummary(lastRows);  // 場面がまだ無い間（順番待ち・場面を選ぶ前・その間に止めた回）も、案内の文を状態に合わせる
         if (state.status !== 'completed') els.actions.classList.add('hidden');
+        document.getElementById('againBox')?.classList.toggle('hidden', !['completed','error','failed','interrupted','cancelled'].includes(state.status));
 
         if (state.status === 'completed') {
           stopped = true;
@@ -855,22 +879,23 @@
     }
 
     let rowsVersion = '';
-    // onlyIfChanged=true（数秒ごとの自動更新）の時は、記録が同じなら表をそのままにする
+    // onlyIfChanged=true（数秒ごとの自動更新）の時は、記録が同じなら表をそのままにする。戻り値は、読めたか
     async function pollRows(onlyIfChanged = false) {
       try {
         const res = await fetch(`/api/rows/${JOB_ID}`, {cache: 'no-cache'});
-        if (!res.ok) return;
+        if (!res.ok) return false;
         const version = res.headers.get('ETag') || '';
-        if (onlyIfChanged && version && version === rowsVersion) return;
-        rowsVersion = version;
+        if (onlyIfChanged && version && version === rowsVersion) return true;
         const data = await res.json();
+        rowsVersion = version;
         const rows = data.rows || [];
         if (rows.length > 0) {
           lastRows = rows;
           rebuildTable(rows);
           updateSummary(rows);
         }
-      } catch (e) { console.error('rows error', e); }
+        return true;
+      } catch (e) { console.error('rows error', e); return false; }
     }
 
     // 前の問い合わせが終わるまで重ねない（別のタブから戻った時に重なると、同じ行が2回出て、続きも抜ける）
@@ -1017,7 +1042,7 @@
           tr.setAttribute('data-status', 'skipped');
           tr.setAttribute('data-route', 'skip');
           const routeCell = tr.querySelector('.route-cell');
-          if (routeCell) routeCell.innerHTML = routeBadgeHtml({ route: 'skip', route_reason: 'ルート変更' });
+          if (routeCell) routeCell.innerHTML = routeBadgeHtml({ no, route: 'skip', route_reason: 'ルート変更' });
           return data;
         }
         if (!data.filename) {
@@ -1038,7 +1063,7 @@
         if (data.route) {
           tr.setAttribute('data-route', data.route);
           const routeCell = tr.querySelector('.route-cell');
-          if (routeCell) routeCell.innerHTML = routeBadgeHtml({ route: data.route, route_reason: 'ルート変更再生成' });
+          if (routeCell) routeCell.innerHTML = routeBadgeHtml({ no, route: data.route, route_reason: 'ルート変更再生成' });
         }
         return data;
       } catch (e) {
@@ -1257,7 +1282,7 @@
       const editor = document.getElementById('diagramEditor');
       const route = tr.getAttribute('data-route') || '';
       if (!editor) return;
-      if (route !== 'diagram' && route !== 'chart') {
+      if (byZukai || (route !== 'diagram' && route !== 'chart')) {
         editor.classList.add('hidden');
         return;
       }
@@ -1323,8 +1348,13 @@
       if (!stopped) {
         tickTimer = setTimeout(tick, restarting ? (document.hidden ? 60000 : 15000) : document.hidden ? 20000 : 2000);
       } else {
-        setTimeout(async () => { await Promise.all([pollRows(), pollLogs()]); }, 1500);
+        setTimeout(() => lastRead(5), 1500);
       }
+    }
+    // 終わった後に、表をもう1回読む。読めなければ間をあけて取り直す（前の表のままだと、できた絵まで「要確認」に見える）
+    async function lastRead(left) {
+      const [read] = await Promise.all([pollRows(), pollLogs()]);
+      if (!read && left) setTimeout(() => lastRead(left - 1), 3000);
     }
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !stopped) tick(); });
     setRowFilter('all', true);

@@ -25,7 +25,7 @@ projectForm?.addEventListener('submit', async event => {
     const channel = form.dataset.channel;
     const style = form.elements.namedItem('style_id')?.value;
     const params = new URLSearchParams();
-    if (channel !== 'russia' || style === 'sozai_classic') {
+    if (form.dataset.diagramsHere || style === 'sozai_classic') {  // 無いのは、図解スタジオの画面で作るロシアの標準の図解だけ
       params.set('channel', channel);
       if (style) params.set('style_id', style);
     }

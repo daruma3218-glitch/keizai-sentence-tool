@@ -315,6 +315,7 @@ def version():
                             "edit_notes": True, "scene_edit_notes": True,
                             "russia_image_actions": True, "russia_ordered_images": True,
                             "ordered_images_all_channels": True, "photo_edit": True, "combine_images": True,
+                            "russia_diagrams_here": channel_diagrams.switched(sys.modules[__name__]),
                             "intake_open": guard.intake_open() if guard else None},
         "image_generation": {**generation_status(), "operation_slots": studio_operations.limit(),
                              "accepted_operations_limit": studio_operations.queue_limit()},
@@ -484,8 +485,9 @@ def generation_board() -> dict:
     def brief(job_id):
         st = _get_job_state(job_id) if job_id else {}
         channel = get_channel(st.get("channel_id", "")) if st else {}
-        return {"id": job_id, "title": st.get("title") or st.get("title_override") or "（題を分析中）",
-                "creator": st.get("creator", ""), "channel": channel.get("name", ""),
+        trial = channel_diagrams.trial(st)  # 試しの回の題と名前は、ほかの人の画面にも知らせにも出さない
+        return {"id": job_id, "title": "試しの回" if trial else _shown_title(st, "（題を分析中）"), "trial": trial,
+                "creator": "" if trial else st.get("creator", ""), "channel": channel.get("name", ""),
                 "percent": st.get("percent", 0), "started": _job_started_jst(job_id),
                 "status": st.get("status", "unknown"), "message": st.get("message", "")}
     return {"running": brief(running) if running else None, "waiting": [brief(j) for j in waiting]}
@@ -511,6 +513,27 @@ def _queue_message(job_id: str) -> str:
     return f"順番待ち: {now}前に {position + (1 if running else 0)} 件。終わりしだい自動で始まります"
 
 
+def _back_to_finished(job_id: str, why: str) -> bool:
+    """完成した回の、描けなかった絵だけを描く途中で止まった時に、完成した回へ戻す。戻したら True。
+
+    why は、残りの絵を描けなかったわけ。状態の文に添える。
+    """
+    try:
+        import russia_diagram
+        from job_recovery import completed_state
+        manifest = russia_diagram.back_to_finished(OUTPUT_DIR / job_id)
+        if manifest is None:
+            return False
+        done, left = completed_state(manifest), manifest.get("ai_missing")
+    except Exception as exc:
+        logging.warning("Could not restore a finished job: %s", type(exc).__name__)
+        return False
+    if left:  # ボタンの名前は、完成した回では変わる
+        done["message"] += "。" + why.replace("残りの生成を再開", f"描けなかった {left} 枚だけを描く")
+    _set_job_state(job_id, **done)
+    return True
+
+
 def _run_pipeline_thread(job_id: str, *args, **kwargs):
     """順番待ちを入れて、生成の本体（_run_pipeline_body）を一度に1回だけ動かす。"""
     slot = _GENERATION_SLOT
@@ -526,7 +549,8 @@ def _run_pipeline_thread(job_id: str, *args, **kwargs):
                     if job_id in _QUEUE:
                         _QUEUE.remove(job_id)
                 job_control.clear(OUTPUT_DIR / job_id)
-                _set_job_state(job_id, status="cancelled", message="順番待ちのまま止めました。続きは「残りの生成を再開」から。", percent=0)
+                if not _back_to_finished(job_id, "残りの絵は、描き始める前に止めました。"):
+                    _set_job_state(job_id, status="cancelled", message="順番待ちのまま止めました。続きは「残りの生成を再開」から。", percent=0)
                 _add_log(job_id, "system", "利用者の操作で順番待ちを取り消しました")
                 return
             with _QUEUE_LOCK:
@@ -546,14 +570,16 @@ def _run_pipeline_thread(job_id: str, *args, **kwargs):
             if job_id in _QUEUE:
                 _QUEUE.remove(job_id)
         # 「順番待ち」のまま残すと、二度と始まらないのに再開もできない（2026-12-23）
-        _set_job_state(job_id, status="interrupted", percent=0,
-                       message="順番待ちの途中で止まりました。「残りの生成を再開」から続けられます。")
+        if not _back_to_finished(job_id, "残りの絵は、順番待ちの途中で止まりました。"):
+            _set_job_state(job_id, status="interrupted", percent=0,
+                           message="順番待ちの途中で止まりました。「残りの生成を再開」から続けられます。")
         raise
     with _QUEUE_LOCK:
         _QUEUE.remove(job_id)
         _RUNNING["job_id"] = job_id
+    ended = None
     try:
-        _run_pipeline_body(job_id, *args, **kwargs)
+        ended = _run_pipeline_body(job_id, *args, **kwargs)
     finally:
         next_job = None
         try:
@@ -567,7 +593,8 @@ def _run_pipeline_thread(job_id: str, *args, **kwargs):
                 job_control.clear(OUTPUT_DIR / job_id)
             slot.release()
         try:
-            _notify_job_done(job_id, next_job)
+            if ended != "cancelled":  # 自分で止めた回は知らせない（完成した回に戻った時も）
+                _notify_job_done(job_id, next_job)
         except Exception as e:
             print(f"  [notify] 完了の知らせを送れませんでした: {type(e).__name__}", flush=True)
 
@@ -579,15 +606,25 @@ def _run_pipeline_thread(job_id: str, *args, **kwargs):
 PUBLIC_BASE_URL = os.environ.get("SENTENCE_PUBLIC_URL", "https://sozai.apprendre.jp").rstrip("/")
 
 
+def _shown_title(state: dict, fallback: str = "") -> str:
+    """画面と知らせに出す題。1つの案件を章ごとに作る図解の回は、この回の題（AI が原稿から決めた題）も添えて見分ける。"""
+    title = state.get("title") or state.get("title_override") or fallback
+    own = state.get("diagram_title") or ""
+    return f"{title}｜{own}" if title and own and own != title else title or own
+
+
 def _job_done_message(job_id: str, state: dict, rows: list, next_job: Optional[dict]) -> str:
-    title = state.get("title") or job_id
+    title = _shown_title(state, job_id)
     creator = f"（{state['creator']}さん）" if state.get("creator") else ""
     url = f"{PUBLIC_BASE_URL}/progress/{job_id}"
     if state.get("status") == "completed":
         flagged = sum(1 for r in rows if r.get("verify_issue"))
-        failed, simple = state.get("failed") or 0, state.get("simple_prompts") or 0
+        failed, simple, planned = state.get("failed") or 0, state.get("simple_prompts") or 0, state.get("images_planned")
+        count = f"画像 {state.get('generated', 0)} 枚（全 {state.get('total_sentences', 0)} 文）"
+        if planned:  # 図解モードは1か所に2〜3案を作る。場面の数だけでは、欠けた案に気づけない
+            count, failed = f"画像 {state['images_saved']} 枚（予定 {planned} 枚）", planned - state["images_saved"]
         body = (f"[info][title]🤖 素材スタジオ：「{title}」ができました{creator}[/title]"
-                f"画像 {state.get('generated', 0)} 枚（全 {state.get('total_sentences', 0)} 文）"
+                + count
                 + (f"・要確認⚠ {flagged} 枚" if flagged else "")
                 + (f"・描けなかった {failed} 枚" if failed else "")
                 + "".join(f"\n描けなかった理由：{text}" for text in (image_errors.reasons(rows) if failed else []))
@@ -595,8 +632,8 @@ def _job_done_message(job_id: str, state: dict, rows: list, next_job: Optional[d
                 + f"\n{url}")
     else:
         body = (f"[info][title]🤖 素材スタジオ：「{title}」が途中で止まりました{creator}[/title]"
-                f"{str(state.get('message') or '')[:120]}\n画面の「残りの生成を再開」から続きを作れます。\n{url}")
-    if next_job:
+                f"{str(state.get('message') or '')[:200]}\n画面の「残りの生成を再開」から続きを作れます。\n{url}")
+    if next_job and not next_job.get("trial"):
         who = f"（{next_job['creator']}さん）" if next_job.get("creator") else ""
         body += f"\n続けて順番待ちの「{next_job['title']}」{who}を始めます。"
     return body + "[/info]"
@@ -616,6 +653,9 @@ def _notice_room(state: dict) -> str:
 def _notify_job_done(job_id: str, next_job: Optional[dict] = None) -> bool:
     state = _get_job_state(job_id)
     if state.get("status") not in ("completed", "error"):
+        return False
+    if channel_diagrams.trial(state):
+        print(f"  [notify] 試しの図解の回なので、部屋へは知らせません（{job_id}）", flush=True)
         return False
     rows = load_json(OUTPUT_DIR / job_id / "rows_progress.json", {"rows": []}).get("rows", [])
     return _post_notice(_notice_room(state), _job_done_message(job_id, state, rows, next_job), job_id)
@@ -759,7 +799,7 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             log_callback=on_log,
             item_callback=on_item,
             # 題は分かった時点で残す。終わりにだけ入れていた時は、作っている間も止まった後も「題を分析中」か番号だけだった（2026-12-24）
-            title_callback=lambda title: _set_job_state(job_id, title=title),
+            title_callback=lambda title, **more: _set_job_state(job_id, title=title, **more),
         )
         diagram_settings = _saved_state.get("diagram_options")
         if diagram_settings != saved_context.get("generation_settings", {}).get("diagram_options"):
@@ -781,9 +821,12 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
         import job_control
         if isinstance(e, job_control.JobCancelled) or job_control.requested(job_dir):
             _finish_cancelled_job(job_dir, job_id)
-            return
+            return "cancelled"
         import traceback
         traceback.print_exc()
+        if _back_to_finished(job_id, "残りの絵は描けませんでした。" + image_errors.run_message(e)):
+            _add_log(job_id, "error", "描けなかった絵を描く途中で止まりました", str(e)[:300])
+            return
         try:
             rows_path = job_dir / "rows_progress.json"
             snap = load_json(rows_path, {"rows": []})
@@ -801,6 +844,12 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
         _add_log(job_id, "error", "パイプライン実行エラー", str(e)[:300])
 
 
+def _staff_project(project_id: str):
+    """スタッフの画面で使う案件。試しの図解の案件は、番号を渡されても使わない（図解の入口と同じく、案件なしとして扱う）。"""
+    project = material_store.get_project(OUTPUT_ROOT, project_id)
+    return None if project.get("trial") else project
+
+
 # ====== ルート ======
 @app.route("/")
 @login_required
@@ -812,10 +861,11 @@ def index():
     project_id = request.args.get("project_id", "")
     if project_id:
         try:
-            selected_project = material_store.get_project(OUTPUT_ROOT, project_id)
-            if selected_channel and selected_channel != selected_project["source_channel_id"]:
-                return "案件とチャンネルが一致しません", 409
-            selected_channel = selected_project["source_channel_id"]
+            selected_project = _staff_project(project_id)
+            if selected_project:
+                if selected_channel and selected_channel != selected_project["source_channel_id"]:
+                    return "案件とチャンネルが一致しません", 409
+                selected_channel = selected_project["source_channel_id"]
         except ValueError as exc:
             return str(exc), 404
     past_jobs = []
@@ -834,7 +884,7 @@ def index():
             if manifest.get("tool") == "scene_fix" or d.name.startswith("scene_fix_"):
                 continue
             ch_id = manifest.get("channel_id", job_state.get("channel_id", ""))
-            if selected_channel and ch_id != selected_channel:
+            if selected_channel and ch_id != selected_channel or channel_diagrams.trial(job_state):
                 continue
             past_jobs.append({
                 "id": d.name,
@@ -1546,10 +1596,11 @@ def _start_job(start_key: str):
         return refused
     elif request.form.get("project_id"):
         try:
-            material_project = material_store.get_project(OUTPUT_ROOT, request.form["project_id"])
-            if material_project["source_channel_id"] != channel_id:
-                raise ValueError("案件とチャンネルが一致しません")
-            channel = dict(channel, defaults=material_project["profile"])
+            material_project = _staff_project(request.form["project_id"])
+            if material_project:
+                if material_project["source_channel_id"] != channel_id:
+                    raise ValueError("案件とチャンネルが一致しません")
+                channel = dict(channel, defaults=material_project["profile"])
         except ValueError as exc:
             return jsonify(error=str(exc)), 409
     channel_id = channel.get("id", "default")
@@ -1613,19 +1664,22 @@ def _start_job(start_key: str):
         max_diagrams = 150
     max_diagrams = max(1, min(max_diagrams, 300))
 
+    engine_settings = channel_diagrams.overrides(options)  # ロシアの標準の図解だけ。ほかは空
     if diagram:
         # Use the saved channel configuration even if the browser still has older controls.
-        provider = defaults["provider"]
-        openai_model = resolve_openai_image_model(defaults.get("openai_image_model"))
-        openai_quality = _initial_openai_quality(openai_model, defaults)
+        look = dict(defaults, **engine_settings)
+        provider = look["provider"]
+        openai_model = resolve_openai_image_model(look.get("openai_image_model"))
+        openai_quality = _initial_openai_quality(openai_model, look)
         gemini_opts = gemini_options()
-        worldview_on = bool(defaults.get("worldview_mode"))
-        worldview_desc = defaults.get("worldview_desc", "") if worldview_on else ""
-        reference = defaults.get("character_ref")
+        style_preset = engine_settings.get("style_preset", style_preset)
+        worldview_on = bool(look.get("worldview_mode"))
+        worldview_desc = look.get("worldview_desc", "") if worldview_on else ""
+        reference = look.get("character_ref")
         character_ref_path = str(PROJECT_ROOT / reference) if worldview_on and reference else ""
         route_mode, max_diagrams = "auto", options["target_count"]
         web_image_count, auto_web_photos = 0, False
-        skip_decorative = bool(defaults.get("skip_decorative"))
+        skip_decorative = bool(look.get("skip_decorative"))
         # No automatic paid redraws in diagram mode.
         verify_diagrams = False
 
@@ -1662,7 +1716,8 @@ def _start_job(start_key: str):
                 if not prebuilt_chapters:
                     return jsonify({"error": ".docx から本文を抽出できませんでした"}), 400
             except Exception as e:
-                return jsonify({"error": f".docx の解析に失敗: {str(e)[:120]}"}), 400
+                logging.warning("A .docx could not be read: %s", type(e).__name__)
+                return jsonify({"error": "この .docx を開けませんでした。Word で開けるかを確かめて保存し直すか、本文を貼り付けてください。"}), 400
         else:
             decoded = decode_text(raw)
             if decoded is None:
@@ -1699,13 +1754,16 @@ def _start_job(start_key: str):
     user_instructions = request.form.get("user_instructions", "").strip()
     if diagram:
         concurrency = max(1, min(int(defaults.get("concurrency", 2)), 4))
-        user_instructions = defaults.get("user_instructions", "").strip()
+        user_instructions = look.get("user_instructions", "").strip()
         if not material_project:
-            card = request.form.get("card", "")
-            title = request.form.get("title", "").strip() or title_override or manuscript_text.strip().splitlines()[0][:52]
+            trial = bool(options.get("trial"))
+            card = "" if trial else request.form.get("card", "")  # 試しの回は、スタッフのカードに結び付けない
+            title = request.form.get("title", "").strip() or title_override
             try:
                 material_project = material_store.create_project(
-                    OUTPUT_ROOT, options["channel"], title, defaults, "https://trello.com/c/" + card if card else "")
+                    OUTPUT_ROOT, options["channel"], title or manuscript_text.strip().splitlines()[0][:52], defaults,
+                    "https://trello.com/c/" + card if card else "",
+                    untitled=not title and channel_diagrams.by_engine({"diagram_options": options}), trial=trial)
                 if material_project["profile"] != dict(defaults, coverage_mode="scene"):
                     return jsonify(error="案件の設定が更新されました。画面を再読み込みしてください。"), 409
             except ValueError as exc:
@@ -1714,8 +1772,15 @@ def _start_job(start_key: str):
         user_instructions = (channel.get("defaults", {}) or {}).get("user_instructions", "").strip()
     # この回の画像の指示（原稿入力の「画像の指示」・2026-12-09 図解スタジオと同じ）。チャンネル・案件の品質指示を
     # 消さずに先頭へ置き、優先させる。1枚の作り直しの指示は先頭1,000字を使うので、先頭なら必ず残る。
-    extra_instructions = _combine_extra_instructions(request.form.get("extra_instructions", ""), "")
-    user_instructions = _combine_extra_instructions(extra_instructions, user_instructions)
+    extra_instructions = request.form.get("extra_instructions", "")
+    if channel_diagrams.by_engine({"diagram_options": diagram and options}):  # 図解スタジオと同じく、書いたとおりに渡す
+        extra_instructions = extra_instructions.strip()
+        written = len(extra_instructions.replace("\r\n", "\n"))  # 送られてくる改行は2文字。画面での見た目どおりに数える
+        if written > channel_diagrams.ENGINE_HINT_MAX:
+            return jsonify(error=f"「今回の画像の指示」は{channel_diagrams.ENGINE_HINT_MAX:,}字までです（いま{written:,}字）。"), 400
+    else:
+        extra_instructions = _combine_extra_instructions(extra_instructions, "")
+    user_instructions = extra_instructions if user_instructions == "" else _combine_extra_instructions(extra_instructions, user_instructions)
 
     job_id = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secrets.token_hex(3)
     job_dir = OUTPUT_DIR / job_id
@@ -1727,7 +1792,7 @@ def _start_job(start_key: str):
             shutil.rmtree(job_dir, ignore_errors=True)
             return jsonify(error="この案件は削除されました。原稿を控えてから、制作履歴の「新しく作る」で作り直してください。"), 409
         context["generation_settings"] = dict(
-            provider=provider, openai_image_model=openai_model, openai_quality=openai_quality,
+            engine_settings, provider=provider, openai_image_model=openai_model, openai_quality=openai_quality,
             style_preset=style_preset, worldview_desc=worldview_desc, worldview_mode=worldview_on,
             style_lock=bool(defaults.get("style_lock")) and bool(worldview_desc),
             character_ref=defaults.get("character_ref", "") if worldview_on else "",
@@ -1812,7 +1877,7 @@ def _build_resume_args(job_id: str):
     job_dir = _safe_job_dir(job_id)
     if not job_dir or not job_dir.exists():
         return None, "ジョブのデータがサーバー上にありません（再デプロイ等で消えた可能性）"
-    if (job_dir / "manifest.json").exists():
+    if (job_dir / "manifest.json").exists() and not _get_job_state(job_id).get("ai_missing"):
         return None, "このジョブは完了済みです（再開は不要）"
     manuscript_path = job_dir / "manuscript.txt"
     if not manuscript_path.exists():
@@ -1892,7 +1957,10 @@ def _build_resume_args(job_id: str):
     return args, None
 
 
-def _resume_job(job_id: str, note: str, only=frozenset({"error", "failed", "interrupted", "cancelled"}), **extra):
+_STOPPED = frozenset({"error", "failed", "interrupted", "cancelled"})
+
+
+def _resume_job(job_id: str, note: str, only=_STOPPED, **extra):
     """止まった回の続きを始める。戻り値は (エラー文, HTTP の状態)。始められたら (None, 200)。
 
     画面の「残りの生成を再開」と、再起動の後の自動の再開（restart_followup.py）が同じ道を通る。
@@ -1904,6 +1972,8 @@ def _resume_job(job_id: str, note: str, only=frozenset({"error", "failed", "inte
             active = job_id == _RUNNING["job_id"] or job_id in _QUEUE
         if active or state.get("status") not in only:
             return "実行中・待機中・完了済み、または状態未確認のため再開できません。画面を更新してください", 409
+        if production_history.retired(OUTPUT_DIR / job_id):  # 押した要求が待つ間に、公開から30日の片付けが終わった
+            return "公開後の画像整理を開始した案件です。設定・指示の履歴を開いてください。", 410
         if _REDRAWING[job_id] > 0:
             return "この回の画像を1枚作り直している途中です。終わってから、もう一度押してください", 409
         if material_store.storage_status(OUTPUT_ROOT)["level"] == "full":
@@ -1915,13 +1985,28 @@ def _resume_job(job_id: str, note: str, only=frozenset({"error", "failed", "inte
             err = "この回の記録を読めないため、再開できません。管理者に知らせてください"
         if err:
             return err, 400
+        only_missing = state.get("status") == "completed"  # 完成した回の、描けなかった絵だけを描く
+        if only_missing:
+            extra["ai_missing"] = 0
         # 前に「止める」を押した印も消す。残すと、順番待ちの間に再起動した時に「止めた回」と取り違える
         _set_job_state(job_id, status="queued", phase=0, message="再開の準備中...", percent=0, cancel_requested_at="", **extra)
         _add_log(job_id, "system", note)
         try:
+            if only_missing:
+                # 前の完成の記録は控えに回し、止まった回の続きと同じ道を通す（計画は残っているので、設計は変わらない）。
+                # 状態より後に動かす。間で落ちても、完成の記録がまだあるので、起動した時に完成した回へ戻る
+                import russia_diagram
+                done = OUTPUT_DIR / job_id / "manifest.json"
+                if done.exists():
+                    os.replace(done, done.with_name(russia_diagram.BEFORE))
             threading.Thread(target=_run_pipeline_thread, args=args, daemon=True).start()
         except Exception:
-            _set_job_state(job_id, status="interrupted", message="再開を開始できませんでした。保存済みの素材は保持しています")
+            from job_recovery import finished_state
+            kept = finished_state(OUTPUT_DIR / job_id)  # 控えに回せなかった時は、完成の記録がそのまま残っている
+            if kept:
+                _set_job_state(job_id, **kept)
+            elif not _back_to_finished(job_id, "残りの絵を描き始められませんでした。"):
+                _set_job_state(job_id, status="interrupted", message="再開を開始できませんでした。保存済みの素材は保持しています")
             return "再開を開始できませんでした。画面を更新してください", 503
     return None, 200
 
@@ -1929,9 +2014,13 @@ def _resume_job(job_id: str, note: str, only=frozenset({"error", "failed", "inte
 @app.route("/api/resume/<job_id>", methods=["POST"])
 @login_required
 def api_resume(job_id):
-    """途中で止まったジョブを再開する（完了済みの成果物はスキップして残りだけ実行）。"""
+    """途中で止まったジョブを再開する（完了済みの成果物はスキップして残りだけ実行）。
+
+    図解スタジオと同じ作り方の回は、完了した後も、描けなかった絵だけを同じ設計で描ける。
+    """
     # 人が再開した回は、もう一度再起動で止まっても、また1度だけ自動で続きを始める
-    err, code = _resume_job(job_id, "再開リクエストを受け付けました（完了済みの成果物は再利用します）", auto_resumed_at="")
+    only = _STOPPED | ({"completed"} if _get_job_state(job_id).get("ai_missing") else set())
+    err, code = _resume_job(job_id, "再開リクエストを受け付けました（完了済みの成果物は再利用します）", only, auto_resumed_at="")
     if err:
         return jsonify({"error": err}), code
     return jsonify({"ok": True, "job_id": job_id, "redirect": f"/progress/{job_id}"})
@@ -2028,7 +2117,13 @@ def progress_page(job_id):
     channel_id = (state or {}).get("channel_id") or (manifest or {}).get("channel_id")
     if not session.get("material_csrf"):
         session["material_csrf"] = secrets.token_urlsafe(32)
+    here = channel_diagrams.switched(sys.modules[__name__])
     return render_template("progress.html", job_id=job_id, material_csrf=session["material_csrf"],
+                           diagram_mode=bool((state or {}).get("diagram_options") or (manifest or {}).get("diagram_options")),
+                           by_zukai=channel_diagrams.by_engine(state) or channel_diagrams.by_engine(manifest),
+                           # 図解スタジオと同じ作り方の回だけ：この回の原稿と設定で、新しい回を作る入口
+                           again_href=("/materials/diagram?channel=russia" + ("" if here else "&here=1") + "&from=" + job_id
+                                       if channel_diagrams.by_engine(state) and (here or channel_diagrams.trial(state)) else ""),
                            google_sheets_client_id=google_client_id(),
                            material_supported=channel_id in material_store.ALIASES,
                            material_channel=material_store.ALIASES.get(channel_id, ""))
@@ -2047,6 +2142,11 @@ def api_status(job_id):
     if state.get("status") == "interrupted":
         import restart_followup
         response["resuming_soon"] = restart_followup.coming_soon(sys.modules[__name__], state)
+    if state.get("status") == "completed" and state.get("ai_missing"):
+        made = material_store.load_library(OUTPUT_DIR / job_id)["candidates"]
+        if not any(row.get("variant_error") or not (row.get("filename") or made.get(str(row.get("no"))))
+                   for row in material_store.source_rows(OUTPUT_DIR / job_id)):
+            response["ai_missing"] = 0  # 描けなかった場面は、素材選びで作り直し終えている。もう一度描かせない
     return jsonify(response)
 
 
@@ -2244,7 +2344,7 @@ def compare_jobs():
                 continue
             m = load_json(d / "manifest.json", {})
             s = load_json(d / "job.json", {})
-            if not m and not s:
+            if not m and not s or channel_diagrams.trial(s) or channel_diagrams.trial(m):
                 continue
             recent.append({"id": d.name, "title": m.get("title") or s.get("title") or d.name,
                            "channel": m.get("channel_id") or s.get("channel_id") or ""})
@@ -2330,6 +2430,9 @@ def api_delete_job(job_id):
 
 def _finish_cancelled_job(job_dir, job_id: str) -> None:
     """止めた回の後始末：作りかけの行を「中止」にし、状態を cancelled に（再開できる）。"""
+    if _back_to_finished(job_id, "残りの絵は、途中で止めました。"):
+        _add_log(job_id, "system", "利用者の操作で生成を止めました")
+        return
     done = {}
     try:
         rows_path = job_dir / "rows_progress.json"
@@ -2847,6 +2950,12 @@ def api_regenerate(job_id, no):
     job_dir = OUTPUT_DIR / job_id
     if not job_dir.exists():
         return jsonify({"error": "ジョブのデータがサーバー上にありません（再デプロイ等で消えた可能性）。お手数ですが再生成してください。"}), 404
+    records = [load_json(job_dir / name, {}) for name in ("job.json", "manifest.json")]
+    chosen = request.form.get("force_route") or request.form.get("diagram_edit") == "1"
+    if any(map(channel_diagrams.by_engine, records)) or not chosen and any(r.get("diagram_options") for r in records):
+        # 図解モードの回には、文ごとの指示文が無い。種類も設計も選ばない「再生成」は必ず「見つかりません」になり、
+        # 描けている場面にも失敗の印が付いていた。図解スタジオと同じ作り方の回は、描き方が別なのでここでは直さない
+        return jsonify({"error": "図解モードの回は、「候補を比較・採用する」の画面で直してください。"}), 409
     if refused := _no_room():
         return refused
     _preserve_before_regen(job_dir, no)

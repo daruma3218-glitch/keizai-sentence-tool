@@ -54,7 +54,8 @@
       const groups = (state?.plan || []).filter(group => group.named), count = Object.keys(state?.sources || {}).length;
       const open = groups.filter(group => !group.nos.some(doneScene)).length;
       const copy = descriptions(rows().flatMap(row => notes(row.no)));
-      entry.hidden = !state && !failed;
+      // 出典を読み込めないチャンネルでは、写せる出典がある時だけ出す（押す所の無い欄が残っていた）
+      entry.hidden = !failed && (!state || !state.supported && !state.working && !count && !copy.length);
       $('citation-summary').textContent = status() || (state?.status === 'none' ? '原稿スタジオの出典を読み込むと、場面ごとに選んで編集指示へ入れられます。' :
         '出典 ' + count + '件。出典が要りそうな所 ' + groups.length + 'か所のうち、未記入 ' + open + 'か所。');
       entry.dataset.open = open;

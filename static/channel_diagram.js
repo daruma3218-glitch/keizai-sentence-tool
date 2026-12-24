@@ -30,8 +30,11 @@
     read.disabled = true;
     status.textContent = '原稿を確認中…';
     try {
-      const resource = choice.hidden ? '' : '?resource=' + encodeURIComponent(choice.value);
-      const response = await Studio.api('/api/material-projects/' + form.elements.project_id.value + '/trello-source' + resource);
+      // 案件がまだ無いカードは、チャンネルとカードの番号で読む
+      const project = form.elements.project_id?.value, query = new URLSearchParams(
+        project ? {} : {channel:form.elements.channel_id.value, card:form.elements.card.value});
+      if (!choice.hidden) query.set('resource', choice.value);
+      const response = await Studio.api((project ? '/api/material-projects/' + project + '/trello-source' : '/api/material-trello-source') + '?' + query);
       if (!response.ok) throw new Error(response.error);
       if (response.manuscript && response.text) {
         if (text.value.trim() || file.files.length) throw new Error('入力した原稿を残しました。');
@@ -49,24 +52,45 @@
       read.disabled = false;
     }
   });
+  // 前回の画像の指示（このブラウザー・チャンネルごと。素材をまとめて作る画面と同じ置き場所・使えない環境では何もしない）
+  const hint = form.elements.extra_instructions, lastHint = document.getElementById('last-hint');
+  const hintKey = 'sozai.lastInstructions.v1.' + form.elements.channel_id?.value;
+  const last = () => { try { return localStorage.getItem(hintKey) || ''; } catch (_) { return ''; } };
+  const offerHint = () => {
+    if (!lastHint) return;
+    lastHint.hidden = !last() || last() === hint.value.trim();
+    lastHint.title = last();
+  };
+  document.getElementById('restore-hint')?.addEventListener('click', () => { hint.value = last(); offerHint(); hint.focus(); });
+  // 1か所あたりの最大の枚数。型違いは、チャンネルによって2案か、2〜3案
+  const modes = form.elements.candidate_mode;
+  const perPlace = () => Number(Array.from(modes).find(item => item.checked).dataset.images);
   const update = () => {
-    const n = form.elements.candidate_mode.value === 'single' ? 1 : 2;
+    const n = perPlace();
+    offerHint();
     count.max = Math.floor(Number(form.dataset.limit) / n);
     estimate.textContent = count.validity.valid
-      ? '最大 ' + (Number(count.value) * n) + ' 枚（' + count.value + 'か所 × ' + n + '案）'
+      ? '最大 ' + (Number(count.value) * n) + ' 枚（' + count.value + 'か所 × ' + (n === 3 ? '2〜3' : n) + '案）'
       : '箇所数を1〜' + count.max + 'の範囲で指定してください。';
     text.setCustomValidity(file.files.length && text.value.trim() ? '貼り付けとファイルのどちらか一方を選んでください。'
       : !file.files.length && text.value.trim().length < 100 ? '100文字以上の原稿かファイルが必要です。' : '');
   };
-  form.addEventListener('input', update);
+  let wanted = 0;  // 上限に合わせて減らす前の箇所数。案の出し方を戻したら、この数へ戻す（数を打ち直したら忘れる）
+  form.addEventListener('input', event => {
+    if (event.target === count) wanted = 0;
+    update();
+  });
   form.addEventListener('change', event => {
     update();
-    if (event.target.name === 'candidate_mode' && count.validity.rangeOverflow) {
-      count.value = count.max;
-      update();
-    }
+    if (event.target.name !== 'candidate_mode') return;
+    if (count.validity.rangeOverflow) wanted ||= Number(count.value);
+    if (!wanted) return;
+    count.value = Math.min(wanted, Number(count.max));
+    if (wanted <= Number(count.max)) wanted = 0;
+    update();
   });
   update();
+  if (read?.dataset.auto && !text.value.trim() && !file.files.length) read.click();  // 図解スタジオと同じ：カードから開いたら、原稿を入れておく
   // 同じ内容のまま押し直しても、同じ回が2つできないようにする番号。部品が届かなかった時は、番号なしで今までどおり送る
   const startKeys = window.StartKey ? StartKey.create() : {of: () => '', clear() {}};
   window.addEventListener('pageshow', event => {
@@ -87,6 +111,9 @@
       const body = new FormData(form);
       body.set('start_key', startKeys.of(body));
       const data = await Studio.api('/start', {method:'POST', body});
+      if (hint?.value.trim()) {
+        try { localStorage.setItem(hintKey, hint.value.trim()); } catch (_) { /* 覚えられなくても生成は続ける */ }
+      }
       location.assign(data.redirect);
     } catch (error) {
       errorBox.textContent = error.message;

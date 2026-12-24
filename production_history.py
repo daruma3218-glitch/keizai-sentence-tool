@@ -460,10 +460,17 @@ def remember_regeneration(d, no, text, route, diagram, target, fields=None):
         write(log, json.dumps(rows, ensure_ascii=False).encode())
 
 
+def on_trial(d):
+    """A run made from the trial entrance. It stays out of the list and still opens by its number."""
+    return bool((read(d / "job.json", {}).get("diagram_options") or {}).get("trial"))
+
+
 def header(d, diagram):
     context = read(d / ("request.json" if diagram else "material_context.json"), {})
     job = read(d / "job.json", {})
     title = context.get("title") or job.get("title") or read(d / "manifest.json", {}).get("title") or d.name
+    if (own := job.get("diagram_title")) and own != title:  # 1本を章ごとに作る図解は、この回の題も出す
+        title += "｜" + own
     channel = "russia" if diagram else context.get("channel_id", job.get("channel_id", ""))
     name = {"otona": "大人の学び直しTV", "economy": "カラクリ経済学", "russia": "ロシア解体新書",
             "china": "中国社会紀行", "success": "成功の法則"}.get(channel, channel)
@@ -577,7 +584,8 @@ def install(app, login_required, output_dir, *, diagram):
         entries, skipped = [], 0
         for d in folders(output_dir()):
             try:
-                entries.append(header(d, diagram))
+                if not on_trial(d):
+                    entries.append(header(d, diagram))
             except (TypeError, ValueError, AttributeError, OSError):
                 skipped += 1
         return page(entries=entries, skipped=skipped)

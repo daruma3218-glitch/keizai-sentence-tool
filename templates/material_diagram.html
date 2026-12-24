@@ -5,9 +5,9 @@
   <title>図解モード｜素材スタジオ</title>
   {% include '_studio_icons.html' %}
   <link rel="stylesheet" href="{{ url_for('static', filename='material_diagram.css', v='20261215') }}">
-  <script src="{{ url_for('static', filename='material_diagram.js', v='20261224') }}" defer></script>
+  <script src="{{ url_for('static', filename='material_diagram.js', v='20261225') }}" defer></script>
 </head>
-<body class="diagram-workspace">
+<body class="diagram-workspace"{% if russia_diagrams_here() %} data-new-here="1"{% endif %}>
   <header class="diagram-bar">
     <a class="diagram-brand" href="/materials?channel=russia"><img src="/static/brand/favicon.svg?v=20261016" width="29" height="29" alt="">素材スタジオ</a>
     <h1>図解モード</h1>
@@ -21,7 +21,7 @@
   <main>
     <div id="diagram-help" role="status">
       <div><strong id="diagram-status">図解を読み込んでいます…</strong>
-        <p>図解スタジオに保存しているデータをそのまま使います。</p>
+        <p>{{ '以前に図解スタジオで作った図解です。新しい図解は「新しく作る」から、この素材スタジオで作ります。' if russia_diagrams_here() else '図解スタジオに保存しているデータをそのまま使います。' }}</p>
         <div id="diagram-recovery" hidden>
           <p>図解のログインが必要な場合は「図解を直接開く」からログインし、この画面に戻って再読み込みしてください。</p>
           <a id="diagram-signin" href="{{ frame_src }}" target="_blank" rel="noopener noreferrer">図解を直接開く ↗</a>

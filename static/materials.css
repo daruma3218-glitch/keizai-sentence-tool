@@ -314,6 +314,8 @@ body:has(dialog[open]){overflow:hidden}
 .quick-image-buttons { display:flex; flex-wrap:wrap; gap:6px; }
 .quick-image-buttons .button { display:inline-flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; width:auto; min-height:44px; padding:5px 10px; font-size:.88rem; line-height:1.35; }
 .quick-image-buttons [data-type] { color:#1a6254; border-color:#8db5a9; }
+.operation-status a { font-weight:700; text-decoration:underline; text-underline-offset:4px; }
+.quick-image-buttons .recommended { background:#e1f1ea; border-color:#087f73; box-shadow:inset 0 0 0 1px #087f73; }
 .quick-image-buttons small { display:block; color:#54655d; font-size:.72rem; }
 .image-sequence-tools { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
 .image-sequence-tools:empty { display:none; }
@@ -407,3 +409,19 @@ body:has(dialog[open]){overflow:hidden}
 .candidate-review[data-tone="attention"]{background:#fdf1df;color:#7a4300}
 .candidate-review[data-tone="neutral"]{background:#f1f3f2;color:#5b6a62}
 .review-pane .candidate-review{margin:8px 0 0;font-size:13px}
+/* 1本を章ごとに作る図解（2026-12-24）：回の題・同じ案件の回・書き出しの最初の番号 */
+.own-title{display:block;margin-top:2px;font-size:.88em;font-weight:500;color:#486159}
+.chapter-jobs{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:14px}
+.chapter-jobs a{max-width:100%;padding:4px 12px;border:1px solid #bcd3ca;border-radius:16px;background:#fff;font-size:13px;overflow-wrap:anywhere}
+.chapter-jobs a:hover{background:#eaf6f0}
+.chapter-jobs a[aria-current]{background:#e1f1ea;border-color:#087f73;font-weight:700}
+.chapter-jobs .next-chapter{border-style:dashed;color:#087f73}
+.chapter-jobs a[title]{display:flex;align-items:baseline;gap:8px;max-width:min(100%,370px)}
+.chapter-jobs a>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chapter-jobs small{flex-shrink:0;font-weight:400;color:#52665c}
+#export-why:empty{display:none}
+.review-footer #review-notes{grid-column:1/-1;margin:0;max-height:5.3em;overflow-y:auto}
+#export-numbers{margin:12px 0 14px;padding:12px 14px;border-radius:10px;background:#eef6f3}
+#export-numbers label{display:inline;margin-right:9px;font-weight:700}
+#export-numbers input{width:8em;font-size:16px}
+#export-numbers .hint{margin-top:8px}

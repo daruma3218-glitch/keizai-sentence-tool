@@ -139,7 +139,9 @@ def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all")
                 edit_note = scene_note or (library["edit_notes"].get(candidate["id"], "") if candidate and mode == "image" else "")
                 number = store.image_number(row["no"], index)
                 filename = store.adopted_filename(number, path, len(ids))
-                rows.append({"source_no": no, "adopted_filename": filename,
+                # 書き出しで最初の番号を決めた回は、採用ZIPの画像と同じ番号で見せる（values の番号は、メモとの照らし合わせに使う）
+                shown = str(library["table_start"] + int(row["no"]) - 1) + store.table_mark(index, len(ids)) if library.get("table_start") else number
+                rows.append({"source_no": no, "adopted_filename": filename, "shown": shown,
                              "license": (candidate or {}).get("license", row.get("license", "")),
                              "values": [number, "", "", discussions.get(str(number), ""), row.get("sentence", ""), edit_note, scene.status,
                                          DISPLAY.get(mode, mode), row.get("chapter_title") or chapter,
@@ -148,8 +150,8 @@ def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all")
         context = store.read(d / "material_context.json", {}) or {}
         manifest = store.read(d / "manifest.json", {}) or {}
         state = store.read(d / "job.json", {}) or {}
-    title = text(context.get("title") or manifest.get("title") or state.get("title_override") or d.name)
-    return title, rows
+    title, own_title = store.job_titles(context, manifest, state)
+    return text("　".join(filter(None, (title, own_title))) or d.name), rows
 
 
 def review_csv(job_dir, comments="all"):
@@ -159,7 +161,7 @@ def review_csv(job_dir, comments="all"):
     # CSV cannot embed images; the preview cell explains the usable link column.
     writer.writerow(HEADERS)
     for row in rows:
-        values = list(row["values"])
+        values = [row["shown"], *row["values"][1:]]
         values[1] = "画像URLから開く" if values[HEADERS.index("画像URL")] else ""
         writer.writerow([csv_text(value) for value in values])
     return title, ("\ufeff" + stream.getvalue()).encode("utf-8")
@@ -227,7 +229,7 @@ def write_workbook(job_dir, destination, comments="all"):
     try:
         for index, row in enumerate(rows, 2):
             sheet.row_dimensions[index].height = 126
-            for column, value in enumerate(row["values"], 1):
+            for column, value in enumerate([row["shown"], *row["values"][1:]], 1):
                 literal = text(value)
                 # Excel truncates strings over 32,767 characters. Keep long conversations in this workbook.
                 if column == HEADERS.index("スタジオのコメント") + 1 and len(literal.encode("utf-16-le")) > 65534:
@@ -237,11 +239,11 @@ def write_workbook(job_dir, destination, comments="all"):
                         continuation.column_dimensions["C"].width = 80
                     parts = [literal[n:n+16000] for n in range(0, len(literal), 16000)]
                     for number, part in enumerate(parts, 1):
-                        continuation.append([str(row["values"][0]), str(number), part])
+                        continuation.append([str(row["shown"]), str(number), part])
                         detail = continuation.cell(continuation.max_row, 3)
                         detail.data_type = "s"
                         detail.alignment = Alignment(vertical="top", wrap_text=True)
-                    literal = "全文は「コメントの続き」シートの場面 " + str(row["values"][0]) + " をご覧ください。"
+                    literal = "全文は「コメントの続き」シートの場面 " + str(row["shown"]) + " をご覧ください。"
                 cell = sheet.cell(index, column, literal)
                 cell.data_type = "s"  # Manuscripts beginning with '=' are not formulas.
                 if column == 1:

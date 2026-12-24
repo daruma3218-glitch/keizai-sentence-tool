@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+import image_errors
 from utils import get_anthropic_client, save_json, load_json, SNAPSHOT_IO_LOCK
 from splitter import split_manuscript
 from prompter import generate_all_prompts, CLAUDE_MODEL as PROMPTER_MODEL
@@ -175,7 +176,7 @@ class SentencePipeline:
         self.progress_callback = progress_callback or (lambda phase, msg, pct: None)
         self.log_callback = log_callback or (lambda *a, **kw: None)
         self.item_callback = item_callback or (lambda info: None)
-        self.title_callback = title_callback or (lambda title: None)
+        self.title_callback = title_callback or (lambda title, **more: None)
 
         self.images_dir = self.output_dir / "images"
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -504,8 +505,7 @@ class SentencePipeline:
         """保存先の空きが無くなったら、残りを「描けなかった」で終えず、再開できる形で止める（2026-12-23）。"""
         from image_files import STORAGE_FULL
         if any(r.get("error") == STORAGE_FULL for r in results):
-            raise RuntimeError("保存先の空きが無くなったため、画像づくりを止めました。できた絵は残っています。"
-                               "管理者に知らせて、空きができてから「残りの生成を再開」を押してください。")
+            raise RuntimeError(image_errors.NO_ROOM)
 
     def _wait_or_stop(self, wait_a_moment, seconds) -> bool:
         """wait_a_moment(秒) が真を返すまで待つ。止めた回はすぐ抜ける。戻り値は、待っていた物が終わったか。"""
@@ -815,7 +815,6 @@ class SentencePipeline:
         以前は1回失敗するとそのまま「生成失敗」で残り、終わった後に人が1枚ずつ作り直していた。
         安全の決まりで断られた絵・鍵や上限の問題は、描き直しても同じなので対象にしない。
         """
-        import image_errors
         by_no = {t["index"]: t for t in targets}
         again = {r["index"]: r for r in results
                  if not r.get("success") and r.get("index") in by_no and image_errors.brief(r.get("error"))}

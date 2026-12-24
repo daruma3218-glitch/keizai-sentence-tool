@@ -1,5 +1,7 @@
-import threading
 import json
+from pathlib import Path
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -25,7 +27,6 @@ def test_first_log_after_restart_appends_to_saved_history(tmp_path, monkeypatch)
 
 
 def test_brief_sharing_error_during_read_does_not_hide_existing_state(tmp_path, monkeypatch):
-    from pathlib import Path
     from utils import load_json
     path = tmp_path / "job.json"
     store.save(path, {"status": "interrupted"})
@@ -95,6 +96,65 @@ def test_new_job_can_resume_if_its_thread_cannot_start(tmp_path, monkeypatch):
     assert (tmp_path / data["job_id"] / "manuscript.txt").read_text(encoding="utf-8") == user_text
     args, error = appmod._build_resume_args(data["job_id"])
     assert not error and args[1] == user_text
+
+
+def test_leftovers_of_a_killed_process_are_cleared_but_nothing_else(tmp_path):
+    """書きかけが残ると、控えと30日の片付けが「書き込み中」とみなし、その回をずっと見送る（2026-12-24）。"""
+    import os
+    from image_files import save_png_atomic
+    from PIL import Image
+    folder = saved(tmp_path, "20261201_100000_aaaaaa", {"status": "completed"})
+    (folder / "images").mkdir()
+    (folder / "material_assets").mkdir()
+    hexed = "0123456789abcdef" * 2
+    left = [folder / ".variant-ab12_z9q" / "request-1" / "1.png", folder / ".jab12_z9q", folder / "images" / f".7.png.{hexed}.tmp",
+            folder / "material_assets" / f"{hexed}.tmp", folder / "images" / ".3.png.c7nrw20c.tmp", folder / "thumbs" / "3_png_w480.tmp",
+            folder / "material_assets" / f".sealed-{hexed}", folder / "material_operations" / "request-1" / f".verified-{hexed}"]
+    kept = [folder / "images" / "7.png", folder / "manuscript.txt", folder / "images" / ".7.png.tmp", folder / "notes.tmp",
+            folder / ".variants", folder / "material_assets" / (hexed * 2 + ".png"), tmp_path / f"{hexed}.tmp", folder / "job.json"]
+    for path in [*left, *kept]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.name != "job.json":
+            path.write_bytes(b"x")
+    fresh = folder / "images" / f".8.png.{hexed}.tmp"
+    fresh.write_bytes(b"x")
+    # まとめる作業の書きかけは、元の古い画像と同じ更新時刻を持つ。いま作っている物を、時刻だけ見て消さない
+    link = folder / "material_assets" / f".sealed-{hexed[::-1]}"
+    link.write_bytes(b"x")
+    os.utime(link, (1, 1))
+    assert job_recovery.clear_leftovers(tmp_path, link.lstat().st_ctime - 3600) == 0 and link.exists()
+    link.unlink()
+    started = 2_000_000_000
+    os.utime(fresh, (started, started))  # このプロセスが、いま書いている物
+    assert job_recovery.clear_leftovers(tmp_path, started) == len(left)
+    assert not any(path.exists() for path in left) and not (folder / ".variant-ab12_z9q").exists()
+    assert all(path.exists() for path in [*kept, fresh])
+    assert job_recovery.clear_leftovers(tmp_path / "nothing", started) == 0
+    # 名前の形は、書く側が実際に付ける物と同じ
+    seen = []
+    real = os.replace
+
+    def note(source, target):
+        seen.append(str(source))
+        return real(source, target)
+    import material_archive
+    import russia_map_renderer
+    same = [folder / "material_assets" / f"{name}.png" for name in ("one", "two")]
+    for path in same:
+        path.write_bytes(b"same picture")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "replace", note)
+        patch.setattr(russia_map_renderer, "render_map", lambda *a: (Image.new("RGB", (8, 8)), {}))
+        patch.setattr(appmod, "OUTPUT_DIR", tmp_path)
+        patch.setattr(appmod, "APP_PASSWORD", "")
+        store.save(folder / "job.json", {"status": "completed"})
+        with Image.new("RGB", (8, 8)) as image:
+            save_png_atomic(image, folder / "images" / "9.png")
+        assert russia_map_renderer.render_map_file({}, folder / "images" / "3.png")[0]
+        assert material_archive.relink(*same, store.digest(same[0]), time.time() + 60)
+        assert appmod.app.test_client().get(f"/thumb/{folder.name}/9.png").status_code == 200
+    names = [Path(path).name for path in seen]
+    assert len(names) == 5 and all(job_recovery._LEFT.fullmatch(name) for name in names), names
 
 
 def worker(root):

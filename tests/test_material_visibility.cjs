@@ -77,6 +77,41 @@ test('場面の番号と採用の順を区別する。ない番号で別の画�
   assert.ok(view.numberedScene(rows,lib,'19-2').error);
 });
 
+test('書き出しの番号を決めた回は、表の番号でも場面を開ける', () => {
+  const rows = [1, 2, 3].map(no => ({no})), lib = {selections:{2:'a'}, additional_selections:{2:['b']}, candidates:{2:[{id:'a'}, {id:'b'}]}};
+  const open = (input, first) => { const {row, id, error} = view.numberedScene(rows, lib, input, first); return error ? null : [row.no, id]; };
+  assert.deepEqual(open('24', 23), [2, undefined]);
+  assert.deepEqual(open('24b', 23), [2, 'b']);
+  assert.deepEqual(open('024Ａ', 23), [2, 'a']);
+  assert.deepEqual(open('2-2', 23), [2, 'b']);  // 画面の番号は、今までどおり
+  assert.deepEqual(open('2', 2), [2, undefined]);  // どちらにも読める時は、画面の番号
+  assert.deepEqual(open('4', 2), [3, undefined]);
+  for (const wrong of ['22', '26', '24c', '2b']) assert.equal(open(wrong, 23), null, wrong);
+  assert.deepEqual(open('2b'), [2, 'b']);
+  assert.equal(open('24'), null);
+});
+
+test('出典を読み込めないチャンネルでは、押す所の無い出典の欄を出さない', async () => {
+  const elements = new Map(), element = id => {
+    if (!elements.has(id)) elements.set(id, {hidden:false, textContent:'', dataset:{}, open:false, addEventListener() {}});
+    return elements.get(id);
+  };
+  const before = [global.document, global.Studio, global.MaterialCitations];
+  const at = async (state, notes = []) => {
+    elements.clear();
+    global.document = {getElementById:element};
+    global.Studio = {escape:String, api:async () => ({status:'none', message:'', working:false, sources:{}, suggested:{}, related:{}, plan:[], supported:false, ...state})};
+    delete require.cache[require.resolve('../static/material_citations.js')];
+    require('../static/material_citations.js');
+    await global.MaterialCitations.mount({base:'', rows:() => [{no:1}], notes:() => notes}).start();
+    return element('citation-entry').hidden ? null : [!element('citation-load').hidden, !element('citation-copy').hidden];
+  };
+  assert.equal(await at({}), null);
+  assert.deepEqual(await at({}, ['概要欄：財務省の統計']), [false, true]);  // 手で書いた出典は、写せる
+  assert.deepEqual(await at({supported:true}), [true, false]);
+  [global.document, global.Studio, global.MaterialCitations] = before;
+});
+
 test('自動の見直しの結果を、候補の札の言葉にする', () => {
   const of = (review, row = {}, label = '手直し案') => view.reviewOf({id:'a', label}, row, review ? {a:review} : {});
   assert.equal(of(null), null);  // 取り込み・左右反転など、見直していない候補

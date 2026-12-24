@@ -95,11 +95,12 @@
         {% if studio_channel %}
         <nav class="mb-4 flex flex-wrap gap-3 text-sm" aria-label="作り方">
           <strong aria-current="page">通常モード</strong>
-          {% if studio_channel == 'russia' and not (material_project and material_project.profile.style_id == 'sozai_classic') %}
+          {% set classic = studio_channel == 'russia' and material_project and material_project.profile.style_id == 'sozai_classic' %}
+          {% if studio_channel == 'russia' and not classic and not russia_diagrams_here() %}
           <a class="text-cyan-700 underline" href="/materials/diagram{% if material_project and material_project.trello_url %}?card={{ material_project.trello_url.split('/')[-1] }}{% endif %}" target="_blank" rel="noopener">図解モードで新しく作る ↗</a>
           <a class="text-cyan-700 underline" href="/materials/diagram/history" target="_blank" rel="noopener">過去の図解を編集 ↗</a>
           {% else %}
-          {% set diagram_channel = 'channel=' ~ studio_channel ~ ('&style_id=sozai_classic' if studio_channel == 'russia' else '') %}
+          {% set diagram_channel = 'channel=' ~ studio_channel ~ ('&style_id=sozai_classic' if classic else '') %}
           <a class="text-cyan-700 underline" href="/materials/diagram?{{ diagram_channel }}{% if material_project %}&amp;project_id={{ material_project.project_id }}{% endif %}" target="_blank" rel="noopener">図解モードで新しく作る ↗</a>
           <a class="text-cyan-700 underline" href="/materials/diagram/history?{{ diagram_channel }}" target="_blank" rel="noopener">過去の図解を編集 ↗</a>
           {% endif %}

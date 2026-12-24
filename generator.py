@@ -29,6 +29,7 @@ from PIL import Image
 from image_memory import effective_concurrency, image_operation, image_slot
 from image_transport import consume_openai_image, consume_gemini_image, before_gemini_image_body
 from image_files import NO_SPACE, STORAGE_FULL, save_png_atomic
+import image_errors
 import russia_materials
 import zukai_style
 from channel_styles import is_suasi_style
@@ -979,7 +980,7 @@ def _sync_generate_image_gemini(
             if isinstance(e, OSError) and e.errno in NO_SPACE:
                 return False, STORAGE_FULL
             err = str(e)
-            last_error = err[:200]
+            last_error = image_errors.short(err)
             if "429" in err or "RESOURCE_EXHAUSTED" in err:
                 time.sleep(min(10, 5 * (attempt + 1)))
                 continue
@@ -1072,9 +1073,11 @@ def _sync_generate_image_openai(
             if isinstance(e, OSError) and e.errno in NO_SPACE:
                 return False, STORAGE_FULL
             err = str(e)
-            last_error = err[:200]
+            last_error = image_errors.short(err)
             err_lower = err.lower()
-            if "429" in err or "rate" in err_lower or "limit" in err_lower:
+            if "429" in err or re.search(r"\brate\b|limit", err_lower):  # 「generate」の中の rate は数えない
+                if image_errors.lasting(last_error):
+                    return False, last_error  # 料金の上限など。待っても直らない
                 # レート制限。待ちすぎるとスレッドを長時間占有するので上限20秒。
                 time.sleep(min(20, 12 * (attempt + 1)))
                 continue

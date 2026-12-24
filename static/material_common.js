@@ -62,4 +62,8 @@ window.Studio = {
     return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   }
 };
+// 数の欄を選んだまま輪を回しても、数を変えない（画面を送るつもりで、箇所数や最初の番号が変わってしまう）
+document.addEventListener('wheel', event => {
+  if (event.target === document.activeElement && event.target.type === 'number') event.target.blur();
+}, {passive:true});
 document.querySelectorAll('[data-studio-status]').forEach(element => StudioStatus.apply(element, element.dataset.studioStatus));

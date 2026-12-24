@@ -1,6 +1,7 @@
 """Read-only index of studio projects and pre-existing sentence jobs."""
 from datetime import datetime, timedelta, timezone
 
+import channel_diagrams
 import material_store as store
 import production_history
 
@@ -54,8 +55,11 @@ def _number(value):
         return 0
 
 
-def index(module, channel_id):
-    """Do not bind legacy jobs, copy images, or start generation while browsing."""
+def index(module, channel_id, trials=False):
+    """Do not bind legacy jobs, copy images, or start generation while browsing.
+
+    試しの入口から作った図解の回は、trials=True の時だけ並べる（スタッフの一覧には出さない）。
+    """
     issues, projects, jobs = set(), [], []
     project_for_job = {}
     for path in (module.OUTPUT_ROOT / "material_projects").glob("*.json"):
@@ -71,7 +75,7 @@ def index(module, channel_id):
         project = {"project_id": project_id, "title": project.get("title") or "名称未設定の案件",
                    "source_channel_id": store.channel(channel_id)["source_id"],
                    "trello_url": project.get("trello_url", ""),
-                   "created_at": project.get("created_at", ""),
+                   "created_at": project.get("created_at", ""), "trial": bool(project.get("trial")),
                    "jobs": [item for item in ids if isinstance(item, str) and store.ID.fullmatch(item)]}
         projects.append(project)
         for job_id in project["jobs"]:
@@ -111,10 +115,11 @@ def index(module, channel_id):
         resumable = (status in {"error", "failed", "interrupted", "cancelled"}
                      and not paths[1].exists() and (folder / "manuscript.txt").is_file()
                      and str(paths[0]) not in issues)
+        title, own_title = store.job_titles(context, manifest, state, project)
         jobs.append({
-            "id": folder.name,
-            "title": (context.get("title") or manifest.get("title") or state.get("title") or
-                      state.get("title_override") or project.get("title") or folder.name),
+            "id": folder.name, "title": title or folder.name, "own_title": own_title,
+            "by_chapter": channel_diagrams.by_engine(state) or channel_diagrams.by_engine(manifest),
+            "trial": channel_diagrams.trial(state) or channel_diagrams.trial(manifest),
             "status": status, "status_label": label, "tone": tone,
             "bucket": "completed" if completed else "unfinished",
             "generated": _number(manifest.get("generated", state.get("generated", 0))),
@@ -134,10 +139,62 @@ def index(module, channel_id):
     present = {item["id"] for item in jobs}
     drafts = []
     for project in projects:
-        if not present.intersection(project["jobs"]):
+        if not present.intersection(project["jobs"]) and (trials or not project["trial"]):
             drafts.append({**project, "missing_jobs": bool(project["jobs"]),
                            "removable": not store.jobs_left(module.OUTPUT_ROOT, project["jobs"])})
+    if not trials:
+        jobs = [item for item in jobs if not item["trial"]]
     drafts.sort(key=lambda item: item["created_at"], reverse=True)
     return {"jobs": jobs, "drafts": drafts, "warning": bool(issues),
             "unfinished": sum(item["bucket"] == "unfinished" for item in jobs),
             "completed": sum(item["bucket"] == "completed" for item in jobs)}
+
+
+def of_project(history, project_id):
+    """1つの案件の制作だけに絞った履歴。該当が無ければ None。"""
+    jobs = [item for item in history["jobs"] if project_id and item["project_id"] == project_id]
+    return dict(history, jobs=jobs, drafts=[], title=jobs[0]["title"],
+                unfinished=sum(item["bucket"] == "unfinished" for item in jobs),
+                completed=sum(item["bucket"] == "completed" for item in jobs)) if jobs else None
+
+
+def _started(job_id):
+    """回の番号（サーバーの時刻）から、作り始めた日時（日本時間）。"""
+    try:
+        at = datetime.strptime(job_id[:15], "%Y%m%d_%H%M%S").astimezone(JST)
+    except ValueError:
+        return ""
+    return f"{at.month}/{at.day} {at:%H:%M}"
+
+
+def _adopted(manifest, library):
+    """採用した場面の数。素材選びの画面の上と同じく、「素材なし」「保留」の場面は数えない。"""
+    library = {"display": {}, "selections": {}, **library}  # まだ素材選びを開いていない回には、記録が無い
+    try:
+        needed = [str(row["no"]) for row in manifest.get("rows") or [] if store.display_mode(row, library) == "image"]
+        return f"採用 {sum(bool(library['selections'].get(no)) for no in needed)}/{len(needed)}"
+    except (AttributeError, KeyError, TypeError):  # 壊れた記録で、この画面まで開けなくしない
+        return "採用 不明"
+
+
+def chapters(module, project_id):
+    """同じ案件で、章ごとに作った図解の回（作った順）。素材選びの画面から、ほかの章へ移るために使う。"""
+    try:
+        jobs = store.get_project(module.OUTPUT_ROOT, project_id)["jobs"]
+    except (ValueError, OSError, KeyError):
+        return []
+    found = []
+    for job_id in jobs:
+        folder = module._safe_job_dir(job_id)
+        if not folder or not folder.is_dir() or production_history.retired(folder):
+            continue
+        state, manifest, library = [_read(folder / name, set()) for name in ("job.json", "manifest.json", "material_library.json")]
+        if channel_diagrams.by_engine(state):
+            title, own_title = store.job_titles(manifest, state)
+            done = state.get("status") == "completed"
+            found.append({"id": job_id, "title": own_title or title or job_id, "started": _started(job_id),
+                          # 同じ章を作り直した回は同じ題になる。どれが使っている回かを、日時と採用の数で見分ける
+                          "state": _adopted(manifest, library) if done
+                          else STATUS.get(state.get("status"), STATUS["unknown"])[0],
+                          "href": ("/materials/jobs/" if done else "/progress/") + job_id})
+    return found

@@ -164,6 +164,11 @@
       showOperation($('review-operation'), reviewAgain, reviewNo);
     }
     drawBatch();
+    // 描けなかった絵の案内は、未採用の場面に残っている間だけ出す（選び終えた人に、要らない絵を描かせない）
+    const lacking = data?.undrawn ? data.rows.filter(row => MaterialView.matches(row, data.library, {filter:'pending'}) &&
+      (row.variant_error || !data.library.candidates[String(row.no)]?.length)).length : 0;
+    $('undrawn').hidden = !lacking;
+    if (lacking) $('undrawn').firstElementChild.textContent = '未採用の ' + lacking + ' 場面に、描けなかった絵があります。できた絵と採用はそのままで、同じ設計のまま描けます（この回の全部で ' + data.undrawn + ' 枚）。';
     $('operation-state').dataset.tone = 'working';
     $('operation-state').textContent = active.size + ' 場面の候補を作成・確認中です。ほかの場面の確認・採用・候補追加を続けられます。';
   }
@@ -173,7 +178,7 @@
     if (background && data && next.library.revision === data.library.revision) {
       // Failure to persist a final status can leave the revision unchanged.
       data.library.requests = next.library.requests;
-      data.failures = next.failures; data.status = next.status; data.resumable = next.resumable;
+      data.failures = next.failures; data.status = next.status; data.resumable = next.resumable; data.undrawn = next.undrawn;
       updateOperations(); return;
     }
     const anchor = background && [...document.querySelectorAll('.scene')].find(el => el.getBoundingClientRect().bottom > 0);
@@ -239,6 +244,7 @@
         if (saved?.status === 'completed') {
           pending.delete(op.request_id);
           op.state = 'done';
+          if (saved.shortfall && !op.batch) Studio.notice('場面 ' + op.no + '：' + saved.shortfall, true);
           const added = latest.library.candidates[String(op.no)]?.find(c => c.request_id === op.request_id);
           const imported = op.kind === 'photo_edit';
           if (added && (op.source_id || imported) && $('preview-dialog').open && $('preview-dialog').dataset.mode === 'compare' &&
@@ -338,6 +344,10 @@
   const src = candidate => '/materials/asset/' + encodeURIComponent(window.materialJobId) + '/' + encodeURIComponent(candidate.id);
   const cardSrc = candidate => src(candidate) + '?view=card';
   const loadCards = MaterialView.previewLoader();
+  // その絵に付いた断り書き（位置を確かめられず載せなかった地名など）
+  // 図解スタジオと同じ作り方の回の地図は、国境のデータから描く。画像代がかからず、いつも1枚
+  const drawnFromData = row => !!window.materialByZukai && row.route === 'map';
+  const candidateNotes = candidate => [].concat(candidate?.notes || candidate?.map_notes || []).filter(Boolean).join('　');
   // 候補の自動の見直し（2026-12-22）。結果は後から届くので、確認中の間だけ数秒ごとに読み、札の中だけを書き換える。
   let reviews = {}, reviewsTimer = 0, reviewsLoading = false, reviewsAgain = false;
   const announced = new Set();
@@ -527,7 +537,8 @@
     $('review-next').classList.toggle('dark', pending > 0);
     $('review-next').textContent = pending ? '次の未採用を確認' : remaining ? '確認が必要な場面へ' : '採用した素材を見直す';
     $('review-next').classList.toggle('dark', choosing);
-    $('next-action').textContent = pending ? '画像を押して比較 → 採用して次へ。あと ' + pending + ' 場面。' : remaining ? '要修正や表示方法を確認してください。採用済みでも確認が残っている場面があります。' : data.status === 'completed' ? '選び終わりました。「採用素材を書き出す」で編集担当へ渡すZIPを保存します。' : '完成した素材から確認できます。生成の完了までお待ちください。';
+    $('next-action').textContent = pending ? '画像を押して比較 → 採用して次へ。あと ' + pending + ' 場面。' : remaining ? '要修正や表示方法を確認してください。採用済みでも確認が残っている場面があります。' : data.status === 'completed' ? '選び終わりました。「採用素材を書き出す」で編集担当へ渡すZIPを保存します。' :
+      ['error','failed','interrupted','cancelled'].includes(data.status) ? 'この回は途中で止まっています。残りは、進み具合の画面の「残りの生成を再開」で作れます。' + (adopted ? '今ある採用素材だけでも書き出せます。' : '') : '完成した素材から確認できます。生成の完了までお待ちください。';
     const empty = rows.filter(row => MaterialView.noImage(row, lib)).length;
     document.querySelectorAll('[data-filter]').forEach(button => {
       const labels = {all:'すべて',pending:'未採用',selected:'採用済み',flagged:'要修正',empty:'絵がまだ無い',comments:'未対応コメント'};
@@ -580,7 +591,7 @@
         esc(String(row.no).padStart(3,'0')) + '</span><span class="pill">' + esc(row.chapter_title || ('第' + (row.chapter_index ?? 1) + '章')) +
         '</span><span class="selection-state">' + StudioStatus.html(selectionState) + '</span><span class="scene-comments">' +
         (comments.openScenes.has(no) ? StudioStatus.html('attention', '未対応コメント ' + comments.openScenes.get(no)) : '') + '</span>' +
-        '</div><p class="sentence">' + esc(row.sentence) + '</p><div class="display-options">' +
+        '</div><p class="sentence">' + esc(row.sentence) + '</p>' + (row.unmatched ? '<p class="hint">原稿と一字一句は同じでない抜粋です。</p>' : '') + '<div class="display-options">' +
         '<span class="hint">表示：</span><button data-action="image" class="' + (mode === 'image' ? 'chosen' : '') + '">素材を切り替え</button><button data-action="hold" class="' + (mode === 'hold' ? 'chosen' : '') + '">前の素材を継続</button>' +
         '<button data-action="none" class="' + (mode === 'none' ? 'chosen' : '') + '">素材なし</button>' +
         '<button class="compare-scene" data-action="compare">大きく比較・採用</button><button data-action="photo_edit">写真を加工</button><button data-action="flag">' + (lib.flags[no] ? '修正メモを変更' : '要修正にする') + '</button></div>' +
@@ -597,6 +608,7 @@
             '<div class="candidate-body"><div class="candidate-caption"><strong>' + esc(c.label) + '</strong><span class="hint">' + esc(c.created_at?.slice(0,10)) + '</span></div>' +
             (hidden ? '<p class="hidden-candidate-label">非表示</p>' : '') +
             '<div class="candidate-review" role="status" hidden></div>' +
+            (candidateNotes(c) ? '<p class="hint">' + esc(candidateNotes(c)) + '</p>' : '') +
             (poseNames[c.presenter?.pose_id] ? '<p class="hint">すあし社長：' + esc(poseNames[c.presenter.pose_id]) + '</p>' : '') +
             '<button type="button" class="button wide candidate-comments" data-action="comments">' + esc(comments.label(c.id)) + '</button>' +
             (hidden ? '<button class="button wide" data-action="restore">候補に戻す</button>' :
@@ -876,7 +888,8 @@
     $('instruction').required = kind === 'edit';
     $('instruction-label').textContent = kind === 'edit' ? 'どう直しますか？' : 'どんな案にするか';
     $('instruction').placeholder = kind === 'edit' ? '例：矢印を消す、男性を会社員に変える' : '例：主役を大きく、余白を減らして';
-    $('count-field').hidden = !ai;
+    const map = kind === 'generate' && drawnFromData(row);
+    $('count-field').hidden = !ai || map;
     $('variant-preview').hidden = !candidate;
     if (candidate) $('variant-preview').src = src(candidate);
     $('variant-submit').textContent = ai ? '候補を生成する' : kind === 'flip' ? '反転して追加' : kind === 'reuse' ? 'この場面の候補に入れる' : '取り込む';
@@ -884,7 +897,8 @@
     regionEditor?.reset(kind === 'edit' && !!candidate, selectRegion || !!again?.regions?.length, again?.regions);
     $('variant-help').textContent = kind === 'flip' ? '画像内の文字も反転します。文字がある素材は、指示して手直ししてください。元の候補は残ります。' :
       kind === 'reuse' ? '画像代はかかりません。選んだ画像をこの場面の候補に入れます。入れた後は、採用・2枚目として追加・「この画像を直す」・編集への指示が使えます。元の場面の画像はそのまま残ります。' :
-      ai ? '画像生成を実行します（利用先の従量料金が発生します）。できた画像は自動で見直し、数字や依頼と合わない時は1回だけ描き直して別の候補に足します（その1枚分の料金も発生します）。元の候補・採用状態は残ります。' : '元の候補を残して取り込みます。PNG・JPEG・WebPに対応しています。';
+      map ? '地図を、国境のデータから描き直します（画像代はかかりません）。元の候補・採用状態は残ります。' :
+      ai ? '画像生成を実行します（利用先の従量料金が発生します）。' + (window.materialByZukai ? '' : 'できた画像は自動で見直し、数字や依頼と合わない時は1回だけ描き直して別の候補に足します（その1枚分の料金も発生します）。') + '元の候補・採用状態は残ります。' : '元の候補を残して取り込みます。PNG・JPEG・WebPに対応しています。';
     $('reuse-field').hidden = kind !== 'reuse';
     if (kind === 'reuse' && !openReuse(no)) return;
     if (!photo && ['photo_edit','upload'].includes(kind)) {
@@ -1010,13 +1024,15 @@
     if (!row) return;
     const candidates = sceneCandidates(reviewNo), chosen = data.library.selections[reviewNo];
     const ids = MaterialView.selectedIds(data.library, reviewNo);
-    if (!candidates.some(c => c.id === reviewCandidate)) reviewCandidate = candidates.find(c => c.id === chosen)?.id || candidates[0]?.id || '';
+    if (!candidates.some(c => c.id === reviewCandidate)) reviewCandidate = candidates.find(c => c.id === chosen)?.id ||
+      candidates.filter(c => c.request_id).at(-1)?.id || candidates[0]?.id || '';  // 採用がまだなら、直した最新の案から（一覧の左端と同じ。request_id は、後から足した案だけにある）
     if (!candidates.some(c => c.id === reviewReference) || reviewReference === reviewCandidate) {
       const current = candidates.find(c => c.id === reviewCandidate);
       const original = current?.photo_edit && candidates.find(c => c.id === current.parent_id);
       reviewReference = original?.id || candidates.find(c => c.id !== reviewCandidate)?.id || '';
     }
-    $('review-location').textContent = '場面 ' + String(row.no).padStart(3,'0') + ' · ' + (row.chapter_title || '章 ' + (row.chapter_index ?? 1));
+    const first = data.library.table_start || 1;
+    $('review-location').textContent = '場面 ' + String(row.no).padStart(3,'0') + (first > 1 ? '（表の番号 ' + (Number(row.no) + first - 1) + '）' : '') + ' · ' + (row.chapter_title || '章 ' + (row.chapter_index ?? 1));
     const reading = $('preview-dialog').dataset.mode === 'comments';
     $('review-sentence').hidden = reading;
     $('review-sentence').textContent = row.sentence;
@@ -1040,6 +1056,8 @@
     }
     const isHidden = !!data.library.hidden_candidates?.[focused?.id];
     const adopted = ids.includes(focused?.id);
+    $('review-notes').textContent = candidateNotes(focused);  // 採用を決める画面にも、断り書き（載せなかった地名など）を出す
+    $('review-notes').hidden = reading || !$('review-notes').textContent;
     if (sequenceTools) {
       sequenceTools.innerHTML = sequenceButtons(ids, focused?.id, true);
       sequenceTools.hidden = reading || isHidden || !sequenceTools.childElementCount;
@@ -1052,6 +1070,12 @@
           (button.dataset.type === 'realphoto' && (data.context?.generation_settings?.allow_ai_realphoto ?? data.context?.profile?.allow_ai_realphoto) === false);
       });
       imageActions.querySelectorAll('[data-type="diagram"] span').forEach(span => { span.textContent = type === 'diagram' ? '図解（再生成）' : '図解'; });
+      const better = type === 'map' && row.map_alt || '';  // 地図が合わない時の代わりの種類（要所を選んだ時の判断）
+      imageActions.querySelectorAll('[data-type]').forEach(button => {
+        const name = button.querySelector('span'), picked = button.dataset.type === better;
+        name.textContent = name.textContent.replace('（おすすめ）', '') + (picked ? '（おすすめ）' : '');
+        button.classList.toggle('recommended', picked);
+      });
       updateOperations();
     }
     if (focused) $('preview-image').src = src(focused); else $('preview-image').removeAttribute('src');
@@ -1074,6 +1098,8 @@
     if (sceneTools.parentElement !== toolsHome) { if (focused) $('review-sequence').before(sceneTools); else toolsHome.append(sceneTools); }
     const otherImages = data.rows.some(r => String(r.no) !== reviewNo && sceneCandidates(String(r.no)).length);
     sceneTools.querySelectorAll('[data-variant="reuse"]').forEach(button => { button.hidden = !otherImages; });
+    if (drawnFromData(row)) sceneTools.querySelector('[data-variant="generate"] small').textContent = '画像代なし';
+    else if (window.materialByZukai) sceneTools.querySelector('[data-variant="generate"] small').textContent = '画像1枚分〜';
     const sceneOp = sceneOperation(reviewNo);
     sceneTools.querySelectorAll('button').forEach(button => { button.disabled = busy || (!!sceneOp && sceneOp.state !== 'failed'); });
     $('review-adopt').hidden = $('review-adopt-next').hidden = !focused || isHidden;
@@ -1365,7 +1391,8 @@
     $('batch-close').hidden = !show.finished;
   }
   // 「場面に合わせる」：最初に決めた種類がある場面はそのまま。無い場面（「素材なし」だった場面）は、この回で一番多い種類にする
-  const imageTypes = ['diagram','illustration','realphoto'];
+  // 図解スタジオと同じ作り方の回は、グラフと地図も、その種類のまま描ける
+  const imageTypes = ['diagram','illustration','realphoto', ...(window.materialByZukai ? ['chart','map'] : [])];
   function commonType() {
     const allowed = [...$('batch-type').options || []].map(option => option.value);
     const count = type => data.rows.filter(row => row.route === type).length;
@@ -1677,7 +1704,11 @@
     for (const id of noteDrafts.keys()) keepNote(id);
     if ($('variant-dialog').open) keepInstruction();
   }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) keepUnsaved(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return keepUnsaved();
+    // 作っている間に開いた画面は、戻ってきた時に読み直す。終わっているのに「生成の完了までお待ちください」のままだった
+    if (data && !['completed','error','failed','interrupted','cancelled'].includes(data.status)) refresh(true);
+  });
   window.addEventListener('pageshow', event => {
     if (!event.persisted) return;  // 「戻る」で同じ画面が戻った時だけ。離れる時に止めた保存を続ける
     leaving = false;
@@ -1764,7 +1795,7 @@
   $('scene-jump').addEventListener('submit', event => {
     event.preventDefault();
     if (!data || busy || composingNote) return;
-    const {row, id, error} = MaterialView.numberedScene(data.rows, data.library, numberInput.value);
+    const {row, id, error} = MaterialView.numberedScene(data.rows, data.library, numberInput.value, data.library.table_start);
     if (error) {
       numberInput.setCustomValidity(error);
       numberInput.reportValidity();
@@ -1811,15 +1842,24 @@
   $('refresh').addEventListener('click', () => refresh());
   $('undo').addEventListener('click', () => { if (data?.rows.length) select(data.rows[0].no, 'undo'); });
   let exportPlan = null;
+  // 図解スタジオと同じ作り方の回：1本を章ごとに作るので、書き出す番号をディレクターの表に合わせる
+  function showExportRange() {
+    const {start, last} = exportPlan.table, first = $('export-start').valueAsNumber;
+    $('export-range').textContent = $('export-start').validity.valid ? first + '〜' + (first + last - start) : '―';
+  }
+  $('export-start').addEventListener('input', showExportRange);
   async function downloadSelection() {
     if (!exportPlan || busy) return;
+    const table = exportPlan.table;
+    if (table && !$('export-start').reportValidity()) return;
     $('export-dialog').close(); setBusy(true);
     try {
       const response = await Studio.reach(() => fetch(base + '/export', {method:'POST', redirect:'manual', headers:{'Content-Type':'application/json', 'X-Material-CSRF':document.querySelector('meta[name="material-csrf"]').content},
-        body:JSON.stringify({revision:exportPlan.material_revision, selection_hash:exportPlan.selection_hash})}));
+        body:JSON.stringify({revision:exportPlan.material_revision, selection_hash:exportPlan.selection_hash,
+          ...(table ? {table_start:$('export-start').valueAsNumber} : {})})}));
       if (!response.ok) { const error = await response.json().catch(() => ({})); throw new Error(error.error || '書き出しに失敗しました'); }
       const url = URL.createObjectURL(await response.blob());
-      const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'materials_' + window.materialJobId + '.zip';
+      const anchor = document.createElement('a'); anchor.href = url; anchor.download = table?.archive_name || 'materials_' + window.materialJobId + '.zip';
       document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
       applyPayload(await Studio.api(base)); Studio.notice('採用素材を書き出しました。');
     } catch (error) { Studio.notice(error.message, true); }
@@ -1832,14 +1872,17 @@
       await flushChanges();
       exportPlan = await Studio.api(base + '/handoff');
       setBusy(false);
-      const openComments = exportPlan.review_comments.open;
-      if (!exportPlan.ready_for_editing || openComments) {
+      const openComments = exportPlan.review_comments.open, table = exportPlan.table;
+      $('export-numbers').hidden = !table;
+      if (table) { $('export-start').value = table.chosen ? table.start : table.suggested; $('export-why').textContent = table.why; showExportRange(); }
+      if (!exportPlan.ready_for_editing || openComments || table) {
         const count = new Set(exportPlan.missing.map(item => item.no)).size;
         $('export-title').textContent = exportPlan.ready_for_editing ? '採用素材を書き出します' : '途中の採用素材を書き出します';
         $('export-confirm').textContent = exportPlan.ready_for_editing ? '採用素材を書き出す' : '途中版として書き出す';
         $('export-warning').textContent = (count ? '未採用・要修正など、確認が必要な場面が ' + count + ' 件あります。' : '') +
           (exportPlan.source_job_status !== 'completed' ? '生成処理もまだ完了していません。' : '') +
-          (openComments ? '未対応のコメントが ' + openComments + ' 件あります。' : '');
+          (openComments ? '未対応のコメントが ' + openComments + ' 件あります。' : '') +
+          (table && !table.images ? '採用した画像はまだ0枚なので、書き出しても画像は入りません。' : '');
         $('export-dialog').showModal();
       } else await downloadSelection();
     } catch (error) { Studio.notice(error.message, true); }
@@ -1847,8 +1890,16 @@
   });
   $('export-confirm').addEventListener('click', downloadSelection);
   comments.start();
+  // 進み具合の画面から、場面を指して開いた時
+  function openAsked() {
+    const wanted = new URLSearchParams(location.search).get('scene');
+    if (!wanted || !data?.rows.length) return;
+    history.replaceState(null, '', location.pathname);  // 読み込み直した時に、また開かない
+    numberInput.value = wanted;
+    $('scene-jump').requestSubmit();
+  }
   // Open the saved candidates for a read-only spot check without importing images.
   if (new URLSearchParams(location.search).get('view') === 'saved') {
     Studio.api(base, {cache:'no-store'}).then(next => { applyPayload(next); loadReviews(); citations?.start(); }).catch(error => Studio.notice(error.message, true));
-  } else refresh().then(() => citations?.start());
+  } else refresh().then(() => { citations?.start(); openAsked(); });
 })();

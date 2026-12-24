@@ -23,6 +23,13 @@ def _no_wikimedia_wait(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_memory_cleanup(monkeypatch):
+    # 本番（512MB）は絵を1枚扱うたびに、使い終えたメモリを OS へ返す。1回0.1秒ほどかかり、試験の時間の半分を占めていた
+    import image_memory
+    monkeypatch.setattr(image_memory, "release_unused_memory", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_background_review(monkeypatch):
     # 手直しの後の自動の見直しは、応答の後に裏で契約の CLI と画像 API を呼ぶ。試験が終わった後に本物を
     # 呼ばないよう、いつもは止めておく（test_variant_review.py だけが、偽の判定役と一緒に動かす）

@@ -9,9 +9,10 @@
 {% endblock %}
 {% block content %}
 <section class="library-heading">
-  <div><a class="back-link" href="/materials?channel={{ channel.id }}">← {{ channel.name }}</a><h1>{{ title }}</h1><p class="subtle">候補を比べて、動画に使う素材を選びます。{% if style_name %}<br>テイスト：{{ style_name }}{% endif %}</p></div>
+  <div><a class="back-link" href="/materials?channel={{ channel.id }}">← {{ channel.name }}</a><h1>{{ title }}{% if own_title %}<span class="own-title">{{ own_title }}</span>{% endif %}</h1><p class="subtle">候補を比べて、動画に使う素材を選びます。{% if style_name %}<br>テイスト：{{ style_name }}{% endif %}</p></div>
   <div class="actions"><a class="button" href="/production-history/{{ job_id }}">設定・指示の履歴</a><a class="button" href="/progress/{{ job_id }}">詳しい進捗・手直し</a><button class="button" id="refresh">素材を読み込む ↻</button></div>
 </section>
+{% if chapters|length > 1 or next_chapter %}<nav class="chapter-jobs" aria-label="この案件の回"><span class="hint">この案件の回</span>{% for item in chapters %}<a href="{{ item.href }}"{% if item.id == job_id %} aria-current="page"{% endif %} title="{{ item.title }}"><span>{{ item.title }}</span><small>{{ item.started }}{% if item.id != job_id %}・{{ item.state }}{% endif %}</small></a>{% endfor %}{% if next_chapter %}<a class="next-chapter" href="{{ next_chapter }}">＋ 次の章を作る</a>{% endif %}</nav>{% endif %}
 {% if release.due and not release.conflict %}<p class="info">この回は {{ release.day }} に公開済みです。{{ release.due }} 以降に、作った絵を自動で片付けます（原稿・指示・採用の記録と、取り込んだ絵は残ります）。絵を残す時は、<a class="quiet-link" href="/production-history/{{ job_id }}">設定・指示の履歴</a>で「この案件の画像を残す」を押してください。</p>{% endif %}
 <ol class="studio-steps" aria-label="素材制作の工程"><li id="library-step-generation"><b>1</b> 素材を生成</li><li id="library-step-selection" aria-current="step"><b>2</b> 確認・採用</li><li id="library-step-export"><b>3</b> 書き出し</li></ol>
 <div class="selection-toolbar">
@@ -36,6 +37,7 @@
   </div>
   <label id="hidden-candidates-control" class="hidden-candidates-control" hidden><input id="show-hidden-candidates" type="checkbox">非表示の候補も表示 <span id="hidden-candidates-count"></span></label>
 </div>
+<p id="undrawn" class="operation-status" data-tone="attention" hidden><span></span> <a href="/progress/{{ job_id }}">足りない絵だけを描く画面へ →</a></p>
 <section class="image-review-entry" aria-label="画像のコメント">
   <span class="review-mark" aria-hidden="true"></span>
   <div><strong>画像のコメント</strong><p id="comment-summary" role="status">コメントを読み込んでいます…</p></div>
@@ -212,6 +214,7 @@
   </div>
   <nav class="comment-navigation" aria-label="コメント画面の場面移動"><button id="comment-prev-scene" class="button compact" type="button">← 前の場面</button><span id="comment-position" role="status"></span><button id="comment-next-scene" class="button compact" type="button">次の場面 →</button></nav>
   <div class="review-footer">
+    <p id="review-notes" class="hint" hidden></p>
     <button id="review-adopt-next" class="button dark" type="button">採用して次へ →</button>
     <details id="review-more" class="review-more"><summary>その他</summary><div class="review-more-actions">
       <button id="review-adopt" class="button" type="button">採用してこの場面にとどまる</button>
@@ -254,11 +257,15 @@
   <div class="text-foot"><p id="text-hint" class="hint" role="status"></p><button type="button" class="button" id="text-compare">押している間、元の画像</button><button type="button" class="button" id="text-save" disabled>候補に足す</button><button type="button" class="button dark" id="text-save-adopt" disabled>保存して採用する</button></div>
 </dialog>
 <dialog id="flag-dialog" aria-labelledby="flag-title"><form id="flag-form"><div class="dialog-heading"><h2 id="flag-title">要修正のメモ</h2><button class="icon-button" type="button" data-close="flag-dialog" aria-label="閉じる">×</button></div><label for="flag-note">確認・修正したい内容</label><textarea id="flag-note" maxlength="500" rows="3" required placeholder="例：画面内の文字を確認する"></textarea><p class="hint">採用や手直しをしても、このメモは残ります。確認後に自分で解除してください。</p><div class="actions"><button class="button" type="button" id="clear-flag">要修正を解除</button><button class="button dark" type="submit">メモを保存</button></div></form></dialog>
-<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="dialog-heading"><h2 id="batch-title">選んだ場面の絵をまとめて作ります</h2><button type="button" class="icon-button" data-close="batch-dialog" aria-label="閉じる">×</button></div><p>1場面に1枚ずつ、2場面ずつ順番に作ります。<span id="batch-minutes"></span>かかります。終わるまで、この画面は開いたままにしてください。</p><p class="hint">枚数分の画像の料金がかかります。自動の見直しで描き直した場面は、1枚分が追加になります。できた絵は候補に入るだけで、採用はご自分で選べます。</p><div class="actions"><button type="button" class="button" data-close="batch-dialog">やめる</button><button type="button" class="button dark" id="batch-confirm">作る</button></div></dialog>
-<dialog id="export-dialog" aria-labelledby="export-title"><div class="dialog-heading"><h2 id="export-title">途中の採用素材を書き出します</h2><button class="icon-button" data-close="export-dialog" aria-label="閉じる">×</button></div><p id="export-warning"></p><p class="hint">採用画像と、各場面の編集指示を書き出します。要修正の採用画像も含まれます。素材の準備完了・動画の最終承認にはなりません。</p><div class="actions"><button class="button" data-close="export-dialog" type="button">確認を続ける</button><button class="button dark" id="export-confirm" type="button">途中版として書き出す</button></div></dialog>
+<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="dialog-heading"><h2 id="batch-title">選んだ場面の絵をまとめて作ります</h2><button type="button" class="icon-button" data-close="batch-dialog" aria-label="閉じる">×</button></div><p>1場面に1枚ずつ、2場面ずつ順番に作ります。<span id="batch-minutes"></span>かかります。終わるまで、この画面は開いたままにしてください。</p><p class="hint">枚数分の画像の料金がかかります。{% if auto_review %}自動の見直しで描き直した場面は、1枚分が追加になります。{% endif %}できた絵は候補に入るだけで、採用はご自分で選べます。</p><div class="actions"><button type="button" class="button" data-close="batch-dialog">やめる</button><button type="button" class="button dark" id="batch-confirm">作る</button></div></dialog>
+<dialog id="export-dialog" aria-labelledby="export-title"><div class="dialog-heading"><h2 id="export-title">途中の採用素材を書き出します</h2><button class="icon-button" data-close="export-dialog" aria-label="閉じる">×</button></div><p id="export-warning"></p>
+<div id="export-numbers" hidden><label for="export-start">最初の番号</label><input id="export-start" type="number" min="1" max="99999" step="1" inputmode="numeric" required aria-describedby="export-why">
+<p id="export-why" class="hint"></p>
+<p class="hint">ディレクターの表の、この回の最初の番号を入れます。画像の名前と一覧が <strong id="export-range"></strong> になります。採用の無い場面は番号を空け、同じ場面の2枚以上は a・b で区別します。</p></div>
+<p class="hint">採用画像と、各場面の編集指示を書き出します。要修正の採用画像も含まれます。素材の準備完了・動画の最終承認にはなりません。</p><div class="actions"><button class="button" data-close="export-dialog" type="button">確認を続ける</button><button class="button dark" id="export-confirm" type="button">途中版として書き出す</button></div></dialog>
 {% endblock %}
 {% block scripts %}
-<script>window.materialJobId = {{ job_id | tojson }}; window.materialChannelId = {{ channel.id | tojson }};</script>
+<script>window.materialJobId = {{ job_id | tojson }}; window.materialChannelId = {{ channel.id | tojson }}; window.materialByZukai = {{ (not auto_review) | tojson }};</script>
 <script src="{{ url_for('static', filename='material_view.js', v='20261223') }}"></script>
 <script src="{{ url_for('static', filename='material_comments.js', v='20261222c') }}"></script>
 {% if region_edit_enabled %}<script src="{{ url_for('static', filename='material_regions.js', v='20261223') }}"></script>{% endif %}
@@ -266,6 +273,6 @@
 <script src="{{ url_for('static', filename='material_text.js', v='20261222') }}"></script>
 <script src="{{ url_for('static', filename='material_citations.js', v='20261222') }}"></script>
 <script src="{{ url_for('static', filename='material_waiting.js', v='20261224') }}"></script>
-<script src="{{ url_for('static', filename='material_library.js', v='20261224') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261225') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

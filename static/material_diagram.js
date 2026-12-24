@@ -50,6 +50,11 @@
     const isJob = path.startsWith(root + '/jobs/') && jobPattern.test(path.slice((root + '/jobs/').length));
     if (!isJob && path !== root && path !== root + '/history') return;
     const search = new URLSearchParams();
+    if (path === root && !msg.retry && document.body.dataset.newHere) {
+      // 切り替えた後は、枠の中で「新しく作る」を選んだ時も、素材スタジオの画面で作る
+      location.assign(root + (/^[a-zA-Z0-9]{8}$/.test(msg.card || '') ? '?card=' + msg.card : ''));
+      return;
+    }
     if (isJob) {
       if (msg.photo === true) search.set('photo', 'full');
     } else if (path === root && typeof msg.retry === 'string' && jobPattern.test(msg.retry)) {

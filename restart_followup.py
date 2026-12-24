@@ -18,6 +18,8 @@ import os
 import threading
 import time
 
+import channel_diagrams
+import job_recovery
 import material_store as store
 
 START_DELAY = 60             # 起動してから始めるまで（秒）。健康確認が通り、最初の読み込みが落ち着くのを待つ
@@ -62,14 +64,14 @@ def _state(folder):
     return state if isinstance(state, dict) else {}
 
 
-def _title(folder, state):
-    if state.get("title") or state.get("title_override"):
-        return state.get("title") or state["title_override"]
-    try:
-        context = store.read(folder / "material_context.json", {})
-    except (OSError, ValueError):
-        context = {}
-    return (context.get("title") if isinstance(context, dict) else "") or folder.name
+def _title(module, folder, state):
+    if not (state.get("title") or state.get("title_override")):
+        try:
+            context = store.read(folder / "material_context.json", {})
+        except (OSError, ValueError):
+            context = {}
+        state = dict(state, title=context.get("title") if isinstance(context, dict) else "")
+    return module._shown_title(state, folder.name)
 
 
 def just_stopped(module, clock=time.time):
@@ -165,18 +167,25 @@ def follow_up(module, sleep=time.sleep, clock=time.time, resume=True):
             if not _still_stopped(module, job_id):
                 continue
             why = _go_on(module, job_id, state, stamp, resume, sleep, clock)
-            if why and not _still_stopped(module, job_id):
-                continue
+            if why:
+                with module._RESUME_LOCK:  # 人が同時に「再開」を押していないことを確かめてから
+                    if not _still_stopped(module, job_id):
+                        continue
+                    if module._back_to_finished(job_id, f"残りの絵は、自動では描きませんでした（{why}）。"):
+                        state = dict(state, finished=True)
             module._set_job_state(job_id, restart_followed_up=stamp)
         except Exception as exc:
             # 1つの回の記録が壊れていても、ほかの回の再開と知らせは続ける
             logging.warning("Could not follow up a stopped job: %s", type(exc).__name__)
             why = "この回の記録を読めませんでした"
         if why:
-            module._add_log(job_id, "system", f"自動では続きを始めませんでした（{why}）。「残りの生成を再開」から続けられます")
+            module._add_log(job_id, "system", f"自動では続きを始めませんでした（{why}）。" + (
+                "完成した回のままです" if state.get("finished") else "「残りの生成を再開」から続けられます"))
         else:
             _wait_until_started(module, job_id, sleep)
         done.append((job_id, why or "resumed"))
+        if channel_diagrams.trial(state):
+            continue  # 試しの図解の回は、部屋へ知らせない
         room = module._notice_room(state)
         rooms.setdefault(room, []).append((job_id, state, why))
     for room, jobs in rooms.items():
@@ -190,8 +199,9 @@ def message(module, jobs):
     lines = [f"[info][title]🤖 素材スタジオ：{title}[/title]"]
     for job_id, state, why in jobs:
         who = f"（{state['creator']}さん）" if state.get("creator") else ""
-        lines.append(f"・「{_title(module.OUTPUT_DIR / job_id, state)}」{who}")
+        lines.append(f"・「{_title(module, module.OUTPUT_DIR / job_id, state)}」{who}")
         lines.append("　できている画像を残して、続きを自動で始めました。操作は要りません。" if not why else
+                     f"　完成した回のままです。描けなかった絵は、まだ描いていません（{why}）。" if state.get("finished") else
                      f"　止まったままです（{why}）。画面の「残りの生成を再開」から続きを作れます。")
         lines.append(f"　{module.PUBLIC_BASE_URL}/progress/{job_id}")
     return "\n".join(lines) + "[/info]"
@@ -213,13 +223,26 @@ def _notify(module, room, jobs, sleep):
 
 def start(module, read_only):
     """本番のプロセスが最初の要求を受けた時に1度だけ呼ぶ（migration_entry.WorkerRuntime）。"""
+    started = time.time()
+
     def run():
         try:
             time.sleep(START_DELAY)
+            waited = 0
+            while read_only() and waited < MAX_WAIT:
+                time.sleep(WAIT_FOR_INTAKE)
+                waited += WAIT_FOR_INTAKE
+            if read_only():
+                return
+            try:
+                cleared = job_recovery.clear_leftovers(module.OUTPUT_DIR, started)
+                if cleared:
+                    print(f"[restart-followup] leftovers={cleared}", flush=True)
+            except Exception as exc:  # 片付けられなくても、止まった回の続きと知らせへ進む
+                logging.warning("Could not clear leftovers: %s", type(exc).__name__)
             if not just_stopped(module):
                 return
             guard = getattr(module, "_deploy_guard", None)
-            waited = 0
             while read_only() or (guard is not None and not guard.intake_open()):
                 if waited >= MAX_WAIT:
                     break
@@ -247,10 +270,11 @@ def stopped_jobs(module, clock=time.time):
             for folder in _folders(module, STOPPED_DAYS * 86400, clock):
                 state = _state(folder)
                 age = _seconds_ago(state.get("updated_at"), clock)
-                if (state.get("status") in STOPPED and age is not None and age <= STOPPED_DAYS * 86400
+                if (state.get("status") in STOPPED and not channel_diagrams.trial(state)
+                        and age is not None and age <= STOPPED_DAYS * 86400
                         and not (folder / "manifest.json").exists() and (folder / "manuscript.txt").is_file()):
                     channel = module.get_channel(state.get("channel_id", "")) or {}
-                    rows.append({"id": folder.name, "title": _title(folder, state), "creator": state.get("creator", ""),
+                    rows.append({"id": folder.name, "title": _title(module, folder, state), "creator": state.get("creator", ""),
                                  "channel": channel.get("name", ""), "message": str(state.get("message") or "")[:200],
                                  "stopped_at": state.get("updated_at", "")})
             rows.sort(key=lambda row: row["stopped_at"], reverse=True)

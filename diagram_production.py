@@ -3,6 +3,7 @@ import json
 from datetime import datetime
 
 import generator
+import image_errors
 import job_control
 import material_store as store
 import prompter
@@ -11,7 +12,7 @@ import russia_materials
 import splitter
 import subscription_runtime
 import utils
-from channel_diagrams import MODES
+from channel_diagrams import ENGINE, MODES
 from image_memory import effective_concurrency
 from safe_images import open_image
 
@@ -117,8 +118,30 @@ def check_space(p):
         raise ValueError(store.CAPACITY_ERROR["error"])
 
 
+def finish(p, options, rows, *, planned, planned_ai, drawn, rendered, **extra):
+    """完成の記録・表・一覧を書き出す。どの作り方の図解でも、記録の形は同じにする。"""
+    made = sum(bool(r.get("filename")) for r in rows)
+    manifest = dict(title=p.title_override, channel_id=p.channel_id, rows=rows, diagram_options=options,
+                    style_preset=p.style_preset, style_lock=p.style_lock, worldview_desc=p.worldview_desc,
+                    user_instructions=p.user_instructions, provider=p.provider, openai_model=p.openai_model,
+                    openai_quality=p.openai_quality, type_providers=p.type_providers, max_diagrams=p.max_diagrams,
+                    generated=made, failed=len(rows)-made, total_sentences=len(rows),
+                    images_planned=planned, images_saved=drawn+rendered, completed_at=datetime.now().isoformat(),
+                    chapters=[{"title": name} for name in dict.fromkeys(r["chapter_title"] for r in rows)],
+                    cost_audit=dict(channel_id=p.channel_id, ai_image_count=drawn,
+                                    programmatic_render_count=rendered, planned_ai_images=planned_ai))
+    manifest.update(extra)
+    p._write_csv(p.output_dir / "result.csv", rows)
+    p._write_gallery(p.output_dir / "result.html", rows, manifest["title"])
+    store.save(p.output_dir / "manifest.json", manifest)
+    return manifest
+
+
 def run_diagram(p, options):
     """Persist the exact image plan before dispatch. Resuming only fills missing files."""
+    if options.get("engine") == ENGINE:  # ロシアの標準：図解スタジオと同じ選び方・描き方
+        import russia_diagram
+        return russia_diagram.run(p, options)
     p._progress(1, "原稿から図にする要所を選択中…", 5)
     check_space(p)
     plan_file = p.output_dir / "diagram_plan.json"
@@ -144,16 +167,18 @@ def run_diagram(p, options):
     by_scene = {r["no"]: [] for r in rows}
     for target in targets:
         by_scene[target["scene"]].append(target)
-    attempted = set()
+    attempted, failures = set(), {}  # failures：絵の番号 → 描けなかった理由
 
     def refresh(no):
         found = [{"filename": str(t["index"]) + ".png", "route": t["type"],
-                  "label": "図解" if t["type"] == "diagram" else "イラスト"}
+                  "label": "図解" if t["type"] == "diagram" else "イラスト", "case": t["variant"] + 1}
                  for t in by_scene[no] if t["index"] in attempted and ready(p.images_dir / f"{t['index']}.png")]
         done = all(t["index"] in attempted for t in by_scene[no])
+        drawn = {v["filename"] for v in found}
+        errors = [failures.get(t["index"]) or image_errors.GENERIC for t in by_scene[no] if done and f"{t['index']}.png" not in drawn]
         p._update_row(no, status="ok" if found else ("failed" if done else "pending"),
                       filename=found[0]["filename"] if found else None, diagram_variants=found,
-                      error="生成できなかった候補があります。" if done and len(found) < len(by_scene[no]) else "")
+                      **image_errors.shortfall(found, errors))
     for i, row in enumerate(maps):
         no = row["no"]
         path = p.images_dir / f"{no}.png"
@@ -188,6 +213,7 @@ def run_diagram(p, options):
                 openai_model=p.openai_model, style_preset=p.style_preset, concurrency=workers,
                 reference_image_path=p.character_ref_path, realphoto_watermark=p.realphoto_watermark,
                 style_lock_text=p.style_lock_text, **p._gemini_options())
+            failures.update({r["index"]: r.get("error") or "" for r in drawn or [] if not r.get("success")})
             for target in batch:
                 attempted.add(target["index"])
                 refresh(target["scene"])
@@ -195,19 +221,6 @@ def run_diagram(p, options):
     if job_control.requested(p.output_dir):
         raise job_control.JobCancelled()
     final_rows = [p._rows_state[r["no"]] for r in rows]
-    successful = sum(bool(r.get("filename")) for r in final_rows)
-    images = sum(len(r.get("diagram_variants", [])) for r in final_rows)
-    rendered = sum(bool(r.get("filename")) for r in final_rows if r["route"] == "map")
-    manifest = dict(title=p.title_override, channel_id=p.channel_id, rows=final_rows, diagram_options=options,
-                    style_preset=p.style_preset, style_lock=p.style_lock, worldview_desc=p.worldview_desc,
-                    user_instructions=p.user_instructions, provider=p.provider, openai_model=p.openai_model,
-                    openai_quality=p.openai_quality, type_providers=p.type_providers, max_diagrams=p.max_diagrams,
-                    generated=successful, failed=len(rows)-successful, total_sentences=len(rows),
-                    images_planned=total, images_saved=images+rendered, completed_at=datetime.now().isoformat(),
-                    chapters=[{"title": name} for name in dict.fromkeys(r["chapter_title"] for r in rows)],
-                    cost_audit=dict(channel_id=p.channel_id, ai_image_count=images,
-                                    programmatic_render_count=rendered, planned_ai_images=len(targets)))
-    p._write_csv(p.output_dir / "result.csv", final_rows)
-    p._write_gallery(p.output_dir / "result.html", final_rows, p.title_override)
-    store.save(p.output_dir / "manifest.json", manifest)
-    return manifest
+    return finish(p, options, final_rows, planned=total, planned_ai=len(targets),
+                  drawn=sum(len(r.get("diagram_variants", [])) for r in final_rows),
+                  rendered=sum(bool(r.get("filename")) for r in final_rows if r["route"] == "map"))

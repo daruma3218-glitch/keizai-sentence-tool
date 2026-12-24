@@ -34,7 +34,11 @@ TESTS = ["production_history", "material_vault", "material_space", "migration_en
          # 2026-12-23 止まらないための動き：再起動の後の自動の続き・一時的な失敗の描き直し・空き容量・押し直し・二人の同時作業
          "keep_going_20261223", "progress_20261223", "redo_and_reasons_20261223", "safe_start_20261223", "variant_help_20261223",
          # 2026-12-24 止めた回の続き・後始末・写真探しが、人の直しと記録を壊さない
-         "stop_and_resume", "resume_keeps_work_20261224"]
+         "stop_and_resume", "resume_keeps_work_20261224",
+         # 2026-12-24 公開から30日の片付けは、名指しされた回の作った絵だけを消す
+         "release_cleanup",
+         # 2026-12-24 ロシアの図解を図解スタジオと同じ作り方で：写しが元と同じ・描く・直す・書き出す
+         "zukai_port", "russia_diagram"]
 
 if __name__ == "__main__":
     # Build containers cannot mount /data. Tests must never inherit production

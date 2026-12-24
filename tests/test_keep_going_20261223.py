@@ -395,6 +395,32 @@ def test_going_on_waits_for_a_single_redraw_and_a_person_is_told(isolated, monke
     assert redraw(job, 1) == "busy"  # 順番待ちに入った後は、1枚の直しの側が断る
 
 
+@pytest.mark.parametrize("tidy", ["works", "fails"])
+def test_the_start_waits_for_writing_and_a_failed_tidying_does_not_stop_the_rest(isolated, monkeypatch, tidy):
+    """「読むだけ」で始まった版は、解けてから片付ける。片付けられなくても、止まった回の続きは始める。"""
+    _job(isolated, "20261223_100000_run001")
+    deploy_guard.interrupt_orphaned_jobs(isolated)
+    order, closed = [], [True, True, True]
+
+    def read_only():
+        order.append("closed" if closed else "open")
+        return bool(closed and closed.pop())
+
+    def clear(folder, before):
+        assert folder == isolated and before <= time.time()
+        order.append("tidy")
+        if tidy == "fails":
+            raise OSError("disk")
+        return 2
+    for name in ("START_DELAY", "WAIT_FOR_INTAKE"):
+        monkeypatch.setattr(restart_followup, name, 0.01)
+    monkeypatch.setattr(restart_followup.job_recovery, "clear_leftovers", clear)
+    monkeypatch.setattr(restart_followup, "follow_up", lambda module, resume: order.append("go on") or [])
+    monkeypatch.setattr(appmod, "_deploy_guard", None, raising=False)
+    restart_followup.start(appmod, read_only).join(10)
+    assert order.index("tidy") > order.index("open") and order[-1] == "go on" and order.count("tidy") == 1
+
+
 def test_a_replacement_cannot_start_while_jobs_are_being_put_back(tmp_path):
     guard = deploy_guard.DeployGuard(lambda e, s: [], tmp_path, "test-only", "b" * 40, "one", lambda: False)
     with guard.hold() as may_start:

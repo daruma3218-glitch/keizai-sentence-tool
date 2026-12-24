@@ -57,7 +57,7 @@ test('skipped row offers explicit generation and cancellation spends nothing', a
   await context.generateSkippedScene(3);
   assert.equal(calls.length, 1);
   const thumb = source.slice(source.indexOf('    function thumbCellHtml('), source.indexOf('    function webCellHtml('));
-  Object.assign(context,{lastJobStatus:'completed', StudioStatus:{row:()=>'',html:()=>''}, rowHasIssue:()=>false, escapeHtml:x=>x});
+  Object.assign(context,{byZukai:false, lastJobStatus:'completed', StudioStatus:{row:()=>'',html:()=>''}, rowHasIssue:()=>false, escapeHtml:x=>x});
   vm.runInContext(thumb, context);
   assert.match(context.thumbCellHtml({no:3,status:'skipped',route:'skip'}), /画像を生成/);
   context.lastJobStatus = 'running';
