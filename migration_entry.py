@@ -75,6 +75,7 @@ class WorkerRuntime:
                 from deploy_guard import install
                 from job_recovery import WorkerRecovery
                 import material_vault
+                import release_cleanup
                 import restart_followup
                 module = self.module
                 gate = MigrationGate(install(module, self.root), self.root, self.mode,
@@ -84,7 +85,9 @@ class WorkerRuntime:
                 if self.mode == "active" and os.environ.get("RENDER_SERVICE_ID"):
                     threading.Thread(target=_poll_heartbeat, name="studio-heartbeat", daemon=True).start()
                     restart_followup.start(module, gate.read_only)
-                self.application, self.pid = gate, os.getpid()
+                # いちばん外側に置く。自分の依頼を「書き込み中」と数えて、片付けを見送らないため
+                self.application = release_cleanup.ReleaseCleanup(gate, module, gate.read_only)
+                self.pid = os.getpid()
                 print(f"[production-history] worker={self.pid} initialized", flush=True)
             app = self.application
         return app(environ, start_response)

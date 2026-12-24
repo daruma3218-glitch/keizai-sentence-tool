@@ -54,6 +54,14 @@ class _CardBusy(Exception):
     pass
 
 
+def release_note(d):
+    """公開済みと分かった回の、公開日と絵を片付ける日。記録を読めなくても、制作の画面は開けるようにする。"""
+    try:
+        return {} if production_history.pinned(d) else production_history.link_info(d)
+    except (ValueError, KeyError, TypeError, OSError):
+        return {}
+
+
 class VariantFailed(ValueError):
     """画像 AI が描けなかった。画面にそのまま出してよい短い理由。"""
 
@@ -347,7 +355,8 @@ def register(module):
                                region_edit_enabled=not is_suasi_style(saved.get("worldview_desc", "")),
                                realphoto_enabled=saved.get("allow_ai_realphoto", True) is not False,
                                style_name=((context or {}).get("profile") or {}).get("style_name", ""),
-                               title=(context or {}).get("title") or manifest.get("title") or job_id)
+                               title=(context or {}).get("title") or manifest.get("title") or job_id,
+                               release=release_note(d))
 
     def payload(d):
         lib = current_library(d)
