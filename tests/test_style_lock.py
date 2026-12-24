@@ -38,7 +38,7 @@ def test_keizai_channel_locks_its_world():
     d = ch["defaults"]
     assert ch["name"] == "日本カラクリ経済学"
     assert d["style_lock"] is True
-    assert d["allow_ai_realphoto"] is False
+    assert d["realphoto_after_photo"] is True  # 2026-12-24: 本物の写真を先に探し、無い時だけ AI の実写風
     assert d["worldview_mode"] is True
     assert (ROOT / d["character_ref"]).exists()
     world = d["worldview_desc"]

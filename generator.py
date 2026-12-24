@@ -311,6 +311,14 @@ def _caption_font(size: int):
     return f
 
 
+# 写真が見つからない場面に、AI が代わりに描く実写風の決まり（2026-12-24・日本カラクリ経済学）。
+# 実在の人・会社・出来事の「証拠の写真」に見える絵を作らない。右上の「イメージ」は、これとは別に入る。
+STAND_IN_PHOTO_RULE = (
+    "This picture stands in for a photo that could not be found. Show an ordinary, anonymous scene: no recognizable "
+    "real person, no real company name, logo or product packaging, and nothing that looks like news footage of a "
+    "specific real event. People, if any, are unnamed and natural-looking.")
+
+
 @image_operation
 def add_image_caption(path, text: str = "イメージ") -> bool:
     """画像の右上に半透明の「イメージ」キャプションを焼き込む（realphoto 用）。"""

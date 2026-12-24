@@ -24,6 +24,7 @@ Wikimedia Commons API に限定し、**許可ライセンスのみ採用**＋ラ
 import json
 import re
 import threading
+import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -34,6 +35,7 @@ from utils import claude_query, parse_json_object
 # 写っているものを確かめる候補の数（1回の検索あたり・1枚15〜25秒）と、1件あたりの上限
 JUDGE_MAX = 4
 JUDGE_BUDGET = 6
+SCENE_BUDGET = 4  # ふだんの場面は、無ければ代わりの絵を作れるので、見比べる数を抑えて全体を待たせない
 # 写真として使う形式（本・文書のスキャンの DjVu・TIFF・PDF は使わない）
 _PHOTO_MIMES = ("image/jpeg", "image/png", "image/webp")
 
@@ -43,13 +45,13 @@ _API = "https://commons.wikimedia.org/w/api.php"
 _UA = ("SentenceTsukuru/1.0 (https://sentence.apprendre.jp/; educational video production by apprendre Inc.) "
        "Python-urllib")
 WIKIMEDIA_MIN_INTERVAL = 1.0   # Wikimedia への要求は1秒に1件まで（全スレッド共通）
+BUSY_WAITS = (4, 8)  # 検索が混んでいる時の断り（エラーの番号なしで返る）は、この秒数だけ待って探し直す（12/24）
 _wm_lock = threading.Lock()
 _wm_last = [0.0]
 
 
 def wikimedia_get(url: str, timeout: int = 20, retries: int = 2) -> bytes:
     """Wikimedia（API・画像）を1秒に1件までで取得する。429 は Retry-After を待って取り直す。"""
-    import time
     import urllib.error
     for attempt in range(retries + 1):
         with _wm_lock:
@@ -120,8 +122,8 @@ def search_commons_one(query: str, limit: int = 12, timeout: int = 20,
 
 def search_commons_candidates(query: str, limit: int = 12, timeout: int = 20,
                               min_w: int = 400, min_h: int = 300, max_n: int = JUDGE_MAX,
-                              errors: Optional[list] = None) -> list:
-    """Commons を検索し、許可ライセンスの写真を検索順に最大 max_n 枚返す。
+                              errors: Optional[list] = None, wide: bool = False) -> list:
+    """Commons を検索し、許可ライセンスの写真を検索順に最大 max_n 枚返す（wide＝横長だけ）。
 
     errors にリストを渡すと、検索の失敗（通信・API のエラー）を書き足す（9/28 本番で 0/3 件の原因が
     見えなかったため。以前は失敗を黙って「0件」にしていた）。
@@ -136,12 +138,18 @@ def search_commons_candidates(query: str, limit: int = 12, timeout: int = 20,
         "iiurlwidth": "1280",
     }
     url = _API + "?" + urllib.parse.urlencode(params)
-    try:
-        data = json.loads(wikimedia_get(url, timeout=timeout).decode("utf-8"))
-    except Exception as e:
-        if errors is not None:
-            errors.append(f"{type(e).__name__}: {str(e)[:80]}")
-        return []
+    for pause in (*BUSY_WAITS, None):
+        try:
+            data = json.loads(wikimedia_get(url, timeout=timeout).decode("utf-8"))
+        except Exception as e:
+            if errors is not None:
+                errors.append(f"{type(e).__name__}: {str(e)[:80]}")
+            return []
+        if not isinstance(data, dict):  # 結果の代わりに空の一覧 [] が返ることがある
+            data = {"error": {"code": "too-busy", "info": "検索の答えが空"}}
+        if pause is None or "too-busy" not in str((data.get("error") or {}).get("code")):
+            break
+        time.sleep(pause)
     if errors is not None and data.get("error"):
         errors.append(f"API: {str(data['error'].get('info') or data['error'])[:80]}")
     pages = (data.get("query") or {}).get("pages") or {}
@@ -161,8 +169,8 @@ def search_commons_candidates(query: str, limit: int = 12, timeout: int = 20,
         if not _license_ok(short):
             continue
         w, h = ii.get("width", 0) or 0, ii.get("height", 0) or 0
-        if w < min_w or h < min_h:
-            continue  # 小さすぎ（ロゴ・アイコン）を除外
+        if w < min_w or h < min_h or (wide and w < h * 1.2):
+            continue  # 小さすぎ（ロゴ・アイコン）・縦長を除外
         found.append({
             "url": ii.get("url", ""),
             "thumb_url": ii.get("thumburl") or ii.get("url", ""),
@@ -189,8 +197,19 @@ PHOTO_JUDGE_QUERY = """この写真を、動画の次の文の場面に使える
 文が特定の店舗や時代（1号店・創業当時など）を指していて、写真が同じ会社・ブランドの別の店舗や今の姿のときも
 match は true にし、exact を false にしてください（編集の人が注記を見て使うかを決めます）。
 本の表紙・文書や新聞や地図のスキャン・ロゴやバナーや文字だけの画像・無関係の物や場所・同じ名前の別の物・
-判別できない写真は match を false。
+判別できない写真は match を false。{scene}
 JSON のみ: {{"match": true または false, "exact": true または false, "what": "写っているものを短く"}}"""
+
+
+# 特定の物ではない、ふだんの場面（sel に scene がある文）の写真に足す条件（2026-12-24・日本カラクリ経済学）。
+# 12/24 の試しで、「税抜価格を決め直す」場面に震災の品切れの棚が、値上げを疑う場面に特定のスーパーの売り場が選ばれた。
+SCENE_NOTE = "この文は、特定の店・会社・人・出来事の話ではありません。ふだんの場面が伝わる写真を探しています。"
+SCENE_JUDGE = "\n" + SCENE_NOTE + """次の写真は、探しているものが写っていても match を false。
+・会社・店・商品の名前や広告が大きく読める（文の話が、その会社のことに見えてしまう）
+・災害・事故・抗議・式典・感染対策の仕切りなど、特定の出来事や時期が分かる
+・顔の分かる人が大きく写っている
+・日付や機種名などの文字が焼き込まれている／国や時代が場面と合わない
+・ぶれ・ピンぼけ・暗さ・傾きで、動画に使うには見にくい"""
 
 
 def photo_shows_topic(client, sel: dict, cand: dict, timeout: int = 20, data: bytes = None) -> tuple:
@@ -204,7 +223,7 @@ def photo_shows_topic(client, sel: dict, cand: dict, timeout: int = 20, data: by
         return None, f"写真を取得できず（{type(e).__name__}）"
     text = PHOTO_JUDGE_QUERY.format(sentence=(sel.get("sentence") or sel.get("topic") or "")[:200],
                                     topic=sel.get("topic", ""), query=sel.get("query", ""),
-                                    title=cand.get("title", "")[:120])
+                                    title=cand.get("title", "")[:120], scene=SCENE_JUDGE if "scene" in sel else "")
     try:
         response = client.messages.create(
             model=CLAUDE_MODEL, max_tokens=300, system=PHOTO_JUDGE_SYSTEM,
@@ -253,11 +272,12 @@ def _translate_queries(client, queries: list, log=None) -> dict:
 def run_commons_search_for_selections(
     client, selections: list, max_workers: int = 8,
     log: Optional[Callable] = None, item_callback: Optional[Callable] = None,
-    should_stop: Optional[Callable] = None,
+    should_stop: Optional[Callable] = None, used=(),
 ) -> dict:
     """各 selection(query) で Commons を検索。日本語0件は英訳して再検索。
 
     should_stop() が真になったら、残りは探さずに終える（利用者が止めた回）。
+    ふだんの場面（scene）は、ほかの文や前回（used＝ページの URL）で使った写真を使わない。
 
     item_callback(info) に結果を渡す。info = {no, thumb_url, source_url, source_title,
     topic, license, license_url, attribution, commons_page_url}。
@@ -286,15 +306,28 @@ def run_commons_search_for_selections(
         return info
 
     judged = {}  # {no: 見せた候補の題}（同じ写真を何度も判定しない）
+    taken, gate = set(used), threading.Lock()
+
+    def _taken(sel, cand, take=False):
+        page = cand.get("commons_page_url") or cand.get("title")
+        with gate:
+            if "scene" in sel and page in taken:
+                return True
+            if take:
+                taken.add(page)
+            return False
 
     def _find(sel, query, min_w=400, min_h=300):
         """検索して、写っているものを確かめた最初の候補を返す（判定役が無いときは先頭）。"""
         if stop():
             return None
         seen = judged.setdefault(sel["no"], set())
+        limit = SCENE_BUDGET if "scene" in sel else JUDGE_BUDGET
+        if len(seen) >= limit:
+            return None
         errs = []
         cands = search_commons_candidates(query, 12, 20, min_w, min_h, max_n=JUDGE_MAX if client else 1,
-                                          errors=errs)
+                                          errors=errs, wide="scene" in sel)
         if errs:
             log("websearch", f"Commons №{sel.get('no')} 検索エラー（{query[:30]}）: {errs[0]}")
         for cand in cands:
@@ -302,13 +335,13 @@ def run_commons_search_for_selections(
                 return None
             if client is None:
                 return cand
-            if cand.get("title") in seen or len(seen) >= JUDGE_BUDGET:
+            if cand.get("title") in seen or len(seen) >= limit or _taken(sel, cand):
                 continue
             seen.add(cand.get("title"))
             ok, what = photo_shows_topic(client, sel, cand)
-            if ok:
+            if ok and not _taken(sel, cand, take=True):
                 return {**cand, "photo_note": what}
-            note = f"写っているもの: {what}" if ok is False else what
+            note = "同じ写真を別の場面で使用" if ok else f"写っているもの: {what}" if ok is False else what
             log("websearch", f"Commons №{sel.get('no')} 「{cand.get('title', '')[:40]}」は不採用（{note}）")
         return None
 
@@ -324,7 +357,8 @@ def run_commons_search_for_selections(
             steps.append((en, 400, 300))
         steps.append((en or q, 240, 160))
         for base in dict.fromkeys(x for x in (en, q) if x):
-            steps += [(short, 400, 300) for short in shorter_queries(base)]
+            # ふだんの場面を「Japan」のような1語まで縮めると、無関係の写真を見るだけになる
+            steps += [(short, 400, 300) for short in shorter_queries(base) if " " in short or "scene" not in sel]
         for query, w, h in dict.fromkeys(steps):
             res = _find(sel, query, w, h)
             if res:
@@ -382,16 +416,25 @@ SUGGEST_QUERY_PROMPT = """動画の次の文の場面に使う写真を、Wikime
 Commons で探す英語の検索語（固有名詞を先頭に、3〜5語）と、探しているもの（日本語で短く）を答えてください。
 JSON のみ: {{"query": "英語の検索語", "topic": "探しているもの"}}"""
 
+SCENE_QUERY_PROMPT = """動画の次の文の場面に使う写真を、Wikimedia Commons で探します。
+文: {sentence}
+前後の段落: {context}
 
-def suggest_query(client, sentence: str, context: str = "") -> dict:
-    """文と前後の段落から Commons の検索語を決める（1枚の作り直しで、ルーターの検索語が無いとき）。
+""" + SCENE_NOTE + """
+会社名・店名・商品名は使わず、国や場所と、写っていてほしい物で、Commons で探す英語の検索語（3〜5語。
+例: Japan supermarket checkout）と、探しているもの（日本語で短く）を答えてください。
+JSON のみ: {{"query": "英語の検索語", "topic": "探しているもの"}}"""
+
+
+def suggest_query(client, sentence: str, context: str = "", scene: bool = False) -> dict:
+    """文と前後の段落から Commons の検索語を決める（1枚の作り直しで、ルーターの検索語が無いとき・scene＝ふだんの場面）。
 
     9/28: 「1980年4月18日、東京・原宿に、立ち飲みスタイルの1号店を開きます。」は文に店名が無く、
     文をそのまま検索しても写真が見つからなかった（店名＝ドトールは前の文にある）。
     """
     try:
-        text = claude_query(client, SUGGEST_QUERY_PROMPT.format(sentence=(sentence or "")[:200],
-                                                                context=(context or "")[:600]),
+        prompt = SCENE_QUERY_PROMPT if scene else SUGGEST_QUERY_PROMPT
+        text = claude_query(client, prompt.format(sentence=(sentence or "")[:200], context=(context or "")[:600]),
                             "あなたは画像検索の担当です。JSON オブジェクトのみ返す。", max_tokens=300)
         obj = parse_json_object(text)
     except Exception:

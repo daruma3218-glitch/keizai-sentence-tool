@@ -389,6 +389,7 @@ def register(module):
                                suasi_presenter_enabled=is_suasi_style(saved.get("worldview_desc", "")),
                                region_edit_enabled=not is_suasi_style(saved.get("worldview_desc", "")),
                                realphoto_enabled=saved.get("allow_ai_realphoto", True) is not False,
+                               photo_first=bool(saved.get("realphoto_after_photo")),
                                style_name=(resolve_style(profile(ch["id"]), channel_diagrams.ENGINE_STYLE) if by_zukai
                                            else (context or {}).get("profile") or {}).get("style_name", ""),
                                title=title or job_id,

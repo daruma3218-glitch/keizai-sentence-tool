@@ -32,6 +32,7 @@ from generator import (
     DEFAULT_CONCURRENCY,
     PROVIDER_NANOBANANA,
     PROVIDER_GPT_IMAGE,
+    STAND_IN_PHOTO_RULE,
     VALID_PROVIDERS,
 )
 
@@ -103,6 +104,7 @@ class SentencePipeline:
         source_videos_per_chapter: int = 3,  # 章ごとの元ネタ動画の最大収集数
         style_lock: bool = False,           # 世界観の設定文を全イラスト/図解の生成指示に固定する
         allow_ai_realphoto: bool = True,    # False: AI実写風(realphoto)を作らず世界観イラストにする
+        realphoto_after_photo: bool = False,  # True: 先に本物の写真を探し、見つからない時だけ AI実写風にする
         style_check: bool = False,          # 検品で画風も判定し、外れた画像を1回だけ作り直す
         limb_check: bool = False,           # 人物の腕・手の崩れを2つのAIで検品し、最大2回作り直す
         coverage_mode: str = "legacy",
@@ -169,6 +171,7 @@ class SentencePipeline:
         self.style_lock = bool(style_lock) and bool(self.worldview_desc.strip())
         self.style_lock_text = self.worldview_desc.strip() if self.style_lock else ""
         self.allow_ai_realphoto = bool(allow_ai_realphoto)
+        self.realphoto_after_photo = bool(realphoto_after_photo) and self.allow_ai_realphoto
         # 画風チェックは「基準画像（先生キャラ）と世界観ロックの設定文」が揃うときだけ
         self.limb_check = bool(limb_check)
         self.style_check = (bool(style_check) and self.style_lock and bool(self.character_ref_path)
@@ -374,9 +377,15 @@ class SentencePipeline:
             )
         return changed
 
-    def _realphoto_fallback_route(self) -> str:
-        """AI実写風を作らないチャンネルでは、実写風の代わりに世界観イラストを使う。"""
-        return "realphoto" if self.allow_ai_realphoto else "illustration"
+    def _realphoto_fallback_route(self, entry=None) -> str:
+        """写真が見つからない場面に、AI が代わりに描く種類。
+
+        AI実写風を作らないチャンネルは世界観イラスト。先に写真を探すチャンネルは、実写風が合う場面（ai_photo）だけ実写風。
+        特定の人物・出来事の写真が無い時まで実写風にすると、本物の写真に見える絵ができてしまう。
+        """
+        if not self.allow_ai_realphoto or (self.realphoto_after_photo and not (entry or {}).get("ai_photo")):
+            return "illustration"
+        return "realphoto"
 
     def _apply_web_photo_policy(self, routes: dict) -> None:
         """Apply last, including cached routes and intro/realism overrides."""
@@ -394,24 +403,50 @@ class SentencePipeline:
         フラットなイラストと混ざるとタッチの差が大きく、人物は違和感も出やすい
         （2026-09-25 カラクリ経済学: 実写風は本物の写真かフラットなイラストへ差し替えられていた）。
         boost 等の後処理のあとに呼ぶ（後処理が realphoto を足しても必ず変換される）。
+
+        realphoto_after_photo のチャンネル（2026-12-24 カラクリ経済学）では、実写風が合う場面を先に写真探しへ回し、
+        見つからない時だけ AI の実写風にする。写真と実写風を合わせて画像の2割（PHOTO_SHARE）を超える分は、イラスト。
         """
-        if self.allow_ai_realphoto:
+        if self.allow_ai_realphoto and not self.realphoto_after_photo:
             return 0
+        look_for = self._scenes_for_photos(routes) if self.realphoto_after_photo else set()
+        for no in look_for:
+            routes[no].update(route="web_photo", engine="ai", ai_photo=True, search_query="", topic="",
+                              reason=f"{routes[no].get('reason', '')}（先に写真を探し、無ければAI実写風）".strip())
+        if look_for:
+            self._log("router", f"実写が合う {len(look_for)} 件は、先に本物の写真を探します",
+                      "見つからない時だけ、AIの実写風（「イメージ」と入ります）を作ります")
         changed = 0
         for no, rt in routes.items():
             if rt.get("route") != "realphoto":
                 continue
             rt["route"] = "illustration"
             rt["engine"] = "ai"
-            rt["reason"] = f"{rt.get('reason', '')}（AI実写風なし設定→世界観イラスト）".strip()
+            rt["reason"] = (f"{rt.get('reason', '')}" + ("（写真と実写風は2割まで→世界観イラスト）" if self.realphoto_after_photo
+                                                         else "（AI実写風なし設定→世界観イラスト）")).strip()
             changed += 1
         if changed:
             self._log(
                 "router",
-                f"AI実写風なし設定: realphoto {changed} 件を世界観イラストへ変換",
+                (f"写真と実写風の割合: 残りの realphoto {changed} 件は世界観イラストにします" if self.realphoto_after_photo
+                 else f"AI実写風なし設定: realphoto {changed} 件を世界観イラストへ変換"),
                 "本物の写真が必要な文は Web写真（Commons）のまま使います",
             )
         return changed
+
+    PHOTO_SHARE = 0.2  # 写真と実写風を合わせた割合の上限。世界観のイラストと図解が主役のままになるように
+
+    def _scenes_for_photos(self, routes: dict) -> set:
+        """実写風が合う場面のうち、先に本物の写真を探すもの。重要な場面から、同じ重要度なら動画の全体から均等に選ぶ。"""
+        room = (min(self.web_image_count, round(min(self.max_diagrams, len(routes)) * self.PHOTO_SHARE))
+                - sum(rt.get("route") == "web_photo" for rt in routes.values()))
+        levels: dict = {}
+        for no in sorted(no for no, rt in routes.items() if rt.get("route") == "realphoto"):
+            levels.setdefault(int(routes[no].get("importance", 3) or 3), []).append({"no": no})
+        chosen: set = set()
+        for level in sorted(levels, reverse=True):
+            chosen |= self._select_evenly_distributed(levels[level], room - len(chosen))
+        return chosen
 
     def _remove_image_text_terms(self, rows_with_prompts: list) -> int:
         """文字なし運用のチャンネルでは、画像内テキスト許可語を全部消す。"""
@@ -1479,6 +1514,7 @@ class SentencePipeline:
                         "query": rt.get("search_query") or r.get("sentence", "")[:30],
                         "topic": rt.get("topic") or r.get("sentence", "")[:20],
                         "sentence": r.get("sentence", ""),  # 写真に写っているものの確認用
+                        **({"scene": r.get("block_text", "")} if rt.get("ai_photo") else {}),
                     })
                     # 1枚の「Web写真で作り直す」でも同じ検索語を使えるよう行に残す（9/28）
                     self._update_row(r["no"], web_query=selections[-1]["query"],
@@ -1490,21 +1526,37 @@ class SentencePipeline:
             self._log("websearch",
                       f"Web 画像取得を並列起動: {len(selections)} 件（ルーター選定・同時 {web_workers} 並列）")
 
+            def name_scenes():
+                """実写風が合う場面は、選び分けの時に検索語が付かない。文と前後の段落から、探す物を決める。"""
+                from concurrent.futures import ThreadPoolExecutor
+                from commons_searcher import suggest_query
+                scenes = [s for s in selections if "scene" in s]
+                with ThreadPoolExecutor(max_workers=web_workers) as pool:
+                    found = pool.map(lambda s: {} if _stop_looking() else suggest_query(client, s["sentence"], s["scene"], True), scenes)
+                    for s, words in zip(scenes, found):
+                        with photo_gate:
+                            if words and not _photos_closed():
+                                s.update(query=words["query"], topic=words["topic"] or s["topic"])
+                                self._update_row(s["no"], web_query=s["query"], web_query_topic=s["topic"])
+
             def web_task_auto():
                 try:
+                    name_scenes()
                     if self.photo_source in ("commons", "commons_then_quote"):
                         # v3 Step3: Wikimedia Commons 限定（許可ライセンスのみ・権利安全）
                         from commons_searcher import run_commons_search_for_selections
                         found = run_commons_search_for_selections(
                             client, selections, max_workers=web_workers,
                             log=self._log, item_callback=_web_on_item, should_stop=_stop_looking,
+                            used=[found["source_url"] for found in web_results_accumulator if found.get("source_url")],
                         )
                         if self.photo_source == "commons_then_quote" and not _stop_looking():
                             # 2026-09-28 社長「引用で使う前提で範囲を広げたら編集しやすくなりそう」:
                             # Commons に無かった文は、公式サイト・百科事典・報道の写真を引用として探す
                             from quote_searcher import run_quote_search_for_selections
+                            # 特定の物でなくてよい場面（scene）は、自由に使える Commons だけ。引用で他社の写真を借りない
                             run_quote_search_for_selections(
-                                client, [s for s in selections if s["no"] not in found],
+                                client, [s for s in selections if s["no"] not in found and "scene" not in s],
                                 max_workers=3, log=self._log, item_callback=_web_on_item,
                                 should_stop=_stop_looking,
                             )
@@ -1887,18 +1939,20 @@ class SentencePipeline:
         # 「待機」のまま画像枚数が大きく減る。画像化対象(display=image)なのにローカル画像が無い
         # 行だけを realphoto に降格して、AI実写風で代替生成する。
         # AI実写風なしのチャンネル（allow_ai_realphoto=False）は世界観イラストで代替する。
+        # 先に写真を探すチャンネル（realphoto_after_photo）は、場面ごとにどちらかを決める。
         self._stop_point()
         web_fallback_results = []
         fallback_targets = []
-        fallback_route = self._realphoto_fallback_route()
-        fallback_label = "AI実写風" if fallback_route == "realphoto" else "世界観イラスト"
         if self.route_mode == "auto" and web_photo_rows:
+            stand_in = {r["no"]: self._realphoto_fallback_route(routes.get(r["no"])) for r in web_photo_rows}
+            label = {"realphoto": "AI実写風", "illustration": "世界観イラスト"}
 
             def fallback_target(r):
+                kind = stand_in[r["no"]]
                 return {
                     "index": r["no"],
                     "prompt": r.get("prompt", ""),
-                    "type": fallback_route,
+                    "type": kind,
                     "suasi_pose": r.get("suasi_pose", ""),
                     "suasi_pose_reason": r.get("suasi_pose_reason", ""),
                     "section": r.get("chapter_title", ""),
@@ -1910,7 +1964,7 @@ class SentencePipeline:
                     "allowed_terms": r.get("allowed_terms", []),
                     "style": self.style_preset,
                     # 世界観イラストで代替する時は、先生が描かれる行だけ参照画像を使う
-                    "character": bool(r.get("character", False)) and fallback_route == "illustration",
+                    "character": bool(r.get("character", False)) and kind == "illustration",
                 }
 
             missing_web_rows = []
@@ -1921,9 +1975,9 @@ class SentencePipeline:
                 if not self._wants_image(r):
                     continue
                 st = state_by_no.get(r["no"], {})
+                kind = stand_in[r["no"]]
                 if r["no"] in drawn_for_web:
-                    self._update_row(r["no"], route=fallback_route, engine="ai",
-                                     route_reason=f"Web画像取得失敗→{fallback_label}で代替")
+                    self._update_row(r["no"], route=kind, engine="ai", route_reason=f"Web画像取得失敗→{label[kind]}で代替")
                     reused_fallback.append(st)
                     continue
                 has_local_web = bool(st.get("web_local_file"))
@@ -1931,8 +1985,8 @@ class SentencePipeline:
                 if has_local_web or has_ai_file:
                     continue
                 rr = dict(r)
-                rr["route"] = fallback_route
-                rr["route_reason"] = f"Web画像取得失敗→{fallback_label}で代替"
+                rr["route"] = kind
+                rr["route_reason"] = f"Web画像取得失敗→{label[kind]}で代替"
                 rr["engine"] = "ai"
                 missing_web_rows.append(rr)
 
@@ -1940,7 +1994,8 @@ class SentencePipeline:
                 self._progress(3, f"Web未取得分をAI代替生成中（0/{len(missing_web_rows)}）...", 93)
                 self._log(
                     "websearch",
-                    f"Web/Commonsで取得できなかった {len(missing_web_rows)} 件を{fallback_label}で代替生成します",
+                    f"Web/Commonsで取得できなかった {len(missing_web_rows)} 件を"
+                    + "・".join(dict.fromkeys(label[r["route"]] for r in missing_web_rows)) + "で代替生成します",
                     "50枚指定時にWeb取得失敗分が待機のまま残る問題を防ぎます",
                 )
                 # 使わなかった写真の出典を、代わりに描く絵に付けない（一次情報を集めるチャンネルのページは参考として残す）
@@ -1948,7 +2003,7 @@ class SentencePipeline:
                 for r in missing_web_rows:
                     self._update_row(
                         r["no"],
-                        route=fallback_route,
+                        route=r["route"],
                         route_reason=r["route_reason"],
                         engine="ai",
                         status="pending",
@@ -1972,12 +2027,14 @@ class SentencePipeline:
                     self._log("websearch", f"指示文を作るAIが応答しなかった {len(silent)} 件は、描かずに残しました",
                               "この場面の「作り直す」を押すと、指示文から作り直します")
                 for r in fallback_prompts:
+                    if stand_in[r["no"]] == "realphoto" and self.realphoto_after_photo:
+                        r["prompt"] = r.get("prompt", "") + "\n\n" + STAND_IN_PHOTO_RULE  # 作り直す時も同じ決まりで描く
                     self._update_row(
                         r["no"],
                         prompt_fallback=bool(r.get("prompt_fallback")),
                         prompt=r.get("prompt", ""),
                         allowed_terms=r.get("allowed_terms", []),
-                        type=fallback_route,
+                        type=stand_in[r["no"]],
                         suasi_pose=r.get("suasi_pose", ""),
                         suasi_pose_reason=r.get("suasi_pose_reason", ""),
                     )
@@ -2142,6 +2199,7 @@ class SentencePipeline:
             "worldview_desc": self.worldview_desc,
             "style_lock": self.style_lock,
             "allow_ai_realphoto": self.allow_ai_realphoto,
+            "realphoto_after_photo": self.realphoto_after_photo,
             "style_check": self.style_check,
             "channel_id": self.channel_id,
             "route_mode": self.route_mode,
@@ -2511,9 +2569,12 @@ class SentencePipeline:
     def _verify_target(self, client, t, theme, filename="", **style_kwargs):
         """1枚を原稿の文脈（テーマ・章・前後段落）と照らす。"""
         from verifier import verify_image
+        terms = t.get("allowed_terms")
+        if t.get("type") == "realphoto" and self.realphoto_watermark:
+            terms = [*(terms or []), "イメージ"]  # 右上に入れた印。余計な文字と見て描き直さないように
         return verify_image(
             client, self.images_dir / (filename or f"{t['index']}.png"), t.get("excerpt", ""), t.get("type", "diagram"),
-            allowed_terms=t.get("allowed_terms"), block_context=t.get("block_text", ""),
+            allowed_terms=terms, block_context=t.get("block_text", ""),
             chapter=t.get("section", ""), theme=theme, **style_kwargs)
 
     def _verify_and_fix(self, results, generation_targets, gemini_key, openai_key, theme=""):
@@ -2866,7 +2927,7 @@ class SentencePipeline:
             state = self._rows_state.get(r.get("index"), {})
             if not r.get("success") or not t or state.get("limb_checked") or state.get("hand_fixed"):
                 continue
-            if t.get("type") == "illustration" or depicts_recurring_character(
+            if t.get("type") in ("illustration", "realphoto") or depicts_recurring_character(
                     t.get("prompt", ""), t.get("type", ""), self.style_lock_text):
                 targets.append(t)
         if not targets:

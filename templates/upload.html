@@ -334,6 +334,7 @@
             <p id="styleLockNote" class="hidden text-[11px] text-emerald-800 bg-emerald-50 rounded-lg px-3 py-2 mt-2 leading-relaxed">
               🔒 このチャンネルは<strong>世界観ロック</strong>です。上の設定文を、すべてのイラスト・図解の生成指示にそのまま入れて、シーンごとに画風が変わらないようにします。
               <span id="noRealphotoNote" class="hidden">AIの実写風画像は作りません（本物の写真が必要な文は Commons の写真、それ以外は同じ画風のイラスト）。</span>
+              <span id="photoFirstNote" class="hidden">実写が合う場面は、先に本物の写真を探します。見つからない時だけ、AIの実写風（右上に「イメージ」）を作ります。写真と実写風は、合わせて画像の2割までです。</span>
             </p>
           </div>
 
@@ -708,6 +709,8 @@
       if (lockNote) lockNote.classList.toggle('hidden', !d.style_lock);
       const noRealNote = document.getElementById('noRealphotoNote');
       if (noRealNote) noRealNote.classList.toggle('hidden', d.allow_ai_realphoto !== false);
+      const photoFirst = d.allow_ai_realphoto !== false && !!d.realphoto_after_photo;
+      document.getElementById('photoFirstNote').classList.toggle('hidden', !photoFirst);
       setRange('concurrency', 'concurrencyLabel', d.concurrency);
       if (d.max_diagrams != null) maxDiagrams.value = d.max_diagrams;
       maxDiagramsInput.hidden = maxDiagramsInput.disabled = opt.value !== 'roshia';
@@ -773,7 +776,8 @@
         world,
         d.allow_ai_realphoto === false ? (d.photo_source === 'commons_then_quote'
           ? '実写: Commons・出典付き写真の候補を探す（AIの実写風は作らない）'
-          : '実写: AIの実写風は作らない（本物の写真は Commons から）') : null,
+          : '実写: AIの実写風は作らない（本物の写真は Commons から）')
+          : d.realphoto_after_photo ? '実写: 先に本物の写真を探し、無い時だけ AI の実写風（「イメージ」と入る）' : null,
         check,
         (maxDiagramsError.hidden ? `枚数: 画像は最大 ${fd.get('max_diagrams')} 枚・` : '枚数: 図解枚数を確認してください・') +
           (webImageCount.disabled ? 'Web写真はオフ' :

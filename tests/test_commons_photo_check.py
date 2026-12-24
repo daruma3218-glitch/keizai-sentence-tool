@@ -3,6 +3,7 @@
 社長の試験（ルノアール回 №46「喫茶店業界を大きく変えたのがドトールでした」）で、19世紀の本の表紙の
 スキャン（DjVu）が採用された。検索が本の中の「Doutor」（ポルトガル語で博士）に当たっていた。
 """
+import json
 from types import SimpleNamespace
 from unittest import mock
 
@@ -103,6 +104,41 @@ def test_long_router_words_are_shortened_until_a_photo_is_found(monkeypatch):
     assert got[8]["source_title"] == "Doutor_Harajuku.jpg"
     assert asked[:3] == ["ドトールコーヒー 原宿 1号店", "Doutor Coffee Harajuku first store",
                          "Doutor Coffee Harajuku first store"]
+
+
+def test_only_wide_photos_for_an_ordinary_scene(monkeypatch):
+    """動画は横長。特定の人物・物を探す時は、縦長の写真も使う（今までどおり）。"""
+    tall, square, wide = (_page(n, name, "CC BY 4.0", w=w, h=h) for n, (name, w, h) in enumerate(
+        (("Tall.jpg", 1200, 1600), ("Square.jpg", 1200, 1100), ("Wide.jpg", 1600, 1200)), 1))
+    monkeypatch.setattr(cs, "wikimedia_get", lambda url, timeout=0: json.dumps(_pages(tall, square, wide)).encode())
+    assert [c["title"] for c in cs.search_commons_candidates("shop", wide=True)] == ["Wide.jpg"]
+    assert len(cs.search_commons_candidates("shop")) == 3
+    asked = []
+    monkeypatch.setattr(cs, "search_commons_candidates", lambda *a, **k: asked.append(k["wide"]) or [])
+    monkeypatch.setattr(cs, "_translate_queries", lambda *a, **k: {})
+    cs.run_commons_search_for_selections(object(), [{"no": 1, "query": "shop", "scene": ""}], max_workers=1)
+    cs.run_commons_search_for_selections(object(), [{"no": 1, "query": "shop"}], max_workers=1)
+    assert set(asked[:len(asked) // 2]) == {True} and asked[-1] is False
+
+
+def test_a_busy_search_waits_and_tries_again(monkeypatch):
+    """混雑の断りはエラーの番号なしで返る。前は「写真なし」と扱っていた（2026-12-24 の試し）。"""
+    busy = {"error": {"code": "cirrussearch-too-busy-error", "info": "Search is currently too busy."}}
+    found = _pages(_page(1, "Shop.jpg", "CC BY 4.0"))
+    waits = []
+    monkeypatch.setattr(cs.time, "sleep", waits.append)
+
+    def ask(*answers):
+        waits.clear()
+        answers, errors = list(answers), []
+        monkeypatch.setattr(cs, "wikimedia_get", lambda url, timeout=0: json.dumps(answers.pop(0)).encode())
+        return [c["title"] for c in cs.search_commons_candidates("shop", errors=errors)], len(errors), list(waits), answers
+
+    assert ask(busy, found) == (["Shop.jpg"], 0, [4], [])
+    assert ask([], busy, found) == (["Shop.jpg"], 0, [4, 8], [])  # 空の一覧が返っても落ちない
+    assert ask(busy, busy, busy, found) == ([], 1, [4, 8], [found])  # いつまでも待たない
+    assert ask([], [], []) == ([], 1, [4, 8], [])
+    assert ask({"error": {"code": "badvalue", "info": "x"}}, found) == ([], 1, [], [found])  # ほかの失敗は待っても直らない
 
 
 def test_single_web_photo_redo_uses_commons_for_commons_channels(tmp_path, monkeypatch):

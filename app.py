@@ -48,7 +48,7 @@ from channel_styles import is_suasi_style
 from character_refs import edit_subject
 import zukai_style
 from pipeline import SentencePipeline, VALID_STYLES
-from generator import (PROVIDER_NANOBANANA, PROVIDER_GPT_IMAGE, VALID_PROVIDERS,
+from generator import (PROVIDER_NANOBANANA, PROVIDER_GPT_IMAGE, STAND_IN_PHOTO_RULE, VALID_PROVIDERS,
                        OPENAI_IMAGE_MODEL_CHOICES, resolve_openai_image_model,
                        gemini_options, gemini_options_label)
 
@@ -792,6 +792,7 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             source_videos_per_chapter=defaults.get("source_videos_per_chapter", 3),
             style_lock=bool(defaults.get("style_lock", False)),
             allow_ai_realphoto=bool(defaults.get("allow_ai_realphoto", True)),
+            realphoto_after_photo=bool(defaults.get("realphoto_after_photo", False)),
             style_check=bool(defaults.get("style_check", False)),
             limb_check=bool(defaults.get("limb_check", False)),
             coverage_mode=defaults.get("coverage_mode", "legacy"),
@@ -1055,6 +1056,8 @@ def _build_scene_fix_prompt(sentence: str, route: str, variant_no: int, extra: s
         parts.append(
             "For labels: use only short factual labels that appear in the source sentence. Do not display generic structural labels such as 原因, 結果, 背景, 影響, 依存, 対立, 比較, 流れ unless that exact word appears in the sentence and is explicitly allowed. Express structure with arrows, grouping, placement, and line direction instead."
         )
+    if route == "realphoto" and defaults.get("realphoto_after_photo"):
+        parts.append(STAND_IN_PHOTO_RULE)
     if user_instructions:
         parts.append("Channel quality instructions: " + user_instructions[:1000])
     if worldview and route in ("diagram", "illustration") and not style_locked:
