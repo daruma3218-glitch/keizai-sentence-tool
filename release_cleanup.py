@@ -26,6 +26,7 @@ from material_space import allocated
 
 STUDIO = "sozai"
 RECORDS = ("prompts.json", "manifest.json", "rows_progress.json")
+LEAD = rules.DAY  # 絵は公開の1日以上前に作り始める。それより後の物は、公開した原稿を使った試作とみなして残す
 TAKEN_IN = {"upload", "reference", "import"}
 TAKEN_IN_LABELS = {"取り込んだ候補", "取り込んだ元画像"}
 HINTS = ("headings", "chapter")  # 見出しや章だけで見つけた、確かでない結び付け
@@ -150,7 +151,7 @@ class ReleaseCleanup:
             return dict(row, state="busy")
         if not (d / "manuscript.txt").is_file():
             return dict(row, state="no_script")
-        return {**row, **rules.judge(videos, history.manuscript(d), created(d), last, now)}
+        return {**row, **rules.judge(videos, history.manuscript(d), created(d) + LEAD, last, now)}
 
     def look(self, d, videos, remember=False):
         now = int(time.time())

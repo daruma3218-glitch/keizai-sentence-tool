@@ -130,6 +130,7 @@ def test_look_tells_every_project_and_changes_nothing(place):
     waiting = make(root, 41, seconds="000001")
     age(waiting, 20)  # 公開から30日たっても、直してから30日たっていない
     after = make(root, 35, seconds="000002")
+    trial = make(root, 40, seconds="000009")  # 公開したその日に、公開した原稿で作った試作
     other = make(root, 60, "まだ公開していない回の原稿です。北の港と鉄道の話を、これから順に説明していきます。" * 9, "000003")
     short = make(root, 60, "短い文です。", "000004")
     kept = make(root, 60, seconds="000005")
@@ -146,7 +147,7 @@ def test_look_tells_every_project_and_changes_nothing(place):
     assert rows[due.name]["state"] == "due" and rows[due.name]["video"] == VIDEO
     assert rows[due.name]["pictures"] == 3 and rows[due.name]["bytes"] >= 900 * 26 and rows[due.name]["overlap"] > .9
     assert rows[due.name]["title"] == "クリミアの回" and rows[due.name]["second"] < .2
-    for d, state in ((waiting, "waiting"), (after, "made_after"), (other, "no_video"), (short, "short"),
+    for d, state in ((waiting, "waiting"), (after, "made_after"), (trial, "made_after"), (other, "no_video"), (short, "short"),
                      (kept, "kept"), (busy, "busy"), (blank, "no_script"), (broken, "held")):
         assert rows[d.name]["state"] == state, d.name
     assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
