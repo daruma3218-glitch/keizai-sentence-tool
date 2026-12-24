@@ -338,8 +338,8 @@ def test_release_date_is_shown_before_cleanup(place):
     stamp = history.link_file(d).stat().st_mtime_ns
     look(entry, videos(**{VIDEO: 10}), note=True)
     assert history.link_file(d).stat().st_mtime_ns == stamp  # 変わらなければ書き直さない
-    day = time.strftime("%Y/%m/%d", time.gmtime(time.time() - 10 * DAY + 9 * 3600))
-    due = time.strftime("%Y/%m/%d", time.gmtime(time.time() + 20 * DAY + 9 * 3600))
+    # 公開日と同じ時刻（NOW）から計算する。試験の途中で日付が変わっても、食い違わない
+    day, due = (time.strftime("%Y/%m/%d", time.gmtime(NOW + days * DAY + 9 * 3600)) for days in (-10, 20))
     for page in (client.get("/production-history/" + d.name).text, client.get("/materials/jobs/" + d.name).text):
         assert day in page and due + " 以降に、作った絵を" in page
     history.write(history.archive_dir(d) / (d.name + ".keep"), b"keep")

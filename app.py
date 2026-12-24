@@ -2142,11 +2142,8 @@ def api_status(job_id):
     if state.get("status") == "interrupted":
         import restart_followup
         response["resuming_soon"] = restart_followup.coming_soon(sys.modules[__name__], state)
-    if state.get("status") == "completed" and state.get("ai_missing"):
-        made = material_store.load_library(OUTPUT_DIR / job_id)["candidates"]
-        if not any(row.get("variant_error") or not (row.get("filename") or made.get(str(row.get("no"))))
-                   for row in material_store.source_rows(OUTPUT_DIR / job_id)):
-            response["ai_missing"] = 0  # 描けなかった場面は、素材選びで作り直し終えている。もう一度描かせない
+    if state.get("status") == "completed" and state.get("ai_missing") and not material_store.lacking(OUTPUT_DIR / job_id):
+        response["ai_missing"] = 0  # 描けなかった場面は、素材選びで作り直し終えている。もう一度描かせない
     return jsonify(response)
 
 

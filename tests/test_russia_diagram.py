@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -107,8 +108,14 @@ class Pictures:
 
     def client(self, key):
         assert key == "fake-ROSHIA"
-        return SimpleNamespace(images=SimpleNamespace(generate=lambda **kw: self.reply("generate", kw),
-                                                      edit=lambda **kw: self.reply("edit", kw)))
+        return SimpleNamespace(images=SimpleNamespace(with_streaming_response=SimpleNamespace(
+            generate=lambda **kw: self.stream("generate", kw), edit=lambda **kw: self.stream("edit", kw))))
+
+    @contextmanager
+    def stream(self, method, kw):
+        """本物と同じ形：返事を待つ間は画像処理の枠を使わない（枠が1つの器でも、待っている間にほかの画面が動く）。"""
+        reply = self.reply(method, kw)
+        yield SimpleNamespace(parse=lambda: reply)
 
     def reply(self, method, kw):
         call = SimpleNamespace(method=method, **kw)
@@ -619,6 +626,9 @@ def test_the_button_for_missing_pictures_goes_away_once_the_scenes_were_made_by_
     assert missing() == 2  # 場面2が、まだ残っている
     assert russia.variant(d, "by-hand-2", kind="generate", no=2, count=1).status_code == 200
     assert missing() == 0 and saved(d, "job.json")["ai_missing"] == 2  # 記録は変えない
+    for broken in ("{", "[]", "{}"):  # 採用の記録を読めない時も、進み具合の画面は止めない
+        (d / "material_library.json").write_text(broken, "utf-8")
+        assert missing() == 2, broken
 
 
 def test_a_finished_run_is_kept_when_the_rest_cannot_even_start(russia, monkeypatch):
