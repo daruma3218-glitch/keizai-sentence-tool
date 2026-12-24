@@ -33,6 +33,12 @@ SPOKEN = SCRIPT.replace("順番に", "順に")  # 字幕は、原稿と少しだ
 KEY = Ed25519PrivateKey.generate()
 
 
+def north():
+    """同じ制作に入っている、まだ公開していない後編の原稿。"""
+    return "".join(f"{40 + k}日目の冬、港を出た{k * 13 + 1}隻の船と、雪の線路を走る{k * 7 + 1}本の列車が、"
+                   f"北の町へ石炭と小麦を届けました。" for k in range(1, 12))
+
+
 def make(root, days, text=SCRIPT, seconds="000000", legacy=True):
     """days 日前に作った、古い形の案件（素材スタジオになる前の回は material_context.json が無い）。"""
     made = time.gmtime(time.time() - days * DAY)
@@ -75,11 +81,13 @@ def place(studio, monkeypatch):  # noqa: F811
     return root, release_cleanup.ReleaseCleanup(inner, app, lambda: False), client
 
 
-def videos(**published):
+NOW = int(time.time())  # 何度頼んでも同じ公開日時になるように、1度だけ決める
+
+
+def videos(spoken=None, **published):
     """{動画: 何日前に公開したか} を、字幕の印つきの一覧にする。"""
-    now = int(time.time())
-    text = {VIDEO: SPOKEN, OTHER: "別の動画の字幕です。" * 60 + "森と湖の国の歩みを、三つの時代に分けてたどります。" * 20}
-    return [{"id": video, "channel": "russia", "published": now - int(days * DAY),
+    text = {OTHER: "別の動画の字幕です。" * 60 + "森と湖の国の歩みを、三つの時代に分けてたどります。" * 20, **(spoken or {})}
+    return [{"id": video, "channel": "russia", "published": NOW - int(days * DAY),
              "marks": rules.pack(rules.marks(rules.plain(text.get(video, SPOKEN))))} for video, days in published.items()]
 
 
@@ -154,6 +162,35 @@ def test_look_tells_every_project_and_changes_nothing(place):
     # 30日たっていない公開・後からもう一度公開された物（総集編など）も待つ
     assert look(entry, videos(**{VIDEO: 29}))[due.name]["state"] == "waiting"
     assert look(entry, videos(**{VIDEO: 40, "Sou-shuu_01": 3}))[due.name]["state"] == "waiting"
+
+
+def test_a_trial_of_a_released_script_stays_after_a_rerun(place):
+    """公開した原稿で作った試作は、後から総集編や再公開が出て30日たっても、片付けない。"""
+    root, entry, _ = place
+    trial, made = make(root, 45), make(root, 70, seconds="000001")
+    listed = videos(**{VIDEO: 60, "Sou-shuu_01": 35})
+    rows = look(entry, listed)
+    assert rows[trial.name]["state"] == "made_after" and rows[made.name]["state"] == "due"
+    assert clean(entry, listed, {trial.name: "Sou-shuu_01"})[trial.name]["state"] == "made_after"
+    assert (trial / "images" / "one.png").exists()
+
+
+def test_a_partly_released_script_stays(place):
+    """前編と後編をまとめた制作は、前編だけの公開では片付けない。後編に少し使った時も、後編の公開から30日待つ。"""
+    root, entry, _ = place
+    half = make(root, 60, SCRIPT[:700] + north())
+    most = make(root, 60, SCRIPT + north(), "000001")
+    row = look(entry, videos(**{VIDEO: 40}), note=True)[half.name]
+    assert (row["state"], row["why"]) == ("held", "partial") and .5 <= row["overlap"] < .7
+    assert not history.link_file(half).exists()  # 片付けない制作に、片付ける日は出さない
+    assert clean(entry, videos(**{VIDEO: 40}), {half.name: VIDEO})[half.name]["why"] == "partial"
+    assert (half / "images" / "one.png").exists()
+    later = {OTHER: north() + SCRIPT[:120]}
+    row = look(entry, videos(later, **{VIDEO: 40, OTHER: 5}))[most.name]
+    assert row["state"] == "waiting" and row["overlap"] >= .7 and .3 <= row["second"] < .5
+    assert abs(row["due"] - (NOW + 25 * DAY)) < 2 and row["video"] == VIDEO
+    assert clean(entry, videos(later, **{VIDEO: 40, OTHER: 5}), {most.name: VIDEO})[most.name]["state"] == "waiting"
+    assert look(entry, videos(later, **{VIDEO: 40, OTHER: 31}))[most.name]["state"] == "due"
 
 
 def test_clean_removes_only_generated_pictures_of_named_projects(place):
@@ -253,6 +290,42 @@ def test_interrupted_cleanup_finishes_next_time(place, monkeypatch):
     assert not (d / "images" / "two.webp").exists()
 
 
+def test_interrupted_cleanup_continues_after_a_restart(place, monkeypatch):
+    """絵を消し切った直後に止まっても、再起動で装置の番号が変わっても、次の朝に続きから終わる。"""
+    root, entry, _ = place
+    d, listed, write = make(root, 60), videos(**{VIDEO: 40}), history.write
+    with monkeypatch.context() as patch:
+        def stop(path, data, *a, **k):
+            if b'"done"' in data:
+                raise OSError("stop")
+            return write(path, data, *a, **k)
+        patch.setattr(history, "write", stop)
+        assert clean(entry, listed, {d.name: VIDEO})[d.name]["why"] == "OSError"
+    record = history.read(history.marker(d))
+    assert record["state"] == "prepared" and not (d / "images" / "one.png").exists()
+    row = look(entry, listed)[d.name]
+    assert row["state"] == "due" and row["pictures"] == 0
+    row = clean(entry, listed, {d.name: VIDEO})[d.name]
+    assert row["state"] == "cleaned" and row["pictures"] == 3 and history.read(history.marker(d))["state"] == "done"
+    # 1枚も消していない所で止まり、再起動で装置の番号だけが変わった制作
+    other, unlink = make(root, 60, seconds="000001"), Path.unlink
+    with monkeypatch.context() as patch:
+        def refuse(path, *a, **k):
+            if path.suffix in history.EXT:
+                raise OSError("stop")
+            return unlink(path, *a, **k)
+        patch.setattr(Path, "unlink", refuse)
+        assert clean(entry, listed, {other.name: VIDEO})[other.name]["why"] == "OSError"
+    record = history.read(history.marker(other))
+    moved = dict(record, files={name: [stamp[0] + 1, *stamp[1:]] for name, stamp in record["files"].items()})
+    # 文字の記録が違う時は、続きとみなさない
+    history.write(history.marker(other), json.dumps(dict(moved, text=dict(record["text"], **{"job.json": "0" * 64}))).encode())
+    assert clean(entry, listed, {other.name: VIDEO})[other.name]["why"] == "changed"
+    history.write(history.marker(other), json.dumps(moved).encode())
+    assert clean(entry, listed, {other.name: VIDEO})[other.name]["state"] == "cleaned"
+    assert not (other / "images" / "one.png").exists()
+
+
 def test_release_date_is_shown_before_cleanup(place):
     root, entry, client = place
     d = make(root, 30)
@@ -272,6 +345,20 @@ def test_release_date_is_shown_before_cleanup(place):
     assert "公開済みです" not in client.get("/materials/jobs/" + d.name).text
     history.link_file(d).write_bytes(b"{")  # 記録が壊れていても、制作の画面は開く
     assert client.get("/materials/jobs/" + d.name).status_code == 200
+
+
+def test_the_date_is_shown_even_when_the_card_already_told_the_video(place):
+    """カードなどで先に結び付いていても、片付ける日は画面に出す。カードの番号は残す。"""
+    root, entry, client = place
+    d, listed = make(root, 30), videos(**{VIDEO: 10})
+    for source in ("card", "document", "script"):
+        before = dict(video=VIDEO, published=listed[0]["published"], card="AbcDE012", channel="russia", source=source, checked=1)
+        history.write(history.link_file(d), json.dumps(before).encode())
+        assert "以降に、作った絵を" not in client.get("/production-history/" + d.name).text
+        look(entry, listed, note=True)
+        after = history.read(history.link_file(d))
+        assert after["source"] == "captions" and after["card"] == "AbcDE012" and after["video"] == VIDEO
+        assert after["due"] + " 以降に、作った絵を" in client.get("/production-history/" + d.name).text
 
 
 def test_another_binding_puts_both_on_hold(place):

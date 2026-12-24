@@ -27,6 +27,8 @@ from material_space import allocated
 STUDIO = "sozai"
 RECORDS = ("prompts.json", "manifest.json", "rows_progress.json")
 LEAD = rules.DAY  # 絵は公開の1日以上前に作り始める。それより後の物は、公開した原稿を使った試作とみなして残す
+WHOLE = 0.7  # 原稿のここまで話されていなければ残す（前編だけが公開された回・大きく書き直した回）
+PART = 0.3   # 原稿のここまで話されている動画は、どれも公開から30日待つ
 TAKEN_IN = {"upload", "reference", "import"}
 TAKEN_IN_LABELS = {"取り込んだ候補", "取り込んだ元画像"}
 HINTS = ("headings", "chapter")  # 見出しや章だけで見つけた、確かでない結び付け
@@ -66,6 +68,20 @@ def freed(d, names):
     return total
 
 
+def careful(row, videos, text, start, now):
+    """見分けた結果に、消した絵は戻せないので、残す側の用心を足す（release_match.py は音声とも共通の見分け方）。"""
+    if row["state"] not in ("due", "waiting"):
+        return row
+    shares = videos.shares(rules.plain(text))
+    if any(share >= rules.SAME and video["published"] < start for share, video in shares):
+        # 公開した原稿で作った試作。後から総集編や再公開が出ても、その回の制作とはみなさない
+        return dict(row, state="made_after")
+    if shares[0][0] < WHOLE:
+        return dict(row, state="held", why="partial")
+    due = max(row["due"], *(video["published"] + rules.WAIT_DAYS * rules.DAY for share, video in shares if share >= PART))
+    return dict(row, due=due, state="due" if due <= now else "waiting")
+
+
 def plan(d, now):
     """(残す文字の記録, 消す絵)。1つでも確かめられなければ history.Hold。"""
     library, kept = history.read(d / "material_library.json", {}), set()
@@ -85,9 +101,7 @@ def note(d, row, now):
     path = history.link_file(d)
     before = history.read(path, {})
     history.check(not before.get("conflict"), "publication_conflict")
-    if before and before["source"] not in (*HINTS, "captions"):
-        if before["video"] == row["video"]:
-            return
+    if before and before["source"] not in (*HINTS, "captions") and before["video"] != row["video"]:
         history.write(path, json.dumps(dict(before, conflict=True)).encode())
         raise history.Hold("publication_conflict")
     after = dict(video=row["video"], published=row["published"], channel=row["channel"], card=before.get("card", ""),
@@ -151,7 +165,8 @@ class ReleaseCleanup:
             return dict(row, state="busy")
         if not (d / "manuscript.txt").is_file():
             return dict(row, state="no_script")
-        return {**row, **rules.judge(videos, history.manuscript(d), created(d) + LEAD, last, now)}
+        text, start = history.manuscript(d), created(d) + LEAD
+        return careful({**row, **rules.judge(videos, text, start, last, now)}, videos, text, start, now)
 
     def look(self, d, videos, remember=False):
         now = int(time.time())
@@ -166,7 +181,9 @@ class ReleaseCleanup:
             row.update(flags=len(library.get("flags", {})), comments=material_comments.counts(d)["open"])
             if row["state"] == "due":
                 _, pictures = plan(d, now)
-                row.update(state="due" if pictures else "empty", pictures=len(pictures), bytes=freed(d, pictures))
+                # 途中で止まった片付けは、絵が残っていなくても挙げて、終わりの記録まで付けてもらう
+                row.update(state="due" if pictures or history.retired(d) else "empty", pictures=len(pictures),
+                           bytes=freed(d, pictures))
         except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
             row.update(state="held", why=rules.reason(exc))
         return row
@@ -207,7 +224,9 @@ class ReleaseCleanup:
         old, current = history.read(marker, {}), vault.current
         if old:
             history.check(old["state"] == "prepared" and old["binding"]["video"] == video and old["text"] == text
-                          and all(old["files"].get(name) == stamp for name, stamp in pictures.items()), "changed")
+                          # 先頭の装置の番号は、再起動で変わりうるので比べない
+                          and all(old["files"].get(name, [])[1:] == stamp[1:] for name, stamp in pictures.items()),
+                          "changed")
             record = old
         else:
             if not pictures:

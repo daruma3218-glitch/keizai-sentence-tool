@@ -41,6 +41,12 @@
     const msg = event.data;
     if (!msg || msg.type !== 'diagram-view-v1' || typeof msg.path !== 'string') return;
     const path = msg.path;
+    // The history page opens for a cleaned-up job and from the link in the editor. It is in view, so nothing is wrong.
+    if (path === '/production-history' || path.startsWith('/production-history/')) {
+      clearTimeout(timer);
+      help.hidden = recovery.hidden = true;
+      return;
+    }
     const isJob = path.startsWith(root + '/jobs/') && jobPattern.test(path.slice((root + '/jobs/').length));
     if (!isJob && path !== root && path !== root + '/history') return;
     const search = new URLSearchParams();
