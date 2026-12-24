@@ -150,15 +150,21 @@ def _limbs(studio, monkeypatch, verdict):
 
 def test_the_limb_check_gives_up_when_the_judges_do_not_answer(studio, monkeypatch):
     studio.run()
-    judged = _limbs(studio, monkeypatch, lambda no: time.sleep(0.03) or {"ok": None, "problems": [], "judges": [{"problems": ["判定できず（worker_unavailable）"]}]})
+    gave_up = threading.Event()
+
+    def no_answer(no):
+        if len(judged) > studio.pipe.REVIEW_GIVE_UP:  # 打ち切った後に始まった分を数える。混んだ器で一瞬止まっても、先へ進みすぎない
+            gave_up.wait(10), time.sleep(0.5)
+        return {"ok": None, "problems": [], "judges": [{"problems": ["判定できず（worker_unavailable）"]}]}
+    judged = _limbs(studio, monkeypatch, no_answer)
     targets = [{"index": 1, "type": "illustration", "prompt": "p"}]
     many = [dict(targets[0], index=n) for n in range(1, 41)]
     for n in range(1, 41):
         (studio.dir / "images" / f"{n}.png").write_bytes((studio.dir / "images" / "1.png").read_bytes())
     studio.pipe.limb_check, logs = True, []
-    studio.pipe._log = lambda kind, text, *a: logs.append(text)
+    studio.pipe._log = lambda kind, text, *a: logs.append(text) or ("打ち切りました" in text and gave_up.set())
     studio.pipe._check_limbs([{"success": True, "index": n} for n in range(1, 41)], many, keys=("k", "k"))
-    assert len(judged) <= 6 + 2 * studio.pipe.LIMB_PARALLEL and any("打ち切りました" in text for text in logs)
+    assert len(judged) <= studio.pipe.REVIEW_GIVE_UP + 2 * studio.pipe.LIMB_PARALLEL and any("打ち切りました" in text for text in logs)
 
 
 def test_broken_limbs_are_still_redrawn(studio, monkeypatch):

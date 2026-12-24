@@ -684,7 +684,9 @@
     }
     try {
       const synced = await Studio.api(base + '/sync', {method:'POST', timeout:auto ? AUTO_LIMIT : HAND_LIMIT});
-      applyPayload(synced); refreshTrouble = null; resumePending(); sendKept();
+      const place = auto && data ? viewPosition() : null;  // 自動の読み直しでは、見ていた場面と位置をそのままにする
+      applyPayload(synced); if (place?.no) restorePosition(place);
+      refreshTrouble = null; resumePending(); sendKept();
       const broken = synced.unreadable || [];
       if (broken.length) Studio.notice('場面 ' + broken.slice(0, 8).join('・') + (broken.length > 8 ? ' ほか' : '') +
         ' の絵を読み込めませんでした。ほかの場面は読み込みました。この場面は「候補を生成」で作り直してください。', true);

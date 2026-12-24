@@ -237,15 +237,6 @@ def source_rows(job_dir):
     return sorted(rows, key=lambda r: int(r.get("no") or 0))
 
 
-def lacking(job_dir):
-    """絵の足りない場面が残っているか。素材選びで作り直した場面は、足りているとみなす。記録を読めない時は、残っているとみなす。"""
-    try:
-        made = load_library(job_dir)["candidates"]
-        return any(row.get("variant_error") or not (row.get("filename") or made.get(str(row["no"]))) for row in source_rows(job_dir))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return True
-
-
 def job_titles(*records):
     """画面に出す題（案件の題）と、この回の題。
 

@@ -20,6 +20,7 @@ import pipeline as plmod  # noqa: E402
 import quote_searcher  # noqa: E402
 import verifier  # noqa: E402
 from generator import STAND_IN_PHOTO_RULE  # noqa: E402
+from test_resume_keeps_work_20261224 import _client, studio as by_hand  # noqa: E402,F401
 from test_stop_and_resume import studio  # noqa: E402,F401
 
 ON = dict(allow_ai_realphoto=True, realphoto_after_photo=True)
@@ -48,15 +49,15 @@ def test_only_karakuri_looks_for_a_photo_first():
 
 
 def test_a_full_episode_keeps_illustrations_in_the_lead(tmp_path):
-    """本番の1本（265文・写真11・実写風が合う42）と同じ数で、写真と実写風は合わせて画像150枚の2割まで。"""
+    """本番の1本（265文・写真11・実写風が合う39）と同じ数で、写真と実写風は合わせて画像150枚の2割まで。"""
     routes = {n: entry("illustration") for n in range(1, 266)}
     for n in range(5, 265, 24):
         routes[n] = entry("web_photo")
-    scenes = [n for n in range(3, 266, 6) if routes[n]["route"] == "illustration"][:42]
+    scenes = [n for n in range(3, 266, 6) if routes[n]["route"] == "illustration"][:39]
     for n in scenes:
         routes[n] = entry("realphoto", 5 if n in scenes[-3:] else 3)
     photos = sum(k == "web_photo" for k in kinds(routes).values())
-    assert (photos, len(scenes)) == (11, 42)
+    assert (photos, len(scenes)) == (11, 39)
     turned = pipe(tmp_path)._apply_realphoto_policy(routes)
     tried = sorted(n for n, rt in routes.items() if rt.get("ai_photo"))
     assert len(tried) == 30 - photos and turned == len(scenes) - len(tried)
@@ -230,6 +231,20 @@ def test_people_in_realistic_images_are_checked_for_broken_arms(episode, monkeyp
     monkeypatch.setattr(limb_qa, "check_limbs", lambda path, *a, **k: seen.append(int(Path(path).stem)) or {"ok": True, "problems": []})
     episode.run(limb_check=True, openai_key="dummy", **episode.options)
     assert 7 in seen and 8 not in seen  # 本物の写真は見ない
+
+
+@pytest.mark.parametrize("channel", ["keizai", "otona"])
+def test_changing_the_kind_in_the_progress_page_follows_the_same_rule(by_hand, monkeypatch, channel):  # noqa: F811
+    """進み具合の「ルート違い」→「実写風」。この道だけ、決まりが付いていなかった。"""
+    by_hand.run()
+    settings = app.get_channel(channel)
+    monkeypatch.setattr(app, "get_channel", lambda *a: settings)
+    no = next(n for n, row in by_hand.rows().items() if row["route"] == "illustration" and row.get("filename"))
+    for data in ({"force_route": "realphoto"}, {"force_route": "realphoto"}, {}):  # 続けて描き直しても、重ならずに付いたまま
+        answer = _client().post(f"/api/regenerate/{by_hand.dir.name}/{no}", data=data)
+        assert answer.status_code == 200, answer.text
+        assert by_hand.rows()[no]["route"] == "realphoto"
+        assert by_hand.asked[no].count(STAND_IN_PHOTO_RULE) == (channel == "keizai")
 
 
 def test_a_realistic_image_asked_by_hand_follows_the_same_rule():

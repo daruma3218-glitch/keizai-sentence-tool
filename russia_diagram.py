@@ -30,6 +30,7 @@ from zukai_port import bridge, candidates, edit_prompts, extractor, frame, pictu
 
 WORLDVIEW = "roshia"
 POINTS, PLAN = "diagram_points.json", "diagram_plan.json"
+UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)  # 記録が無い・壊れている・書きかけ
 BEFORE = "manifest_before.json"  # 完成した回で、描けなかった絵だけを描いている間の、前の完成の記録
 LABELS = {"diagram": "図解", "illustration": "イラスト", "realphoto": "実写風", "map": "地図", "chart": "グラフ"}
 MAP_CREDIT = "Natural Earth（日本の立場版）"
@@ -319,6 +320,11 @@ def run(p, options):
     earlier = (store.read(p.output_dir / "rows_progress.json", {}) or {}).get("rows") or []
     known = {v["filename"]: v for r in earlier for v in r.get("diagram_variants") or []}
     notes = {name: v["notes"] for name, v in known.items() if v.get("notes")}
+    was = {r["no"]: r.get("error") for r in earlier}
+    try:  # 完成した回の、描けなかった絵だけを描く時
+        by_hand = _made_by_hand(p.output_dir, store.read(p.output_dir / BEFORE)["rows"])
+    except UNREADABLE:  # はじめて作る時・止まった回の続き（前の完成の記録が無い）
+        by_hand = set()
     p._rows_state = {r["no"]: dict(r) for r in rows}
     p._dump_snapshot()
     by_scene = {}
@@ -357,6 +363,9 @@ def run(p, options):
         if not lost and p._existing_image(target["index"]):
             result[target["index"]] = ""
             refresh(target["scene"])
+        elif target["engine"] == "ai" and target["scene"] in by_hand:
+            result[target["index"]] = was.get(target["scene"]) or image_errors.GENERIC
+            refresh(target["scene"])
         else:
             todo.append(target)
     for i, target in enumerate([t for t in todo if t["engine"] == "render"], 1):
@@ -388,6 +397,24 @@ def run(p, options):
         raise ValueError(f"画像を1枚も作れませんでした。{why}設計は残っているので、「残りの生成を再開」で続きから作れます。")
     return finish(p, options, final, title=p.title_override or plan["title"], diagram_title=plan["title"], type_providers={},
                   **_counts(targets, saved))
+
+
+def _made_by_hand(folder, rows):
+    """描けなかったので、素材選びで候補を作った場面。残りの絵を描く時に、同じ絵をもう一度買わない。"""
+    made = store.load_library(folder)["candidates"]
+    return {row["no"] for row in rows if not row.get("filename") and made.get(str(row["no"]))}
+
+
+def left_to_draw(folder):
+    """完成した回に、まだ描く絵が何枚あるか。素材選びで作り直した場面は数えない。記録を読めない時は None。"""
+    try:
+        rows = store.read(folder / "rows_progress.json")["rows"]
+        by_hand = _made_by_hand(folder, rows)
+        done = {v["filename"] for row in rows for v in row.get("diagram_variants") or []}
+        return sum(t["engine"] == "ai" and t["scene"] not in by_hand and f"{t['index']}.png" not in done
+                   for t in store.read(folder / PLAN)["targets"])
+    except UNREADABLE:
+        return None
 
 
 def _counts(targets, saved):

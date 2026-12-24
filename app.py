@@ -2145,8 +2145,10 @@ def api_status(job_id):
     if state.get("status") == "interrupted":
         import restart_followup
         response["resuming_soon"] = restart_followup.coming_soon(sys.modules[__name__], state)
-    if state.get("status") == "completed" and state.get("ai_missing") and not material_store.lacking(OUTPUT_DIR / job_id):
-        response["ai_missing"] = 0  # 描けなかった場面は、素材選びで作り直し終えている。もう一度描かせない
+    if state.get("status") == "completed" and state.get("ai_missing"):
+        import russia_diagram
+        left = russia_diagram.left_to_draw(OUTPUT_DIR / job_id)  # 素材選びで作り直した場面は、もう一度描かせない
+        response["ai_missing"] = state["ai_missing"] if left is None else left
     return jsonify(response)
 
 
@@ -3112,6 +3114,8 @@ def api_regenerate(job_id, no):
         target = (generated_prompts[0] if generated_prompts else source_row)
         target["route"] = force_route
         target["type"] = force_route
+        if force_route == "realphoto" and defaults.get("realphoto_after_photo"):
+            target["prompt"] = f"{target.get('prompt') or ''}\n\n{STAND_IN_PHOTO_RULE}"  # 写真が無い時の代わりと、同じ決まりで描く
         _save_regen_prompt(job_dir, target)
 
     if diagram_edit:

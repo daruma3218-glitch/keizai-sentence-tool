@@ -646,6 +646,19 @@ test('作っている間に開いた画面は、戻ってきた時に読み直�
   assert.equal(reads(), 3);
 });
 
+test('戻ってきた時の読み直しでは、見ていた場面と位置が動かない。自分で読み込んだ時は動かさない', async () => {
+  const f = fixture([], ({latest}) => { latest.status = 'running'; }); await tick();
+  const moves = []; let top = -40;
+  f.globals.window.scrollTo = to => moves.push(to.top);
+  f.element('scene-1').getBoundingClientRect = () => ({top:-200, bottom:-100});
+  f.element('scene-2').getBoundingClientRect = () => ({top, bottom:top + 100});
+  Object.defineProperty(f.element('rows'), 'innerHTML', {get:() => '', set() { top = 260; }});  // 前の場面の絵が埋まって、下へずれた
+  f.windowEvents.visibilitychange.forEach(handler => handler()); await tick();
+  assert.deepEqual(moves, [300]);
+  f.element('refresh').events.click(); await tick();
+  assert.deepEqual(moves, [300]);
+});
+
 test('a batch that was stopped does not start again after a busy answer, and a restarted run pauses it', async () => {
   const prepare = ({latest, element, storage}) => {
     latest.rows = [1,2,3,4].map(no => ({no, chapter_index:1, sentence:'Scene ' + no, display:'none', route:'diagram'}));

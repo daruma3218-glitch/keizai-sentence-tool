@@ -10,6 +10,7 @@ import json
 import re
 import sys
 import threading
+import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -465,8 +466,9 @@ def test_opening_the_library_while_drawing_keeps_the_numbers_of_the_candidates(r
 
     def look(call):
         if "scene 1 view a" in call.prompt and not seen:
-            d = russia.root / "output" / running[0]
+            d, limit = russia.root / "output" / running[0], time.monotonic() + 30
             while not (d / "images" / "6.png").exists() or not saved(d, "rows_progress.json")["rows"][0].get("diagram_variants"):
+                assert time.monotonic() < limit, "2案目の絵ができない"
                 threading.Event().wait(0.01)
             assert russia.post(d, "sync").status_code == 200
             seen.append([c["label"] for c in store.load_library(d)["candidates"]["1"]])
@@ -623,12 +625,26 @@ def test_the_button_for_missing_pictures_goes_away_once_the_scenes_were_made_by_
     missing = lambda: russia.client.get(f"/api/status/{d.name}").json["ai_missing"]
     assert missing() == 2
     assert russia.variant(d, "by-hand-1", kind="generate", no=1, count=1).status_code == 200
-    assert missing() == 2  # 場面2が、まだ残っている
+    assert missing() == 1  # 場面2が、まだ残っている
     assert russia.variant(d, "by-hand-2", kind="generate", no=2, count=1).status_code == 200
     assert missing() == 0 and saved(d, "job.json")["ai_missing"] == 2  # 記録は変えない
     for broken in ("{", "[]", "{}"):  # 採用の記録を読めない時も、進み具合の画面は止めない
         (d / "material_library.json").write_text(broken, "utf-8")
         assert missing() == 2, broken
+
+
+def test_a_scene_made_by_hand_is_not_bought_again(russia, monkeypatch):
+    """描けなかった2場面のうち1つを素材選びで作り直した後は、残りの1枚だけを描く。"""
+    d = lacking(russia, monkeypatch, "12")
+    before = saved(d)["rows"][0]["error"]
+    assert russia.variant(d, "by-hand-1", kind="generate", no=1, count=1).status_code == 200
+    russia.pictures.calls = []
+    press_again(russia, d)
+    assert [russia.pictures.scene(call) for call in russia.pictures.calls] == ["2"]
+    assert whole(d, 3) == "図解完了　保存 4 / 予定 5 枚" and saved(d)["rows"][0]["error"] == before
+    assert russia.client.get(f"/api/status/{d.name}").json["ai_missing"] == 0  # もう描く物は無い
+    assert russia.post(d, "sync").status_code == 200
+    assert [len(store.load_library(d)["candidates"][no]) for no in "12"] == [1, 1]
 
 
 def test_a_finished_run_is_kept_when_the_rest_cannot_even_start(russia, monkeypatch):

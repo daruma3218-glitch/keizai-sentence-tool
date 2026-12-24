@@ -38,7 +38,9 @@ TESTS = ["production_history", "material_vault", "material_space", "migration_en
          # 2026-12-24 公開から30日の片付けは、名指しされた回の作った絵だけを消す
          "release_cleanup",
          # 2026-12-24 ロシアの図解を図解スタジオと同じ作り方で：写しが元と同じ・描く・直す・書き出す
-         "zukai_port", "russia_diagram"]
+         "zukai_port", "russia_diagram",
+         # 2026-12-24 カラクリの実写風は、本物の写真が無い時だけ
+         "realphoto_after_photo", "commons_photo_check"]
 
 if __name__ == "__main__":
     # Build containers cannot mount /data. Tests must never inherit production
@@ -51,5 +53,6 @@ if __name__ == "__main__":
         environment.update(DATA_DIR=root, SECRET_KEY="offline-tests-only", APP_PASSWORD="offline-tests-only")
         result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                  *[f"tests/test_{name}.py" for name in TESTS]], env=environment,
-                                cwd=Path(__file__).resolve().parent.parent)
+                                cwd=Path(__file__).resolve().parent.parent,
+                                timeout=1800)  # 試験が終わらない時も、反映を黙って待たせない
     raise SystemExit(result.returncode)
