@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import image_errors
+import photo_mark
 from utils import get_anthropic_client, save_json, load_json, SNAPSHOT_IO_LOCK
 from splitter import split_manuscript
 from prompter import generate_all_prompts, CLAUDE_MODEL as PROMPTER_MODEL
@@ -93,7 +94,6 @@ class SentencePipeline:
         type_providers: Optional[dict] = None,  # route/type別の画像生成モデル上書き
         beat_mode: bool = False,           # v3: ビート単位で重要度加重配分（False=v2均等）
         chars_per_sec: float = 5.5,        # v3: 読み上げ速度（推定タイムコード用）
-        realphoto_watermark: bool = False,  # v3: realphoto に「イメージ」焼き込み
         chart_theme: Optional[dict] = None,  # v3: チャンネル別チャート/地図配色
         generation_batch_size: int = 0,       # 大量生成を章/ブロック単位で小分けにする
         generation_batch_mode: str = "block",  # block / chapter
@@ -161,7 +161,6 @@ class SentencePipeline:
         }
         self.beat_mode = bool(beat_mode)                     # v3: ビート加重配分
         self.chars_per_sec = float(chars_per_sec or 5.5)
-        self.realphoto_watermark = bool(realphoto_watermark)  # v3: 「イメージ」焼き込み
         self.chart_theme = chart_theme or None
         self.generation_batch_size = max(0, min(int(generation_batch_size or 0), 120))
         self.generation_batch_mode = generation_batch_mode if generation_batch_mode in ("block", "chapter") else "block"
@@ -1837,7 +1836,6 @@ class SentencePipeline:
                 style_preset=self.style_preset,
                 progress_callback=callback,
                 reference_image_path=self.character_ref_path,
-                realphoto_watermark=self.realphoto_watermark,
                 style_lock_text=self.style_lock_text,
             )
             self._stop_if_no_room(drawn)
@@ -2661,8 +2659,8 @@ class SentencePipeline:
         """1枚を原稿の文脈（テーマ・章・前後段落）と照らす。"""
         from verifier import verify_image
         terms = t.get("allowed_terms")
-        if t.get("type") == "realphoto" and self.realphoto_watermark:
-            terms = [*(terms or []), "イメージ"]  # 右上に入れた印。余計な文字と見て描き直さないように
+        if t.get("type") == "realphoto":
+            terms = [*(terms or []), photo_mark.TEXT]  # 右上に入れた印。余計な文字と見て描き直さないように
         if scene_plan.is_planned(t):
             style_kwargs.setdefault("diagram_blueprint", t["diagram_blueprint"])  # 場面の絵も、設計と照らして見る
         return verify_image(
@@ -2764,7 +2762,6 @@ class SentencePipeline:
                     style_preset=self.style_preset,
                     progress_callback=on_event,
                     reference_image_path=self.character_ref_path,
-                    realphoto_watermark=self.realphoto_watermark,
                     style_lock_text=self.style_lock_text,
                 )
         finally:
@@ -2930,7 +2927,6 @@ class SentencePipeline:
                 style_preset=self.style_preset,
                 progress_callback=on_event,
                 reference_image_path=self.character_ref_path,
-                realphoto_watermark=self.realphoto_watermark,
                 style_lock_text=self.style_lock_text,
             )
 
@@ -3072,7 +3068,6 @@ class SentencePipeline:
                     openai_quality=self.openai_quality, openai_model=self.openai_model, **self._gemini_options(),
                     concurrency=2, style_preset=self.style_preset,
                     reference_image_path=self.character_ref_path,
-                    realphoto_watermark=self.realphoto_watermark,
                     style_lock_text=self.style_lock_text,
                 )
             for t, _ in failed:

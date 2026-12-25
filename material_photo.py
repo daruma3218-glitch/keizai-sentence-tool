@@ -1,4 +1,5 @@
 """Photo inputs for material edits. Preserve the original and send only oriented pixels to the image model."""
+from contextlib import nullcontext
 from pathlib import Path
 
 from io import BytesIO
@@ -6,11 +7,14 @@ from io import BytesIO
 from PIL import Image, ImageOps
 
 import material_store as store
+import photo_mark
+from image_files import save_png_atomic
 from image_memory import image_operation
 from safe_images import open_image
 
 # Do not inherit an unrelated web source from the sentence's original image.
 UPLOAD_METADATA = {"origin": "upload", "web_source_url": "", "attribution": "", "license": ""}
+EDIT_SIDE = 2048  # 画像AIへ渡す写しの、長い辺の上限
 
 
 class PhotoError(ValueError):
@@ -61,9 +65,14 @@ def edit_copy(path, directory, stem):
                 raise PhotoError("加工には2,000万画素以下の画像を選んでください。")
             # Decode before any paid work. The original can be a portrait phone photo.
             photo = image.format == "JPEG"
-            image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
-            ImageOps.exif_transpose(image, in_place=True)
-            pixels = _screen_colors(image).convert(_pixel_mode(image))
+            # 「イメージ」の印は、縮めると見分けられず、外せなくなる。外してから縮め、その大きさの印を入れ直す
+            shrinks = image.format == "PNG" and max(image.size) > EDIT_SIDE
+            with photo_mark.unmarked(image) if shrinks else nullcontext(image) as plain:
+                plain.thumbnail((EDIT_SIDE, EDIT_SIDE), Image.Resampling.LANCZOS)
+                ImageOps.exif_transpose(plain, in_place=True)
+                pixels = _screen_colors(plain).convert(_pixel_mode(plain))
+                if plain is not image:
+                    pixels = photo_mark.stamp(pixels)
     except PhotoError:
         raise
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
@@ -73,6 +82,15 @@ def edit_copy(path, directory, stem):
         target = directory / (stem + (".jpg" if photo else ".png"))
         pixels.save(target, quality=95)
     return target
+
+
+@image_operation
+def mirror(source_path, target, photo=False):
+    """左右を反転する。「イメージ」の印は外して反転し、右上に入れ直す（裏返しの字を左に残さない）。photo は実写風か。"""
+    with open_image(source_path) as image:
+        ImageOps.exif_transpose(image, in_place=True)  # 横向きで記録されたスマホの写真も、見えているとおりに反転する
+        with photo_mark.unmarked(image) as plain, ImageOps.mirror(plain) as mirrored:
+            save_png_atomic(mirrored, target, photo=photo or plain is not image)
 
 
 def candidate_path(directory, candidate):

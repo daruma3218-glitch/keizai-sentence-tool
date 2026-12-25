@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 import generator
+import photo_mark
 import zukai_style
 
 
@@ -15,12 +16,11 @@ import zukai_style
 @pytest.mark.parametrize("channel,preset", [("roshia", "flat_infographic"), ("russia", zukai_style.PRESET)])
 def test_russian_photos_fill_frame_without_affecting_diagrams(tmp_path, monkeypatch, provider, channel, preset):
     import openai
-    with BytesIO() as buf, Image.new("RGB", (96, 64), "white") as im:
-        im.paste("red", (0, 5, 96, 59))
+    with BytesIO() as buf, Image.new("RGB", (960, 640), "white") as im:
+        im.paste("red", (0, 50, 960, 590))
         im.save(buf, format="PNG")
         png = buf.getvalue()
     seen = {}
-    captions = []
 
     def reply(**kwargs):
         prompt = kwargs.get("prompt") or kwargs["contents"]
@@ -31,13 +31,11 @@ def test_russian_photos_fill_frame_without_affecting_diagrams(tmp_path, monkeypa
 
     monkeypatch.setattr(openai, "OpenAI", lambda **_: SimpleNamespace(images=SimpleNamespace(generate=reply)))
     monkeypatch.setattr(generator.genai, "Client", lambda **_: SimpleNamespace(models=SimpleNamespace(generate_content=reply)))
-    monkeypatch.setattr(generator, "add_image_caption", lambda path: captions.append(path.name))
     gen = generator.ParallelImageGenerator(provider, openai_api_key="offline", gemini_api_key="offline",
-                                           channel_id=channel, style_preset=preset, realphoto_watermark=True)
+                                           channel_id=channel, style_preset=preset)
     results = asyncio.run(gen.generate_all([{"index": 1, "type": "realphoto", "prompt": "street"},
                                            {"index": 2, "type": "diagram", "prompt": "diagram"}], tmp_path))
     assert all(row["success"] for row in results), results
-    assert captions == ["1.png"]
     if provider == "gpt-image":
         assert seen["photo"]["size"] == "1536x864"
         assert seen["diagram"]["size"] == "1536x1024"
@@ -46,8 +44,10 @@ def test_russian_photos_fill_frame_without_affecting_diagrams(tmp_path, monkeypa
         assert seen["diagram"]["config"].image_config is None
     assert "10% padding" not in (seen["photo"].get("prompt") or seen["photo"]["contents"])
     with Image.open(tmp_path / "1.png") as photo, Image.open(tmp_path / "2.png") as diagram:
-        assert photo.size == (96, 54) and photo.getcolors() == [(96 * 54, (255, 0, 0))]
-        assert diagram.size == (114, 64)
+        assert photo.size == (960, 540) and photo_mark.present(photo)
+        with photo_mark.unmarked(photo) as plain:
+            assert all(low >= red - 5 and high <= red + 5 for (low, high), red in zip(plain.getextrema(), (255, 0, 0)))
+        assert diagram.size == (1138, 640) and not photo_mark.present(diagram)
 
 
 def test_other_channel_keeps_its_settings(tmp_path, monkeypatch):

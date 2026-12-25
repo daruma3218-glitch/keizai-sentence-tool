@@ -231,12 +231,9 @@ def _late(monkeypatch, tmp_path, prompts, *, wait=0.4, limit=0.1, budget=None, a
 
 
 def test_a_picture_that_arrives_late_is_used_instead_of_paid_twice(monkeypatch, tmp_path):
-    captions = []
-    monkeypatch.setattr(generator, "add_image_caption", lambda path: captions.append(path.name))
     results, seen, calls, images = _late(monkeypatch, tmp_path, [
-        {"index": 7, "prompt": "p", "type": "realphoto", "section": "第1章"}], realphoto_watermark=True)
+        {"index": 7, "prompt": "p", "type": "realphoto", "section": "第1章"}])
     assert calls == ["7.png"] and [(r["success"], r["filename"], r["error"], r["section"]) for r in results] == [(True, "7.png", "", "第1章")]
-    assert captions == ["7.png"]  # 遅れて届いた絵にも「イメージ」を焼き込む
     assert [e["status"] for e in seen] == ["generating", "failed", "ok"] and seen[-1]["error"] == ""
     assert (seen[-1]["completed_total"], seen[-1]["failed_total"]) == (1, 0)
     assert (images / "7.png").is_file()

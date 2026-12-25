@@ -211,8 +211,7 @@ def run_diagram(p, options):
                 prompts=batch, output_dir=p.images_dir, channel_id=p.channel_id, provider=provider,
                 gemini_api_key=p.gemini_key, openai_api_key=p.openai_key, openai_quality=p.openai_quality,
                 openai_model=p.openai_model, style_preset=p.style_preset, concurrency=workers,
-                reference_image_path=p.character_ref_path, realphoto_watermark=p.realphoto_watermark,
-                style_lock_text=p.style_lock_text, **p._gemini_options())
+                reference_image_path=p.character_ref_path, style_lock_text=p.style_lock_text, **p._gemini_options())
             failures.update({r["index"]: r.get("error") or "" for r in drawn or [] if not r.get("success")})
             for target in batch:
                 attempted.add(target["index"])

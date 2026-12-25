@@ -245,8 +245,8 @@ def test_regenerate_chart_can_force_diagram_ai(tmp_path, monkeypatch):
     assert snap["engine"] == "ai"
 
 
-def test_regenerate_realphoto_passes_watermark_flag(tmp_path, monkeypatch):
-    """realphoto の個別再生成でも右上「イメージ」焼き込みを有効にする。"""
+def test_regenerate_realphoto_keeps_its_type(tmp_path, monkeypatch):
+    """realphoto の個別再生成は、実写風のまま元の絵から作る（右上の「イメージ」は、この種類の絵に必ず入る）。"""
     out_root = tmp_path / "output"
     job_dir = out_root / "job_realphoto"
     (job_dir / "images").mkdir(parents=True)
@@ -255,7 +255,7 @@ def test_regenerate_realphoto_passes_watermark_flag(tmp_path, monkeypatch):
     monkeypatch.setattr(
         appmod,
         "get_channel",
-        lambda channel_id: {"defaults": {"realphoto_watermark": True}},
+        lambda channel_id: {"defaults": {}},
     )
     monkeypatch.setattr(appmod, "resolve_channel_keys", lambda channel: {"gemini": "g", "openai": ""})
 
@@ -296,7 +296,6 @@ def test_regenerate_realphoto_passes_watermark_flag(tmp_path, monkeypatch):
     assert seen["entry"]["type"] == "realphoto"
     assert seen["entry"]["edit_source"] is True
     assert seen["kwargs"]["edit_image_path"] == str(job_dir / "images" / "14.png")
-    assert seen["kwargs"]["realphoto_watermark"] is True
 
 
 def test_regenerate_generation_exception_marks_snapshot_failed(tmp_path, monkeypatch):

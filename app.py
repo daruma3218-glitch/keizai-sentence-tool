@@ -782,7 +782,6 @@ def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str
             type_providers=_effective_tp,
             beat_mode=bool(defaults.get("beat_mode", False)),
             chars_per_sec=defaults.get("chars_per_sec", 5.5),
-            realphoto_watermark=bool(defaults.get("realphoto_watermark", False)),
             chart_theme=defaults.get("chart_theme"),
             generation_batch_size=defaults.get("generation_batch_size", 0),
             generation_batch_mode=defaults.get("generation_batch_mode", "block"),
@@ -1211,7 +1210,6 @@ def api_scene_fix():
             style_preset=style_preset,
             progress_callback=on_progress,
             **scene_gemini_opts,
-            realphoto_watermark=bool(defaults.get("realphoto_watermark", False)) and route == "realphoto",
             reference_image_path=source_character_ref if reference_image_path else character_ref,
             edit_image_path=str(reference_image_path) if reference_image_path else None,
             style_lock_text=style_lock_text,
@@ -1239,7 +1237,6 @@ def api_scene_fix():
                 progress_callback=on_progress,
                 **scene_gemini_opts,
                 reference_image_path=character_ref,
-                realphoto_watermark=bool(defaults.get("realphoto_watermark", False)) and route == "realphoto",
                 style_lock_text=style_lock_text,
             )
     except Exception as e:
@@ -1399,7 +1396,6 @@ def api_scene_fix_revise(job_id):
             # 先生本人を直す依頼の時だけ、generator が元画像の後ろに見本を付ける
             reference_image_path=_scene_fix_character_ref(defaults, route),
             edit_image_path=str(source_image),
-            realphoto_watermark=bool(defaults.get("realphoto_watermark", False)) and route == "realphoto",
             style_lock_text=style_lock_text,
         )
     except Exception as e:
@@ -3267,7 +3263,6 @@ def api_regenerate(job_id, no):
             concurrency=1,
             reference_image_path=character_ref_path,
             edit_image_path=str(edit_image_path) if edit_image_path else None,
-            realphoto_watermark=bool(defaults.get("realphoto_watermark", False)),
             style_lock_text=style_lock_text,
             **gemini_options(params.get("gemini_thinking_level"), params.get("gemini_image_size")),
         )

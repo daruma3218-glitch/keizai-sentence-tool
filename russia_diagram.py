@@ -4,11 +4,13 @@
 （zukai_port/）をそのまま使う。ここにあるのは、それを素材スタジオの回の形に合わせる所だけ。
 - 1か所を1場面（行）にする。最初の案は必ず images/{場面の番号}.png（採用・書き出し・片付けがこの名前で探す）
 - 描く前に計画を1回だけ保存する。再開は足りない絵だけを描くので、料金が二重にかからない
-- 素材スタジオの共通の決まり（画風の文・明るい背景の文・黒い背景の見張り・「イメージ」の印）は通さない。足すと同じ絵でなくなる
+- 素材スタジオの共通の決まり（画風の文・明るい背景の文・黒い背景の見張り）は通さない。足すと同じ絵でなくなる
+- 実写風の「イメージ」の印は、図解スタジオでも必ず入れるので、ここでも入れる（photo_mark.py・2026-12-25）
 """
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import errno
+import functools
 import logging
 import os
 import re
@@ -215,7 +217,7 @@ def draw(client, item, path, model, quality="medium", attempts=ATTEMPTS, wait=No
     for attempt in range(attempts):
         done, error = generator._sync_generate_image_openai(
             client, prompt, Path(path), model_name=model, size=picture.PHOTO_SIZE if photo else "1536x1024",
-            quality=quality, fill="photo" if photo else "pad", light_background=False)
+            quality=quality, fill="photo" if photo else "pad", light_background=False, photo=photo)
         if done or error == STORAGE_FULL or image_errors.lasting(error):
             break
         if attempt + 1 < attempts:
@@ -224,13 +226,14 @@ def draw(client, item, path, model, quality="medium", attempts=ATTEMPTS, wait=No
     return done, "" if done else error or "max retries exceeded"
 
 
-def edit(client, source, instruction, path, quality="medium", attempts=ATTEMPTS):
-    """元の絵を直す。3:2 に広げて渡し、返った絵を元の範囲に切り戻すので、何回直しても中身が縮まない。"""
-    upload, canvas, box = frame._prepare_edit_image(source)
+def edit(client, source, instruction, path, quality="medium", attempts=ATTEMPTS, photo=False):
+    """元の絵を直す。3:2 に広げて渡し、返った絵を元の範囲に切り戻すので、何回直しても中身が縮まない。photo は実写風か。"""
+    upload, canvas, box, marked = frame._prepare_edit_image(source)
+    save = functools.partial(frame._save_edit_response, canvas_size=canvas, box=box, output_path=Path(path), photo=photo or marked)
     error = ""
     for attempt in range(attempts):
         try:
-            if consume_openai_image(client.images, "edit", lambda reply: frame._save_edit_response(reply, canvas, box, Path(path)),
+            if consume_openai_image(client.images, "edit", save,
                                     model=EDIT_MODEL, image=("image.png", upload, "image/png"), prompt=instruction,
                                     size="{}x{}".format(*frame.EDIT_SIZE), quality=quality, n=1,
                                     background=generator.OPENAI_BACKGROUND):
@@ -564,15 +567,15 @@ def remake(d, row, target, defaults, library, key, output, slot, sent, extra="",
     return _made(results)
 
 
-def touch_up(source, defaults, key, output, slot, sent, extra="", preset="", count=1):
-    """1枚を指示（extra）どおりに直す。preset は「文字を全部消す」「各ボックスにアイコンを追加」。"""
+def touch_up(source, defaults, key, output, slot, sent, extra="", preset="", count=1, photo=False):
+    """1枚を指示（extra）どおりに直す。preset は「文字を全部消す」「各ボックスにアイコンを追加」。photo は実写風か。"""
     text = edit_text(extra, preset)
     sent([text] * count)
     client, results = image_client(key), []
     for i in range(1, count + 1):
         path = Path(output) / f"{i}.png"
         with slot:
-            results.append((path, *edit(client, source, text, path, defaults.get("openai_quality") or "medium"), []))
+            results.append((path, *edit(client, source, text, path, defaults.get("openai_quality") or "medium", photo=photo), []))
     return _made(results)
 
 

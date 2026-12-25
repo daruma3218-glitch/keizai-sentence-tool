@@ -5,6 +5,7 @@ import json
 
 from PIL import Image, ImageDraw, ImageOps
 
+import photo_mark
 from image_files import save_png_atomic
 from image_memory import image_operation
 from safe_images import open_image
@@ -77,8 +78,8 @@ def prepare(source_path, polygons, provider):
         size = tuple(max(1, round(side * scale)) for side in original.size)
         x, y = ((side - inner) // 2 for side, inner in zip(FRAME, size))
         box = (x, y, x + size[0], y + size[1])
-        with (Image.new("RGBA", FRAME, "white") as frame,
-              original.resize(size, Image.Resampling.LANCZOS) as fitted, fitted.convert("RGBA") as rgba):
+        with (Image.new("RGBA", FRAME, "white") as frame, photo_mark.unmarked(original) as plain,
+              plain.resize(size, Image.Resampling.LANCZOS) as fitted, fitted.convert("RGBA") as rgba):
             frame.paste(rgba, (x, y))
             source_png = _png(frame)
     with Image.new("L", FRAME, 0) as map_image, _selection(size, polygons) as selected:
@@ -95,14 +96,19 @@ def prepare(source_path, polygons, provider):
 
 
 @image_operation
-def restore_outside(source_path, result_path, region, polygons):
-    """Publish only selected output pixels, at the source's oriented size and with its alpha."""
+def restore_outside(source_path, result_path, region, polygons, photo=False):
+    """Publish only selected output pixels, at the source's oriented size and with its alpha.
+
+    「イメージ」の印は、囲んだ所を重ねた後に入れる（印の所を囲んでも、印は欠けない）。photo は実写風か。
+    """
     with open_image(result_path) as result, result.resize(FRAME, Image.Resampling.LANCZOS) as frame:
         content = frame.crop(region.content_box)
     with content, open_image(source_path) as source:
         ImageOps.exif_transpose(source, in_place=True)
-        mode = "RGBA" if "A" in source.getbands() or "transparency" in source.info else "RGB"
-        final = source if source.mode == mode else source.convert(mode)
-        with final, content.resize(source.size, Image.Resampling.LANCZOS) as fitted, _selection(source.size, polygons) as selected:
-            final.paste(fitted, (0, 0), selected)
-            save_png_atomic(final, result_path)
+        with photo_mark.unmarked(source) as plain:
+            marked = plain is not source
+            mode = "RGBA" if "A" in plain.getbands() or "transparency" in plain.info else "RGB"
+            final = plain if plain.mode == mode else plain.convert(mode)
+            with final, content.resize(plain.size, Image.Resampling.LANCZOS) as fitted, _selection(plain.size, polygons) as selected:
+                final.paste(fitted, (0, 0), selected)
+                save_png_atomic(final, result_path, photo=photo or marked)

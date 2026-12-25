@@ -26,9 +26,9 @@ from google.genai import types
 
 # Pillow（クロップ用）
 from PIL import Image
-from image_memory import effective_concurrency, image_operation, image_slot
+from image_memory import effective_concurrency, image_slot
 from image_transport import consume_openai_image, consume_gemini_image, before_gemini_image_body
-from image_files import NO_SPACE, STORAGE_FULL, save_png_atomic
+from image_files import NO_SPACE, STORAGE_FULL, save_png_atomic, without_mark
 import image_errors
 import russia_materials
 import scene_plan
@@ -247,15 +247,18 @@ def _crop_to_16_9(img: Image.Image, *, exact=False) -> Image.Image:
     return img.crop((left, 0, left + new_w, h))
 
 
-def _save_as_16_9(image_bytes: bytes, output_path: Path, fill: str = "pad", *, light_background=False) -> None:
-    """padは端を保つ余白、cropは全面、photoは厳密な16:9の全面。regionは部分修正用。"""
+def _save_as_16_9(image_bytes: bytes, output_path: Path, fill: str = "pad", *, light_background=False, photo=False) -> None:
+    """padは端を保つ余白、cropは全面、photoは厳密な16:9の全面。regionは部分修正用。
+
+    引数の photo は、右上に「イメージ」の印を入れる絵か（AI の実写風）。
+    """
     with ExitStack() as stack:
         source = stack.enter_context(BytesIO(image_bytes))
         img = stack.enter_context(closing(open_image(source)))
         if fill == "region":
             if abs(img.width / img.height / TARGET_RATIO - 1) > 0.02:
                 raise ValueError("部分修正の出力が元の画角と合いません")
-            save_png_atomic(img, output_path)
+            save_png_atomic(img, output_path)  # 囲んだ所だけを使う。印は、元の絵に重ねた後に入れる（material_regions）
             return
         if light_background and ("A" in img.getbands() or "transparency" in img.info):
             rgba = img if img.mode == "RGBA" else stack.enter_context(closing(img.convert("RGBA")))
@@ -275,7 +278,7 @@ def _save_as_16_9(image_bytes: bytes, output_path: Path, fill: str = "pad", *, l
         w, h = img.size
         current = w / h if h else 1.0
         if fill in ("crop", "photo") or abs(current - TARGET_RATIO) < 0.01:
-            save_png_atomic(img, output_path)
+            save_png_atomic(img, output_path, photo=photo)
             return
         bg = _detect_background_color(img)
         if light_background and max(bg) <= russia_materials.NEAR_BLACK:
@@ -287,68 +290,15 @@ def _save_as_16_9(image_bytes: bytes, output_path: Path, fill: str = "pad", *, l
         canvas = stack.enter_context(closing(Image.new("RGB", (canvas_w, canvas_h), bg)))
         offset = ((canvas_w - w) // 2, (canvas_h - h) // 2)
         canvas.paste(img, offset, img if img.mode == "RGBA" else None)
-        save_png_atomic(canvas, output_path)
-
-
-# ===== v3 Step5: realphoto キャプション焼き込み（報道映像との誤認防止）=====
-_CAPTION_FONT_DIR = Path(__file__).parent / "assets" / "fonts"
-_caption_font_cache = {}
-
-
-def _caption_font(size: int):
-    from PIL import ImageFont
-    if size in _caption_font_cache:
-        return _caption_font_cache[size]
-    f = None
-    p = _CAPTION_FONT_DIR / "NotoSansJP-Bold.ttf"
-    try:
-        if p.exists():
-            f = ImageFont.truetype(str(p), size)
-    except Exception:
-        f = None
-    if f is None:
-        f = ImageFont.load_default()
-    _caption_font_cache[size] = f
-    return f
+        save_png_atomic(canvas, output_path, photo=photo)
 
 
 # 写真が見つからない場面に、AI が代わりに描く実写風の決まり（2026-12-24・日本カラクリ経済学）。
-# 実在の人・会社・出来事の「証拠の写真」に見える絵を作らない。右上の「イメージ」は、これとは別に入る。
+# 実在の人・会社・出来事の「証拠の写真」に見える絵を作らない。右上の「イメージ」（photo_mark.py）は、これとは別に入る。
 STAND_IN_PHOTO_RULE = (
     "This picture stands in for a photo that could not be found. Show an ordinary, anonymous scene: no recognizable "
     "real person, no real company name, logo or product packaging, and nothing that looks like news footage of a "
     "specific real event. People, if any, are unnamed and natural-looking.")
-
-
-@image_operation
-def add_image_caption(path, text: str = "イメージ") -> bool:
-    """画像の右上に半透明の「イメージ」キャプションを焼き込む（realphoto 用）。"""
-    try:
-        from PIL import Image, ImageDraw
-        with ExitStack() as stack:
-            source = stack.enter_context(closing(open_image(path)))
-            im = stack.enter_context(closing(source.convert("RGBA")))
-            W, H = im.size
-            overlay = stack.enter_context(closing(Image.new("RGBA", (W, H), (0, 0, 0, 0))))
-            d = ImageDraw.Draw(overlay)
-            fsize = max(22, H // 30)
-            font = _caption_font(fsize)
-            bbox = d.textbbox((0, 0), text, font=font)
-            tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-            pad = max(8, fsize // 3)
-            m = max(10, H // 60)
-            x1 = W - tw - pad * 2 - m
-            y1 = m
-            y2 = y1 + th + pad * 2
-            d.rounded_rectangle([x1, y1, W - m, y2], radius=pad, fill=(0, 0, 0, 130))
-            d.text((x1 + pad - bbox[0], y1 + pad - bbox[1]), text, font=font,
-                   fill=(255, 255, 255, 230))
-            composited = stack.enter_context(closing(Image.alpha_composite(im, overlay)))
-            save_png_atomic(stack.enter_context(closing(composited.convert("RGB"))), path)
-        return True
-    except Exception as e:
-        print(f"  [caption ERROR] {str(e)[:80]}", flush=True)
-        return False
 
 
 # プロバイダ識別子
@@ -949,6 +899,7 @@ def _sync_generate_image_gemini(
     thinking_level: str = "",
     image_size: str = "",
     full_photo: bool = False,
+    photo: bool = False,  # 右上に「イメージ」の印を入れる
 ) -> tuple:
     """1 枚の画像を同期生成（Gemini）。
 
@@ -970,7 +921,7 @@ def _sync_generate_image_gemini(
                 if isinstance(img_data, str):
                     img_data = base64.b64decode(img_data)
                 _save_as_16_9(img_data, output_path, fill="region" if region_edit else ("photo" if full_photo else "pad"),
-                              light_background=light_background)
+                              light_background=light_background, photo=photo)
                 return True, ""
         for part in parts_iter:
             txt = getattr(part, "text", None)
@@ -1022,6 +973,7 @@ def _sync_generate_image_openai(
     fill: str = "pad",  # 16:9 への合わせ方（"crop" で画面いっぱい）
     mask_png: Optional[bytes] = None,
     light_background: bool = False,
+    photo: bool = False,  # 右上に「イメージ」の印を入れる
 ) -> tuple:
     """1 枚の画像を同期生成（OpenAI gpt-image）。
 
@@ -1037,12 +989,12 @@ def _sync_generate_image_openai(
         if b64:
             img_data = base64.b64decode(b64)
             b64 = datum = response = None
-            _save_as_16_9(img_data, output_path, fill=fill, light_background=light_background)
+            _save_as_16_9(img_data, output_path, fill=fill, light_background=light_background, photo=photo)
             return True, ""
         if url:
             import urllib.request
             with urllib.request.urlopen(url, timeout=60) as result:
-                _save_as_16_9(result.read(), output_path, fill=fill, light_background=light_background)
+                _save_as_16_9(result.read(), output_path, fill=fill, light_background=light_background, photo=photo)
             return True, ""
         return False, "neither b64_json nor url in response"
 
@@ -1110,7 +1062,7 @@ def _sync_generate_image_openai(
                 return _sync_generate_image_openai(client, full_prompt, output_path, model_name=model_name,
                                                    size="1536x1024", quality=quality,
                                                    reference_bytes=reference_bytes, fill=fill,
-                                                   light_background=light_background)
+                                                   light_background=light_background, photo=photo)
             time.sleep(3 + 2 * attempt)
 
     return False, last_error or "max retries exceeded"
@@ -1134,7 +1086,6 @@ class ParallelImageGenerator:
         progress_callback: Optional[Callable[[dict], None]] = None,
         reference_image_path: Optional[str] = None,  # キャラ固定の参照画像パス
         edit_image_path: Optional[str] = None,       # 個別再生成: 元画像を微調整する参照
-        realphoto_watermark: bool = False,  # v3 Step5: realphoto に「イメージ」焼き込み
         style_lock_text: str = "",  # 世界観ロック: チャンネルの設定文を全イラスト/図解に固定
         region_edit: Optional[RegionEdit] = None,
         channel_id: str = "",
@@ -1148,7 +1099,6 @@ class ParallelImageGenerator:
         self.openai_quality = openai_quality
         self.openai_size = openai_size
         self.style_preset = style_preset
-        self.realphoto_watermark = bool(realphoto_watermark)
         self.style_lock_text = (style_lock_text or "").strip()
         self.region_edit = region_edit
         self.composition_reference = composition_reference
@@ -1178,6 +1128,7 @@ class ParallelImageGenerator:
         self.reference_set = load_reference_set(reference_image_path) if self.reference_bytes is not None else []
 
         self.edit_reference_bytes = None
+        self.edit_marked = False  # 元の絵に「イメージ」の印があったか（画像AIには、外した絵を渡す）
         # Also correct saved V1 projects, whose profile points at the award avatar.
         # Their saved profile/history stays intact; new output uses the exact original.
         self.suasi_artworks = load_artworks() if is_suasi_style(self.style_lock_text) else {}
@@ -1190,9 +1141,9 @@ class ParallelImageGenerator:
             try:
                 ep = Path(edit_image_path)
                 if ep.exists() and ep.stat().st_size > 50:
-                    self.edit_reference_bytes = ep.read_bytes()
-                    self.edit_reference_mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                                                ".webp": "image/webp"}.get(ep.suffix.lower(), "image/png")
+                    self.edit_reference_bytes, self.edit_marked = without_mark(ep)
+                    self.edit_reference_mime = "image/png" if self.edit_marked else {
+                        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(ep.suffix.lower(), "image/png")
             except Exception:
                 self.edit_reference_bytes = None
         if self.suasi_artwork and self.edit_reference_bytes:
@@ -1250,7 +1201,7 @@ class ParallelImageGenerator:
     def _dispatch_sync_generate(self, full_prompt: str, output_path: Path,
                                 use_reference: bool = False,
                                 ref_bytes_override: Optional[bytes] = None,
-                                ref_mime_override: Optional[str] = None, *, full_photo=False) -> tuple:
+                                ref_mime_override: Optional[str] = None, *, full_photo=False, photo=False) -> tuple:
         """provider に応じた同期生成関数を呼び分ける。
 
         use_reference=True かつ参照画像があれば、キャラ固定モードで生成する。
@@ -1278,6 +1229,7 @@ class ParallelImageGenerator:
                 defer_body=self.gemini_deferred_body,
                 light_background=self.light_background,
                 full_photo=full_photo,
+                **({"photo": True} if photo else {}),
                 **({"region_edit": True} if self.region_edit else {}),
                 **({"thinking_level": self.gemini_thinking_level} if self.gemini_thinking_level else {}),
                 **({"image_size": self.gemini_image_size} if self.gemini_image_size else {}),
@@ -1297,6 +1249,7 @@ class ParallelImageGenerator:
                 reference_bytes=ref,
                 fill=fill,
                 light_background=self.light_background,
+                **({"photo": True} if photo else {}),
                 **({"mask_png": self.region_edit.mask_png} if self.region_edit else {}),
             )
 
@@ -1364,6 +1317,8 @@ class ParallelImageGenerator:
             if photo_edit and not instruction_edit:
                 raise ValueError("加工には元画像と加工指示が必要です")
             full_photo = (photo_edit or (self.is_russia and prompt_type == "realphoto")) and not self.region_edit
+            # 実写風には、必ず「イメージ」の印を入れる。少し直すだけの時は、元の絵にあった印も残す（実写風を組み合わせた時も入れる）
+            photo = prompt_type == "realphoto" or (instruction_edit and bool(self.edit_marked or prompt_entry.get("with_photo")))
             if instruction_edit:
                 full_prompt = instruction_edit_prompt(prompt_entry["edit_instruction"])
                 if limits_accent_marks(self.style_lock_text):
@@ -1461,14 +1416,13 @@ class ParallelImageGenerator:
             result = {"index": idx, "filename": None, "section": section, "excerpt": excerpt, "keypoint": keypoint,
                       "allowed_terms": allowed_terms, "type": prompt_type, "prompt": prompt_text,
                       "provider": self.provider, "success": False, "error": ""}
-            finish = functools.partial(self._finish_image, output_path, prompt_type, pose if suasi_presenter else None)
+            finish = functools.partial(self._finish_image, output_path, pose if suasi_presenter else None)
 
             try:
                 # 専用 executor + asyncio.wait_for で、1 枚が固まっても
                 # 全体（asyncio.gather）を巻き込まないようハード上限を設ける
-                dispatch = self._dispatch_sync_generate
-                if full_photo:
-                    dispatch = functools.partial(dispatch, full_photo=True)
+                dispatch = functools.partial(self._dispatch_sync_generate, **({"full_photo": True} if full_photo else {}),
+                                             **({"photo": True} if photo else {}))
                 drawing = self._executor.submit(dispatch, full_prompt, output_path, use_reference,
                                                 ref_override, ref_mime_override)
                 self._unfinished[idx] = (drawing, finish, result)
@@ -1491,7 +1445,9 @@ class ParallelImageGenerator:
             if entity_role == "canonical" and self.provider == PROVIDER_NANOBANANA:
                 if success and self._canonical_bytes is not None:
                     try:
-                        self._canonical_bytes[idx] = output_path.read_bytes()
+                        # 後続の見本。実写風は「イメージ」の印を外して見せる（字まで描き写されないように）
+                        self._canonical_bytes[idx] = ((await asyncio.get_running_loop().run_in_executor(
+                            self._executor, without_mark, output_path))[0] if photo else output_path.read_bytes())
                     except Exception:
                         self._canonical_bytes[idx] = None
                 ev = self._canonical_events.get(idx) if self._canonical_events else None
@@ -1534,11 +1490,8 @@ class ParallelImageGenerator:
 
             return result
 
-    def _finish_image(self, output_path, prompt_type, pose):
-        """描けた絵の仕上げ。すあし社長の原画を置き、実写風には「イメージ」を焼き込む（報道映像との誤認防止）。
-
-        戻り値は (失敗の文, 原画の置き方の記録)。
-        """
+    def _finish_image(self, output_path, pose):
+        """描けた絵の仕上げ。すあし社長の原画を置く。戻り値は (失敗の文, 原画の置き方の記録)。"""
         recipe = None
         if pose:
             try:
@@ -1547,11 +1500,6 @@ class ParallelImageGenerator:
                                                pose["pose_id"], pose["reason"])
             except Exception as exc:
                 return f"すあし社長の原画配置に失敗: {str(exc)[:150]}", None
-        if prompt_type == "realphoto" and self.realphoto_watermark:
-            try:
-                add_image_caption(output_path)
-            except Exception:
-                pass
         return "", recipe
 
     def _take_late_images(self) -> dict:
@@ -1674,7 +1622,6 @@ def run_parallel_generation(
     progress_callback: Optional[Callable[[dict], None]] = None,
     reference_image_path: Optional[str] = None,  # キャラ固定の参照画像
     edit_image_path: Optional[str] = None,       # 個別再生成: 元画像を微調整する参照
-    realphoto_watermark: bool = False,  # v3 Step5: realphoto に「イメージ」焼き込み
     style_lock_text: str = "",  # 世界観ロック（空なら従来どおり）
     region_edit: Optional[RegionEdit] = None,
     channel_id: str = "",
@@ -1706,7 +1653,6 @@ def run_parallel_generation(
         progress_callback=progress_callback,
         reference_image_path=reference_image_path,
         edit_image_path=edit_image_path,
-        realphoto_watermark=realphoto_watermark,
         style_lock_text=style_lock_text,
         region_edit=region_edit,
         channel_id=channel_id,

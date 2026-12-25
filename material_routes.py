@@ -42,7 +42,7 @@ from character_refs import edit_subject
 from channel_styles import resolve_style, style_choices
 from safe_images import open_image
 from image_memory import REQUEST_CAPACITY, image_slot
-from image_files import STORAGE_FULL
+from image_files import STORAGE_FULL, without_mark
 
 IMAGE_SLOTS = threading.BoundedSemaphore(REQUEST_CAPACITY)
 ACTIVE = {}
@@ -619,7 +619,7 @@ def register(module):
         response.cache_control.private = True
         return response
 
-    def draw_images(output, prompts, *, channel_id, defaults, keys, provider, route, locked, reference=None,
+    def draw_images(output, prompts, *, channel_id, defaults, keys, provider, locked, reference=None,
                     source_path=None, **extra):
         from generator import run_parallel_generation
         return run_parallel_generation(
@@ -630,7 +630,6 @@ def register(module):
             style_preset=defaults.get("style_preset", "flat_infographic"), concurrency=1,
             reference_image_path=str(reference) if reference and reference.exists() else None,
             edit_image_path=str(source_path) if source_path else None,
-            realphoto_watermark=bool(defaults.get("realphoto_watermark", channel_id == "russia")) and route == "realphoto",
             style_lock_text=locked, **extra)
 
     def character_reference(defaults, config, subject):
@@ -671,7 +670,7 @@ def register(module):
                 output.mkdir()
                 with IMAGE_SLOTS:
                     result = (draw_images(output, [prompt], channel_id=ch["id"], defaults=defaults, keys=keys,
-                                          provider=provider, route=route, locked=locked,
+                                          provider=provider, locked=locked,
                                           reference=character_reference(defaults, config, subject),
                                           source_path=store.safe_path(d, base["filename"])) or [{}])[0]
                 done = bool(result.get("success") and result.get("filename"))
@@ -932,13 +931,12 @@ def register(module):
                                   "reused_from_no": source_no, "request_id": request_id}))
             elif kind == "flip":
                 target = output / "flipped.png"
-                with open_image(store.safe_path(d, source["filename"])) as im:
-                    with ImageOps.mirror(im) as mirrored:
-                        mirrored.save(target)
+                material_photo.mirror(store.safe_path(d, source["filename"]), target, photo=source.get("route") == "realphoto")
                 preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license", "photo_edit") if k in source}
                 produced.append((target, "左右反転", {**preserved, "parent_id": source["id"], "request_id": request_id}))
             elif kind == "text":
-                target = material_text.add(material_photo.candidate_path(d, source), request.files.get("image"), text_boxes, output)
+                target = material_text.add(material_photo.candidate_path(d, source), request.files.get("image"), text_boxes, output,
+                                           photo=source.get("route") == "realphoto")
                 preserved = {k: source[k] for k in ("route", "web_source_url", "attribution", "license", "photo_edit", "presenter") if k in source}
                 produced.append((target, "文字を直した案", {**preserved, "parent_id": source["id"], "origin": "text_edit",
                                                      "request_id": request_id}))
@@ -948,7 +946,8 @@ def register(module):
             elif by_zukai and (kind == "generate" or not (photo_edit or combine or polygons)):
                 # 設計からやり直すか、絵をそのまま直す。どちらも図解スタジオと同じ頼み方
                 same = dict(key=keys["openai"], output=output, slot=IMAGE_SLOTS, sent=record_prompts, extra=extra, count=count)
-                made, missed = (russia_diagram.touch_up(material_photo.candidate_path(d, source), defaults, preset=preset, **same)
+                made, missed = (russia_diagram.touch_up(material_photo.candidate_path(d, source), defaults, preset=preset,
+                                                        photo=source_type == "realphoto", **same)
                                 if kind == "edit" else russia_diagram.remake(d, row, route, defaults, lib, source=source, **same))
                 for path, notes in made:
                     produced.append((path, label(), drawn_by_ai() if uses_image_ai else drawn_from_data(notes=notes)))
@@ -1018,10 +1017,15 @@ def register(module):
                              else character_reference(defaults, config, subject))
                 with IMAGE_SLOTS:
                     region = material_regions.prepare(source_path, polygons, provider) if polygons else None
-                    composition = (second.read_bytes(), "image/jpeg" if second.suffix == ".jpg" else "image/png") if second else None
+                    composition, with_photo = None, False
+                    if second:
+                        clean, marked = without_mark(second)
+                        composition = (clean, "image/jpeg" if second.suffix == ".jpg" and not marked else "image/png")
+                        with_photo = marked or (artwork or {}).get("route") == "realphoto"  # 実写風を足した絵にも印を入れる
                     results = draw_images(
                         # 図解スタジオと同じ作り方の回には、ロシアの背景の決まりと黒い背景の見張りを付けない（夜・地下の絵がある）
-                        output, prompts, channel_id="" if by_zukai else ch["id"], defaults=defaults, keys=keys, provider=provider, route=route,
+                        output, [{**x, "with_photo": True} for x in prompts] if with_photo else prompts,
+                        channel_id="" if by_zukai else ch["id"], defaults=defaults, keys=keys, provider=provider,
                         locked=locked, reference=reference, source_path=source_path,
                         **({"composition_reference": composition} if composition else {}),
                         **({"region_edit": region} if region else {}))
@@ -1029,7 +1033,8 @@ def register(module):
                     if result.get("success") and result.get("filename"):
                         path = store.safe_path(output, result["filename"])
                         if region:
-                            material_regions.restore_outside(source_path, path, region, polygons)
+                            material_regions.restore_outside(source_path, path, region, polygons,
+                                                             photo=source_type == "realphoto" or with_photo)
                         produced.append((path, label(bool(region)), drawn_by_ai(result.get("presenter"))))
                 missed = [r["error"] for r in results if r.get("error")]
                 if not produced:

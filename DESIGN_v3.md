@@ -194,7 +194,7 @@ renderer が例外 → その文は engine: ai へ自動降格。降格はログ
 ---
 
 ## 8. realphoto ガードレールと verifier 縮小
-- realphoto キャプション: engine: ai かつ route: realphoto は生成後 PIL で右下に半透明「イメージ」合成(`realphoto_watermark: true` 既定 ON)
+- realphoto キャプション: AI の実写風は、保存と同時に右上へ半透明の「イメージ」を入れる(`photo_mark.py`。2026-12-25 から全チャンネルで必ず入る。設定は無い)
 - verifier 縮小: chart/map が renderer 化 → Vision 検品対象は engine: ai の diagram のみ(DEFAULT_VERIFY_TYPES 変更)。モデルは `claude-haiku-4-5` に変更。判定失敗 ok=True の安全設計は維持
 - フィードバック: progress.html 各行に「ルート違い」ボタン → `POST /api/feedback/<job_id>/<no>` → `output/route_feedback.jsonl` に追記。router 起動時に同 channel_id の直近 12 件を few-shot 注入
 
@@ -210,7 +210,6 @@ renderer が例外 → その文は engine: ai へ自動降格。降格はログ
   "photo_source": "commons",
   "beat_mode": true,
   "chars_per_sec": 5.5,
-  "realphoto_watermark": true,
   "chart_theme": {
     "bg": "#FFFDF7", "main": "#1E40AF", "accent": "#C2410C",
     "grid": "#E5E7EB", "text": "#1F2937", "font": "NotoSansJP"

@@ -65,7 +65,6 @@
         },
         "beat_mode": true,
         "chars_per_sec": 5.5,
-        "realphoto_watermark": true,
         "generation_batch_size": 40,
         "generation_batch_mode": "chapter",
         "chart_theme": {
@@ -126,7 +125,6 @@
         },
         "beat_mode": true,
         "chars_per_sec": 5.5,
-        "realphoto_watermark": true,
         "generation_batch_size": 40,
         "generation_batch_mode": "chapter",
         "chart_theme": {
@@ -275,7 +273,6 @@
         "source_videos_per_chapter": 3,
         "beat_mode": true,
         "chars_per_sec": 5.5,
-        "realphoto_watermark": true,
         "chart_theme": {
           "bg": "#FFFFFF",
           "main": "#0F766E",

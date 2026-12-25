@@ -43,7 +43,6 @@ def test_only_karakuri_looks_for_a_photo_first():
     settings = {c["id"]: c["defaults"] for c in json.loads((app.PROJECT_ROOT / "channels.json").read_text(encoding="utf-8"))["channels"]}
     karakuri = settings.pop("keizai")
     assert karakuri["allow_ai_realphoto"] is True and karakuri["realphoto_after_photo"] is True
-    assert karakuri["realphoto_watermark"] is True  # 右上の「イメージ」
     assert settings["otona"]["allow_ai_realphoto"] is False  # 大人の学び直しTVは変えない
     assert not any("realphoto_after_photo" in d for d in settings.values())
 
@@ -115,7 +114,7 @@ def episode(studio, monkeypatch):  # noqa: F811
     check = verifier.verify_image
     monkeypatch.setattr(verifier, "verify_image", lambda client, path, excerpt, kind, **k: (
         studio.checked.__setitem__(int(Path(path).stem), (kind, k.get("allowed_terms"))) or check(client, path)))
-    studio.options = dict(ON, photo_source="commons_then_quote", web_image_count=30, realphoto_watermark=True)
+    studio.options = dict(ON, photo_source="commons_then_quote", web_image_count=30)
     return studio
 
 

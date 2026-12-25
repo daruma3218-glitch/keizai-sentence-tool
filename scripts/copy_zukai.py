@@ -66,16 +66,16 @@ PARTS = (
     # 手直しの枠取り：16:9 の絵を 3:2 に広げて渡し、返った絵を元の範囲に切り戻す（直すたびに中身が縮まない）
     ("generator.py", "frame.py",
      "import base64\nfrom contextlib import closing\nfrom io import BytesIO\n\nfrom PIL import Image\n\n"
-     "from generator import _detect_background_color\nfrom image_files import save_png_atomic\n"
+     "import photo_mark\nfrom generator import _detect_background_color\nfrom image_files import save_png_atomic\n"
      "from image_memory import image_operation\nfrom safe_images import open_image\n",
      ("EDIT_SIZE", "_pad_to_ratio", "_prepare_edit_image", "_save_edit_response"),
      (("@edit_pixels\ndef _prepare_edit_image(", "@image_operation\ndef _prepare_edit_image(", 1),
       # 返った絵を保存する間の画像処理の枠は、呼ぶ側（image_transport）が持っている。ここでも取ると止まったままになる
-      ('@edit_pixels\ndef _save_edit_response(response, canvas_size, box, output_path):\n'
+      ('@edit_pixels\ndef _save_edit_response(response, canvas_size, box, output_path, photo):\n'
        '    """Read one response only after a pixel slot is available."""\n    result = response.parse()\n',
-       'def _save_edit_response(result, canvas_size, box, output_path):\n'
+       'def _save_edit_response(result, canvas_size, box, output_path, photo):\n'
        '    """The caller (image_transport) already holds the pixel slot and has parsed the response."""\n', 1),
-      ("_save_png(edited, output_path)", "save_png_atomic(edited, output_path)", 1))),
+      ("_save_png(edited, output_path, photo=photo)", "save_png_atomic(edited, output_path, photo=photo)", 1))),
 )
 
 

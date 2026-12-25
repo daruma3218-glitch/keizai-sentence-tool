@@ -41,8 +41,7 @@ def overrides(options):
         return {}
     return dict(provider="gpt-image", type_providers={}, openai_image_model="", openai_quality="medium",
                 openai_quality_by_model={}, style_preset="zukai_roshia", worldview_mode=False, worldview_desc="",
-                style_lock=False, character_ref="", user_instructions="", realphoto_watermark=False,
-                skip_decorative=False)
+                style_lock=False, character_ref="", user_instructions="", skip_decorative=False)
 
 
 def resolve(module, channel_id, *, project_id="", card="", style_id="", here=False):

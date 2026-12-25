@@ -173,7 +173,7 @@
         <p class="hint">同じ原稿から別の候補を作る</p>
         <div class="quick-image-buttons" role="group" aria-label="別の種類で作り直す">
           {% for key, label in [('diagram','図解'),('illustration','イラスト'),('realphoto','実写風'),('map','地図')] %}
-          <button type="button" class="button compact" data-type="{{ key }}"{% if key == 'realphoto' and photo_first %} title="よい写真が見つからない時に使います。右上に「イメージ」と入ります"{% endif %}><span>{{ label }}</span><small>{{ '画像代なし' if key == 'map' else '画像1枚分' }}</small></button>
+          <button type="button" class="button compact" data-type="{{ key }}"{% if key == 'realphoto' %} title="{{ 'よい写真が見つからない時に使います。' if photo_first }}右上に「イメージ」と入ります"{% endif %}><span>{{ label }}</span><small>{{ '画像代なし' if key == 'map' else '画像1枚分' }}</small></button>
           {% endfor %}
           {% if channel.id == 'russia' %}<button type="button" class="button compact" data-type="web_photo"><span>Web写真</span><small>画像代なし</small></button>{% endif %}
         </div>

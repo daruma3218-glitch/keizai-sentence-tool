@@ -3,11 +3,13 @@ from contextlib import closing
 from contextlib import contextmanager
 import errno
 import hashlib
+from io import BytesIO
 from pathlib import Path
 import shutil
 import uuid
 
 from PIL import Image
+import photo_mark
 from image_memory import image_operation
 from safe_images import open_image
 
@@ -65,6 +67,30 @@ def new_version(output_path):
         temporary.unlink(missing_ok=True)
 
 
-def save_png_atomic(image, output_path):
+def save_png_atomic(image, output_path, *, photo=False):
+    """photo は AI の実写風。「イメージ」の印を入れてから保存するので、印の無い絵のファイルは、途中でも残らない。"""
+    if photo:
+        with closing(photo_mark.stamp(image)) as marked:
+            return save_png_atomic(marked, output_path)
     with new_version(output_path) as temporary:
         image.save(temporary, format="PNG")
+
+
+@image_operation
+def without_mark(path):
+    """画像AIに見せる絵。戻り値は (中身, 印があったか)。
+
+    「イメージ」の印を見せると、AI が字まで描き写して、入れ直した印と二重になる。印の無い絵は、元の中身のまま渡す。
+    """
+    data = Path(path).read_bytes()
+    try:
+        with closing(open_image(BytesIO(data))) as image:
+            if image.width * image.height > 20_000_000:  # 印の付いた絵は、いちばん大きくても1,700万画素ほど
+                return data, False
+            with photo_mark.unmarked(image) as plain, BytesIO() as clean:
+                if plain is image:
+                    return data, False
+                plain.save(clean, format="PNG")
+                return clean.getvalue(), True
+    except (OSError, ValueError, SyntaxError):
+        return data, False

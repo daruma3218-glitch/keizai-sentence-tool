@@ -134,7 +134,6 @@ def test_edits_retypes_and_exports_keep_the_source(studio, monkeypatch):
         assert opts["channel_id"] == "russia"
         assert new["parent_id"] == original["id"] and new["route"] == target
         assert opts["edit_image_path"] is None and opts["prompts"][0]["type"] == target
-        assert opts["realphoto_watermark"] == (target == "realphoto")
         assert library["selections"]["1"] == original["id"]
         if target == "realphoto":
             photo = new

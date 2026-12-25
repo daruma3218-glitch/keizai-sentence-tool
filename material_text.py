@@ -8,6 +8,7 @@ import json
 from PIL import Image, ImageOps
 
 import material_photo
+import photo_mark
 from image_files import save_png_atomic
 from image_memory import image_operation
 from safe_images import open_image
@@ -33,8 +34,8 @@ def parse(boxes, summary):
 
 
 @image_operation
-def compose(source_path, drawn_path, boxes, target):
-    """元の画像に、直した範囲だけを重ねる。"""
+def compose(source_path, drawn_path, boxes, target, photo=False):
+    """元の画像に、直した範囲だけを重ねる。「イメージ」の印の所は、直した範囲に入っていても元のまま残す。photo は実写風か。"""
     with open_image(drawn_path) as drawn, open_image(source_path) as source:
         ImageOps.exif_transpose(source, in_place=True)
         if drawn.size != source.size:
@@ -48,11 +49,15 @@ def compose(source_path, drawn_path, boxes, target):
                 if box[0] < box[2] and box[1] < box[3]:
                     with layer.crop(box) as part:
                         final.paste(part, box)
-            save_png_atomic(final, target)
+            if photo_mark.present(source):
+                box = photo_mark.place(source.size)
+                with source.crop(box) as part:
+                    final.paste(part, box)
+            save_png_atomic(final, target, photo=photo)
 
 
-def add(source_path, upload, boxes, output):
+def add(source_path, upload, boxes, output, photo=False):
     drawn = material_photo.save_upload(upload, output, "drawn")
     target = output / "text.png"
-    compose(source_path, drawn, boxes, target)
+    compose(source_path, drawn, boxes, target, photo)
     return target

@@ -6,6 +6,7 @@ from io import BytesIO
 
 from PIL import Image
 
+import photo_mark
 from generator import _detect_background_color
 from image_files import save_png_atomic
 from image_memory import image_operation
@@ -39,18 +40,22 @@ def _pad_to_ratio(img: "Image.Image", ratio: float) -> tuple:
 
 @image_operation
 def _prepare_edit_image(source_path):
-    """Close the native pixel buffers before waiting for the remote API."""
-    with closing(open_image(source_path)) as src:
-        canvas, box = _pad_to_ratio(src, EDIT_SIZE[0] / EDIT_SIZE[1])
+    """Close the native pixel buffers before waiting for the remote API.
+
+    「イメージ」の印は外して渡す（画像AIに描き写させない）。戻り値の最後は、印が入っていたか。
+    """
+    with closing(open_image(source_path)) as src, photo_mark.unmarked(src) as plain:
+        canvas, box = _pad_to_ratio(plain, EDIT_SIZE[0] / EDIT_SIZE[1])
+        marked = plain is not src
     with closing(canvas):
         canvas_size = canvas.size
         with closing(canvas.resize(EDIT_SIZE, Image.LANCZOS)) as sent, BytesIO() as buffer:
             sent.save(buffer, format="PNG")
             upload = buffer.getvalue()
-    return upload, canvas_size, box
+    return upload, canvas_size, box, marked
 
 
-def _save_edit_response(result, canvas_size, box, output_path):
+def _save_edit_response(result, canvas_size, box, output_path, photo):
     """The caller (image_transport) already holds the pixel slot and has parsed the response."""
     datum = result.data[0] if result and result.data else None
     b64 = getattr(datum, "b64_json", None) if datum else None
@@ -59,5 +64,5 @@ def _save_edit_response(result, canvas_size, box, output_path):
     with BytesIO(base64.b64decode(b64)) as decoded, closing(open_image(decoded)) as source:
         with closing(source.convert("RGB")) as rgb, closing(rgb.resize(canvas_size, Image.LANCZOS)) as resized:
             with closing(resized.crop(box)) as edited:
-                save_png_atomic(edited, output_path)
+                save_png_atomic(edited, output_path, photo=photo)
     return True

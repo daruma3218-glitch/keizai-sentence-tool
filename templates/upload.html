@@ -781,7 +781,8 @@
         d.allow_ai_realphoto === false ? (d.photo_source === 'commons_then_quote'
           ? '実写: Commons・出典付き写真の候補を探す（AIの実写風は作らない）'
           : '実写: AIの実写風は作らない（本物の写真は Commons から）')
-          : d.realphoto_after_photo ? '実写: 先に本物の写真を探し、無い時だけ AI の実写風（「イメージ」と入る）' : null,
+          : d.realphoto_after_photo ? '実写: 先に本物の写真を探し、無い時だけ AI の実写風（「イメージ」と入る）'
+          : '実写: AI の実写風には、右上に「イメージ」と入る',
         check,
         (maxDiagramsError.hidden ? `枚数: 画像は最大 ${fd.get('max_diagrams')} 枚・` : '枚数: 図解枚数を確認してください・') +
           (webImageCount.disabled ? 'Web写真はオフ' :
