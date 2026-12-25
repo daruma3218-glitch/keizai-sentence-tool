@@ -87,6 +87,14 @@ class GateTests(unittest.TestCase):
                 self.assertEqual(starts[-4:], [("guard", 4321), ("compaction", 4321), ("vault", 4321), ("followup", 4321)])
                 self.assertEqual(heartbeat.return_value.start.call_count, 2)
 
+    def test_memory_setting_comes_before_the_studio_is_loaded(self):
+        order = []
+        with patch.dict("os.environ", {"APP_PASSWORD": "x", "SECRET_KEY": "x", "DATA_DIR": str(self.root), "MIGRATION_ACCESS": "active"}, clear=True), \
+                patch("image_memory.keep_memory_returnable", lambda: order.append("memory") or True), \
+                patch("migration_entry.importlib.import_module", lambda name: order.append(name)):
+            create_app()
+        self.assertEqual(order, ["memory", "app"])
+
     def test_empty_credentials_cannot_turn_off_auth(self):
         with patch.dict("os.environ", {"APP_PASSWORD": "", "SECRET_KEY": "", "DATA_DIR": str(self.root)}, clear=True):
             with self.assertRaises(RuntimeError):

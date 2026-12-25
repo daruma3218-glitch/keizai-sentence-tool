@@ -3,7 +3,9 @@ import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 from types import SimpleNamespace
@@ -35,6 +37,50 @@ def test_memory_budget_applies_to_small_jobs_and_all_generator_instances(monkeyp
     assert image_memory.effective_concurrency(12) == 4
     assert image_memory.effective_concurrency(12, "nanobanana") == 4
     assert image_memory.effective_concurrency(12, "legacy") == 1
+
+
+BUSY_STUDIO = """
+import os, sys, threading
+import image_memory
+
+def used():
+    return int(open("/proc/self/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") >> 20
+
+if sys.argv[1] == "live":
+    assert image_memory.keep_memory_returnable()
+before = used()
+together = threading.Barrier(8)
+
+def staff():
+    picture = bytearray(24 << 20)
+    del picture
+    together.wait()
+    lists = [bytearray(1 << 20) for _ in range(8)]
+    together.wait()
+    del lists
+
+threads = [threading.Thread(target=staff) for _ in range(8)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+image_memory.release_unused_memory()
+print(used() - before)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="glibc の置き場は Linux だけ")
+def test_finished_pictures_and_lists_leave_no_memory_behind():
+    """8人が絵や一覧を扱った後、使い終わった分が残らない（この設定が無いと、malloc_trim をしても残る）。"""
+    root = str(Path(__file__).resolve().parents[1])
+    left = int(subprocess.run([sys.executable, "-c", BUSY_STUDIO, "live"], cwd=root, env={**os.environ, "PYTHONPATH": root},
+                              capture_output=True, text=True, check=True, timeout=60).stdout)
+    assert left < 16
+
+
+def test_memory_setting_is_skipped_where_it_does_not_exist(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert image_memory.keep_memory_returnable() is False
 
 
 def test_progress_shows_effective_capacity_without_rewriting_saved_preference(monkeypatch):

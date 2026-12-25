@@ -103,6 +103,8 @@ def create_app():
     mode = os.environ.get("MIGRATION_ACCESS", "readonly")
     if mode not in {"readonly", "active"}:
         raise RuntimeError("Invalid MIGRATION_ACCESS")
+    from image_memory import keep_memory_returnable
+    print(f"[memory] return finished memory at once: {keep_memory_returnable()}", flush=True)
     return WorkerRuntime(importlib.import_module("app"), root, mode)
 
 

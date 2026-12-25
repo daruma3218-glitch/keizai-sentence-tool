@@ -88,6 +88,25 @@ def request_slot():
                 _request_activity["active"] -= 1
 
 
+def keep_memory_returnable():
+    """使い終わった大きなメモリが、その場で OS へ返るようにする。起動の最初（部品の読み込みとスレッドより前）に1回。
+
+    glibc は、大きな塊が1度返されると、次からはその大きさまで手元に残す（境目が最大32MBまで上がる）。手元の
+    置き場はスレッドごとに増え、その端に残った空きは release_unused_memory の malloc_trim でも返らない。1章
+    （15枚）を作ると約200MBが残り、スタッフが使う日は512MBの97%まで増えていた（本番 2026-12-24。12/25 に
+    同じ条件で再現）。境目を既定の128KBに固定し、置き場を2つまでにする。親の処理で呼べば、働く処理にも引き継がれる。
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        mallopt = ctypes.CDLL(None).mallopt
+    except (AttributeError, OSError):
+        return False
+    # malloc.h の番号：M_ARENA_MAX・M_MMAP_THRESHOLD・M_TRIM_THRESHOLD
+    return all([mallopt(-8, 2), mallopt(-3, 128 * 1024), mallopt(-1, 128 * 1024)])
+
+
 def release_unused_memory():
     gc.collect()
     if sys.platform.startswith("linux"):
