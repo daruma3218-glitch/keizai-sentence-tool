@@ -37,6 +37,7 @@ import material_review
 import material_regions
 import russia_diagram
 import russia_materials
+import scene_plan
 from character_refs import edit_subject
 from channel_styles import resolve_style, style_choices
 from safe_images import open_image
@@ -986,7 +987,12 @@ def register(module):
                 if photo_edit:
                     # Do not turn a photo into a channel board or add an unrequested presenter.
                     locked = ""
-                prompts = [{"index": i, "prompt": module._build_scene_fix_prompt(
+                # 描く前の設計がある場面は、その設計（要点・部品・書く言葉）で描く。1文だけを見た指示に戻さない（scene_plan）
+                # （種類を変えた後の古い設計は使わない。写真・グラフ・画像なしに替えた場面にも使わない）
+                planned = (kind == "generate" and not target_type and scene_plan.is_planned(row) and bool(row.get("prompt"))
+                           and (row.get("type") or row.get("route")) == route and row.get("route") not in ("web_photo", "chart", "skip"))
+                prompts = [{"index": i, "prompt": scene_plan.another_version(row["prompt"], extra, i) if planned
+                    else module._build_scene_fix_prompt(
                     row.get("sentence", ""), route, i + variant_offset, extra, defaults,
                     fix_mode="balanced" if target_type else "same_style",
                     style_locked=bool(locked)), "type": route, "section": row.get("chapter_title", ""),
@@ -996,14 +1002,16 @@ def register(module):
                     "suasi_pose": pose_override or row.get("suasi_pose", ""),
                     "suasi_pose_reason": "編集画面で選択" if pose_override else row.get("suasi_pose_reason", ""),
                     "suasi_pose_override": bool(pose_override),
-                    "diagram_blueprint": row.get("diagram_blueprint", {}) if not target_type else {},
+                    "diagram_blueprint": (row.get("diagram_blueprint", {})
+                                          if not target_type and (planned or not scene_plan.is_planned(row)) else {}),
                     "style": defaults.get("style_preset", "flat_infographic"), "character": False,
                     "edit_source": kind == "edit",
                     # 手直しは依頼だけを元画像に当て、ほかは変えない（2026-11-19・generator.instruction_edit_prompt）
                     **({"edit_mode": "instruction_only", "edit_instruction": extra} if kind == "edit" else {}),
                     **({"photo_edit": True} if photo_edit else {}),
                     **({"edit_subject": subject} if subject else {}),
-                    "allowed_terms": module._scene_fix_allowed_terms(row.get("sentence", ""), route)}
+                    "allowed_terms": (row.get("allowed_terms") or [] if planned
+                                      else module._scene_fix_allowed_terms(row.get("sentence", ""), route))}
                     for i in range(1, count + 1)]
                 record_prompts(x["edit_instruction"] if x.get("edit_mode") == "instruction_only" else x["prompt"] for x in prompts)
                 reference = (None if combine or (photo_edit and subject != "professor")

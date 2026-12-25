@@ -85,7 +85,8 @@ def resolve(module, channel_id, *, project_id="", card="", style_id="", here=Fal
 
 
 def limits(defaults):
-    maximum = max(1, min(200, int(defaults.get("max_diagrams", 50))))
+    # まとめて作る枚数の初めの値（max_diagrams）を増やしても、図解モードで一度に頼める上限は変えない
+    maximum = max(1, min(200, int(defaults.get("diagram_mode_max") or defaults.get("max_diagrams", 50))))
     return maximum, min(50, maximum)
 
 

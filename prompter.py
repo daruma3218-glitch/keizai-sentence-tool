@@ -14,6 +14,7 @@ from typing import Callable, Optional
 import anthropic
 
 from utils import AIUnavailable, cached_user_content, claude_query, parse_json_array
+import scene_plan
 from channel_styles import is_otona_style, is_suasi_style
 from suasi_pose import POSE_PLANNING_INSTRUCTION, select_pose
 
@@ -502,6 +503,29 @@ def _fallback_prompt_for_row(row: dict) -> dict:
     }
 
 
+def _planned_prompts_batch(client, rows_batch: list, title: str, user_instructions: str, worldview_desc: str,
+                           script: list = None) -> list:
+    """1束の場面を、要点・見せ方・書く言葉を決めてから英文の指示にする（scene_plan・カラクリだけ）。"""
+    def ask(scenes):
+        result = claude_query(
+            client, cached_user_content((rules, True), (scenes, False)), scene_plan.SYSTEM,
+            max_tokens=8000, model=CLAUDE_MODEL, effort=PROMPTER_EFFORT, workload="assets_plan",
+            max_retries=1, timeout_seconds=PROMPTER_BATCH_TIMEOUT_SECONDS,
+        )
+        return {a.get("no"): a for a in parse_json_array(result) if isinstance(a, dict) and a.get("prompt")}
+
+    rules, scenes = scene_plan.query(rows_batch, script, title, worldview_desc, user_instructions)
+    answers = ask(scenes)
+    source = scene_plan.script_window(script, rows_batch) + "\n" + title
+    wrong = [r for r in rows_batch if scene_plan.unsupported(answers.get(r["no"]), source)]
+    if wrong:  # 台本に無い数字・名前を書いた場面だけ、1回だけ言い直してもらう。だめなら、その言葉を外して進む
+        try:
+            answers.update(ask(scene_plan.redo_query(wrong, script, title, answers, source)))
+        except Exception as e:
+            print(f"  [prompter] 言い直しを省略（{str(e)[:80]}）", flush=True)
+    return [scene_plan.clean(answers.get(r["no"]) or {}, r, source) or _fallback_prompt_for_row(r) for r in rows_batch]
+
+
 def generate_prompts_batch(
     client: anthropic.Anthropic,
     rows_batch: list,
@@ -510,9 +534,16 @@ def generate_prompts_batch(
     style_preset: str = "flat_infographic",
     worldview_desc: str = "",
     style_lock: bool = False,
+    script: list = None,
 ) -> list:
-    """1 バッチのセンテンスを英文プロンプト化"""
+    """1 バッチのセンテンスを英文プロンプト化
+
+    script は台本の全部の行。渡すと、カラクリでは描く前の設計（scene_plan）で前後を読ませて作る。
+    渡さない時（要所だけを図にする図解モード）は、これまでの作り方。
+    """
     style_lock = bool(style_lock and worldview_desc.strip())
+    if style_lock and script is not None and scene_plan.enabled(worldview_desc):
+        return _planned_prompts_batch(client, rows_batch, title, user_instructions, worldview_desc, script)
     user_block = _build_user_block(user_instructions, style_preset, style_lock=style_lock)
     kaizen_block = f"\n\n{ROSHIA_KAIZEN_BLOCK_JA}" if _is_roshia_instruction(user_instructions) else ""
     # 世界観・キャラ統一の指示（illustration/diagram/decorative に適用）
@@ -786,16 +817,21 @@ def generate_all_prompts(
     log: Optional[Callable] = None,
     style_lock: bool = False,
     stats: dict = None,
+    script: list = None,
 ) -> list:
     """全センテンスを並列バッチで英文プロンプト化
+
+    script には台本の全部の行を渡す（描く前の設計で、前後の文を読ませる。空なら、各行の段落＝block_text を読ませる）。
 
     stats を渡すと、AI に頼めなかった（応答なし・時間切れ）文の数を stats["unanswered"]、番号を stats["silent"] に入れる。
     """
     log = log or (lambda *a, **kw: None)
 
-    batches = []
-    for i in range(0, len(rows), BATCH_SIZE):
-        batches.append(rows[i:i + BATCH_SIZE])
+    planned = bool(style_lock) and script is not None and scene_plan.enabled(worldview_desc)
+    if planned:
+        batches = scene_plan.batches(rows, BATCH_SIZE)  # 段落の途中で束を分けない（続きの絵をそろえるため）
+    else:
+        batches = [rows[i:i + BATCH_SIZE] for i in range(0, len(rows), BATCH_SIZE)]
 
     diagram_count = sum(1 for r in rows if (r.get("route") or r.get("type")) == "diagram")
     log("prompter", f"{len(rows)} センテンスを {len(batches)} バッチに分割（同時 {max_workers} 並列）/ style={style_preset}"
@@ -819,7 +855,7 @@ def generate_all_prompts(
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_idx = {
             executor.submit(generate_prompts_batch, client, batch, title, user_instructions, style_preset,
-                            worldview_desc, style_lock): i
+                            worldview_desc, style_lock, *([script] if planned else [])): i
             for i, batch in enumerate(batches)
         }
         seen = set()  # 結果を受け取り終えた束

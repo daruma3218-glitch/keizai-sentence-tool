@@ -40,7 +40,9 @@ TESTS = ["production_history", "material_vault", "material_space", "migration_en
          # 2026-12-24 ロシアの図解を図解スタジオと同じ作り方で：写しが元と同じ・描く・直す・書き出す
          "zukai_port", "russia_diagram",
          # 2026-12-24 カラクリの実写風は、本物の写真が無い時だけ
-         "realphoto_after_photo", "commons_photo_check"]
+         "realphoto_after_photo", "commons_photo_check",
+         # 2026-12-24 カラクリの最初の絵：描く前に決める・どの場面にも付ける
+         "scene_plan", "scene_plan_redo"]
 
 if __name__ == "__main__":
     # Build containers cannot mount /data. Tests must never inherit production

@@ -21,6 +21,7 @@ from utils import get_anthropic_client, save_json, load_json, SNAPSHOT_IO_LOCK
 from splitter import split_manuscript
 from prompter import generate_all_prompts, CLAUDE_MODEL as PROMPTER_MODEL
 from web_searcher import run_web_search, run_web_search_for_selections
+import scene_plan
 from router import route_all_sentences, AI_ROUTES, EXTRACT_MODEL
 from row_generation import NO_PHOTO, shows_photo
 from generator import (
@@ -692,6 +693,45 @@ class SentencePipeline:
             )
         return changed
 
+    def _draws_every_scene(self) -> bool:
+        """選んだ枚数まで、どの場面にも絵を付けるチャンネル（日本カラクリ経済学）か。
+
+        途中から再開する回・描けなかった絵だけを描く回は、始めた時の配分のまま（前からある回に、急に何十枚も足さない）。
+        """
+        if self.coverage_mode != "scene" or not self.beat_mode:
+            return False
+        before = load_json(self.output_dir / "allocation.json", {}) if self.resume else {}
+        # 途中の回は、始めた時の配分に従う（SCENE_PLAN=off に戻した後の再開で、描いた絵の場面を「前の絵を続ける」にしない）
+        return bool(before.get("every_scene")) if before else scene_plan.enabled(self.style_lock_text)
+
+    def _fill_scenes(self, rows: list, routes: dict, alloc: dict) -> int:
+        """選んだ枚数に届くまで、「前の絵を続ける」「絵なし」になった場面にも絵を付ける。
+
+        話のまとまりごとに1枚の配分だけだと、300枚を選んだ「消費税」でも265場面のうち141枚しか描かなかった。残りの場面には、
+        人があとから1枚ずつ別の絵を作っていた（「消費税」124場面のうち111・「ステルス値上げ」187場面のうち162）。
+        重要な場面から足し、同じ重要度の途中で枚数が尽きる時は、動画の全体から均等に選ぶ。
+        登録のお願いなどの決まり文句には足さない（2本とも、人は定型の動画と写真を使っていた）。
+        """
+        room = self.max_diagrams - sum(a["display"] == "image" for a in alloc.values())
+        levels: dict = {}
+        for r in rows:
+            a = alloc[r["no"]]
+            if (a["display"] != "image" and not (self.skip_decorative and r.get("route") == "skip")
+                    and not scene_plan.FIXED_LINE.search(r["sentence"].strip())):
+                levels.setdefault(a["importance"], []).append(r)
+        added: set = set()
+        for level in sorted(levels, reverse=True):
+            added |= self._select_evenly_distributed(levels[level], room - len(added))
+        for r in rows:
+            if r["no"] not in added:
+                continue
+            alloc[r["no"]]["display"] = "image"
+            if r.get("route") == "skip":  # つなぎの文。人は、先生が語りかける絵や、短い言葉の絵を付けていた
+                r["route"], r["route_reason"] = "illustration", "つなぎの文にも絵を付ける"
+                routes[r["no"]].update(route=r["route"], reason=r["route_reason"])
+                self._update_row(r["no"], route=r["route"], route_reason=r["route_reason"])
+        return len(added)
+
     @staticmethod
     def _select_evenly_distributed(candidates: list, max_count: int) -> set:
         """候補センテンスから max_count 個を全文均等に間引いて選定する。
@@ -1121,6 +1161,8 @@ class SentencePipeline:
             from allocator import allocate, write_allocation
             alloc = allocate(rows, routes, self.max_diagrams,
                              chars_per_sec=self.chars_per_sec, beat_mode=self.beat_mode)
+            every_scene = self._draws_every_scene()
+            filled = self._fill_scenes(rows, routes, alloc) if every_scene else 0
             for r in rows:
                 a = alloc.get(r["no"], {})
                 r["beat_id"] = a.get("beat_id")
@@ -1130,13 +1172,13 @@ class SentencePipeline:
                 self._update_row(r["no"], beat_id=r["beat_id"],
                                  est_start=r["est_start"], importance=r["importance"],
                                  display=r["display"])
-            write_allocation(self.output_dir / "allocation.json", rows, routes, alloc)
+            write_allocation(self.output_dir / "allocation.json", rows, routes, alloc, every_scene=every_scene)
             if self.beat_mode:
                 n_img = sum(1 for r in rows if r.get("display") == "image")
                 n_hold = sum(1 for r in rows if r.get("display") == "hold")
                 self._log("allocator",
                           f"ビート配分: 画像 {n_img} 枚 / 継続(hold) {n_hold} 文"
-                          f"（重要度加重・上限 {self.max_diagrams}）")
+                          f"（重要度加重・上限 {self.max_diagrams}{f'・うち {filled} 枚は、前の絵を続ける場面にも付けた分' if filled else ''}）")
                 for r in rows:
                     if r.get("display") in ("hold", "none") and r["no"] not in finished:
                         self._update_row(r["no"], status=r["display"])
@@ -1166,6 +1208,7 @@ class SentencePipeline:
                 chart_rows = [r for r in rows if r.get("route") == "chart" and self._wants_image(r)]
                 # 再開時: 前回描画済みのグラフはスキップ（抽出・描画とも不要）
                 if self.resume and chart_rows:
+                    chart_rows = self._keep_drawing_by_ai(chart_rows, by_hand)
                     chart_rows, drawn = self._reuse_rendered(chart_rows, finished, "diagram")
                     if drawn:
                         self._log("resume", f"再開: 描画済みグラフ {len(drawn)} 枚を再利用")
@@ -1191,6 +1234,8 @@ class SentencePipeline:
                             self._update_row(r["no"], route="diagram")
                     if to_render and self.chart_research and self.chart_research_max:
                         self._research_charts(to_render)
+                    if scene_plan.enabled(self.style_lock_text):
+                        to_render = self._plan_number_cards(to_render)
                     if to_render:
                         self._render_charts(to_render)
             except Exception as e:
@@ -1276,7 +1321,7 @@ class SentencePipeline:
                 client, targets, title=title,
                 user_instructions=self.user_instructions,
                 style_preset=self.style_preset, worldview_desc=self.worldview_desc,
-                max_workers=6, log=self._log, style_lock=self.style_lock, stats=prompt_stats,
+                max_workers=6, log=self._log, style_lock=self.style_lock, stats=prompt_stats, script=rows,
             )
             self._stop_if_ai_is_silent("画像の指示文づくり", prompt_stats.get("unanswered", 0), len(targets))
             self._remove_image_text_terms(made)
@@ -1320,6 +1365,8 @@ class SentencePipeline:
                 suasi_pose_reason=r.get("suasi_pose_reason", ""),
                 type=r.get("type", "illustration"),
                 prompt_fallback=bool(r.get("prompt_fallback")),
+                # 描く前の設計で図解と場面の絵を選び直した時は、画面と作り直しの種類もそろえる
+                **({"route": r["type"]} if scene_plan.is_planned(r) and r["no"] not in by_hand else {}),
             )
         self._progress(2, "プロンプト生成完了", 35)
         self._stop_point()
@@ -1657,7 +1704,7 @@ class SentencePipeline:
                 continue  # 既に skipped
             if no in selected_nos:
                 # 画像 type はルーターの route を最優先（realphoto/map 等を確実に反映）
-                route_type = routes.get(no, {}).get("route", "")
+                route_type = r.get("type") if scene_plan.is_planned(r) else routes.get(no, {}).get("route", "")
                 img_type = route_type if route_type in AI_ROUTES else r.get("type", "illustration")
                 target = {
                     "index": no,
@@ -1947,9 +1994,18 @@ class SentencePipeline:
             stand_in = {r["no"]: self._realphoto_fallback_route(routes.get(r["no"])) for r in web_photo_rows}
             label = {"realphoto": "AI実写風", "illustration": "世界観イラスト"}
 
-            def fallback_target(r):
+            def drawn_as(r):
+                """代わりに描く絵の種類。描く前の設計が、場面の絵と図解を選び直した時は、それに合わせる。"""
                 kind = stand_in[r["no"]]
+                return r["type"] if kind == "illustration" and scene_plan.is_planned(r) else kind
+
+            def plan_of(r):
+                return r.get("diagram_blueprint") or {} if stand_in[r["no"]] == "illustration" else {}
+
+            def fallback_target(r):
+                kind = drawn_as(r)
                 return {
+                    "diagram_blueprint": plan_of(r),
                     "index": r["no"],
                     "prompt": r.get("prompt", ""),
                     "type": kind,
@@ -1977,7 +2033,7 @@ class SentencePipeline:
                 st = state_by_no.get(r["no"], {})
                 kind = stand_in[r["no"]]
                 if r["no"] in drawn_for_web:
-                    self._update_row(r["no"], route=kind, engine="ai", route_reason=f"Web画像取得失敗→{label[kind]}で代替")
+                    self._update_row(r["no"], route=drawn_as(st), engine="ai", route_reason=f"Web画像取得失敗→{label[kind]}で代替")
                     reused_fallback.append(st)
                     continue
                 has_local_web = bool(st.get("web_local_file"))
@@ -2017,7 +2073,7 @@ class SentencePipeline:
                     client, fallback_rows_for_prompts, title=title,
                     user_instructions=self.user_instructions,
                     style_preset=self.style_preset, worldview_desc=self.worldview_desc,
-                    max_workers=4, log=self._log, style_lock=self.style_lock, stats=fallback_stats,
+                    max_workers=4, log=self._log, style_lock=self.style_lock, stats=fallback_stats, script=rows,
                 )
                 self._remove_image_text_terms(fallback_prompts)
                 # AI の答えが無かった文は、簡易の指示文のまま有料の絵を描かず、作り直せる形で残す（2026-12-23）
@@ -2034,9 +2090,10 @@ class SentencePipeline:
                         prompt_fallback=bool(r.get("prompt_fallback")),
                         prompt=r.get("prompt", ""),
                         allowed_terms=r.get("allowed_terms", []),
-                        type=stand_in[r["no"]],
+                        type=drawn_as(r),
                         suasi_pose=r.get("suasi_pose", ""),
                         suasi_pose_reason=r.get("suasi_pose_reason", ""),
+                        **({"route": drawn_as(r), "diagram_blueprint": plan_of(r)} if scene_plan.is_planned(r) else {}),
                     )
                     if r["no"] in silent:
                         self._update_row(r["no"], status="failed",
@@ -2078,13 +2135,16 @@ class SentencePipeline:
             drew = any(r.get("success") for r in web_fallback_results)
             if self.verify_diagrams and (reused or drew):
                 summary = analysis.get("summary", "")
+                theme = f"{title}（{summary}）" if summary else title
+                made = web_fallback_results + [{"success": True, "index": st["no"], "filename": st["filename"]} for st in reused]
+                stand_ins = fallback_targets + [fallback_target(st) for st in reused]
                 try:
-                    self._flag_check_ai_images(
-                        web_fallback_results + [{"success": True, "index": st["no"], "filename": st["filename"]} for st in reused],
-                        fallback_targets + [fallback_target(st) for st in reused],
-                        theme=f"{title}（{summary}）" if summary else title,
-                        keys=(gemini_key, openai_key),
-                    )
+                    if any(t["type"] == "diagram" for t in stand_ins):
+                        self._verify_and_fix(made, stand_ins, gemini_key, openai_key, theme=theme)
+                except Exception as e:
+                    self._log("verify", f"代わりに描いた図の見直しをスキップ（{str(e)[:80]}）")
+                try:  # 図の見直しでエラーが出ても、イラストと実写風は見る
+                    self._flag_check_ai_images(made, stand_ins, theme=theme, keys=(gemini_key, openai_key))
                 except Exception as e:
                     self._log("verify", f"代わりに描いた絵の見直しをスキップ（{str(e)[:80]}）")
             if self.verify_diagrams and (reused_fallback or drew):
@@ -2395,6 +2455,37 @@ class SentencePipeline:
                 remaining.append(r)
         return remaining, drawn
 
+    def _keep_drawing_by_ai(self, rows, by_hand):
+        """再開用: 前回、描く前の設計に回した数字の札は、AI の絵のまま続ける。残りの行を返す。
+
+        数字を抜き出し直すと、答えが前回と変わった札だけがグラフになる。前回の設計も残っているので、見直しが
+        グラフを設計と比べて「違う」とし、調べた実データのグラフを AI の絵で上書きしていた。
+        """
+        before = (load_json(self.output_dir / "prompts.json", {}) or {}).get("rows") or []
+        # 設計を書く AI の答えが無く、簡易の指示文になった札も同じ（後で設計から頼み直す）
+        planned = {r.get("no") for r in before if r.get("prompt") and (
+            scene_plan.is_planned(r) or scene_plan.enabled(self.style_lock_text) and r.get("prompt_fallback"))} - set(by_hand)
+        for r in rows:
+            if r["no"] in planned:
+                r["route"], r["engine"] = "diagram", "ai"
+                self._update_row(r["no"], route="diagram", engine="ai")
+        return [r for r in rows if r["no"] not in planned]
+
+    def _plan_number_cards(self, rows):
+        """値が1〜2個の数字の札は、グラフとして描かず、描く前の設計に回す（scene_plan）。残りの行を返す。
+
+        「消費税」「ステルス値上げ」では、数字の札とグラフ41枚のうち、そのまま使えたのは1枚だった。
+        人は、数字を大きくし、何の数字かを書き、比べる物を矢印か左右の並びにしていた。
+        """
+        cards = [r for r in rows if scene_plan.is_number_card(r.get("chart_spec"))]
+        for r in cards:
+            r["route"], r["engine"] = "diagram", "ai"
+            r.pop("chart_spec", None)
+            self._update_row(r["no"], route="diagram")
+        if cards:
+            self._log("router", f"数字の札 {len(cards)} 件を、描く前の設計に回しました（グラフとして描くのは {len(rows) - len(cards)} 件）")
+        return [r for r in rows if r.get("engine") == "render"]
+
     def _research_charts(self, rows):
         """数字カードになる文から上限 chart_research_max 件を選び、出典のある実データのグラフにする。
 
@@ -2572,6 +2663,8 @@ class SentencePipeline:
         terms = t.get("allowed_terms")
         if t.get("type") == "realphoto" and self.realphoto_watermark:
             terms = [*(terms or []), "イメージ"]  # 右上に入れた印。余計な文字と見て描き直さないように
+        if scene_plan.is_planned(t):
+            style_kwargs.setdefault("diagram_blueprint", t["diagram_blueprint"])  # 場面の絵も、設計と照らして見る
         return verify_image(
             client, self.images_dir / (filename or f"{t['index']}.png"), t.get("excerpt", ""), t.get("type", "diagram"),
             allowed_terms=terms, block_context=t.get("block_text", ""),
@@ -2784,7 +2877,6 @@ class SentencePipeline:
         - 作り直し後も外れていれば ⚠ で人の確認に回す（2回目の作り直しはしない）
         """
         import shutil
-        from verifier import verify_image
 
         if self._stopped():
             return  # 要修正の理由は付いている。描き直しは始めない
@@ -2852,14 +2944,7 @@ class SentencePipeline:
             t = by_no.get(no, ({}, {}))[0]
 
             def call():
-                return verify_image(
-                    client, self.images_dir / f"{no}.png", t.get("excerpt", ""),
-                    img_type=t.get("type", "illustration"),
-                    allowed_terms=t.get("allowed_terms", []),
-                    block_context=t.get("block_text", ""),
-                    chapter=t.get("section", ""), theme=theme,
-                    **self._style_check_kwargs(),
-                )
+                return self._verify_target(client, t, theme, f"{no}.png", **self._style_check_kwargs())
             try:
                 try:
                     return call()

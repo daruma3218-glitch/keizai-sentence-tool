@@ -19,6 +19,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PIL import Image  # noqa: E402
@@ -160,7 +162,9 @@ def test_style_lock_needs_world_text(tmp_path):
     assert on.style_lock is True and on.style_lock_text == LOCK
 
 
-def test_prompter_lock_replaces_preset_palette_and_sets_people_rules(monkeypatch):
+@pytest.mark.parametrize("plan", ["on", "off"])  # off＝描く前の設計を使わない、元の作り方
+def test_prompter_lock_replaces_preset_palette_and_sets_people_rules(monkeypatch, plan):
+    monkeypatch.setenv("SCENE_PLAN", plan)
     block = prompter._build_user_block("", "flat_infographic", style_lock=True)
     assert "図解の組み立て" in block and not HEX.search(block)
     assert "#D9E1E8" in prompter._build_user_block("", "flat_infographic")  # ロックなしは従来どおり
@@ -174,12 +178,18 @@ def test_prompter_lock_replaces_preset_palette_and_sets_people_rules(monkeypatch
     monkeypatch.setattr(prompter, "claude_query", fake_query)
     rows = [{"no": 1, "sentence": "あなたならどうしますか？", "route": "illustration"}]
     out = prompter.generate_prompts_batch(object(), rows, "テスト", style_preset="flat_infographic",
-                                          worldview_desc=LOCK, style_lock=True)
+                                          worldview_desc=LOCK, style_lock=True, script=[])
     text = captured["text"]
-    assert "世界観ロック" in text and LOCK in text
-    assert "唯一の固定キャラ" in text and "若い学生・パーカー姿" in text
-    assert "画風・画材・色・照明を指定する語" in text
-    assert not HEX.search(text.split("入力（type=")[1])  # 動的部分にプリセットのカラーコードが無い
+    assert LOCK.strip() in text
+    if plan == "off":
+        assert "世界観ロック" in text
+        assert "唯一の固定キャラ" in text and "若い学生・パーカー姿" in text
+        assert "画風・画材・色・照明を指定する語" in text
+        assert not HEX.search(text.split("入力（type=")[1])  # 動的部分にプリセットのカラーコードが無い
+    else:
+        assert "別の固定キャラを作らない" in text
+        assert "画風・画材・光の言葉は書かない" in text
+        assert not HEX.search(text.replace(LOCK.strip(), ""))
     assert out[0]["character"] is True
 
 
@@ -203,7 +213,8 @@ def test_every_generation_call_site_passes_the_lock():
             assert "style_lock_text" in {k.arg for k in call.keywords}, f"{path.name}:{call.lineno}"
             assert "channel_id" in {k.arg for k in call.keywords}, f"{path.name}:{call.lineno}"
         for call in prompt_calls:
-            assert "style_lock" in {k.arg for k in call.keywords}, f"{path.name}:{call.lineno}"
+            # script（台本の全部の行）が無いと、カラクリの描く前の設計が黙って使われない（2026-12-24）
+            assert {"style_lock", "script"} <= {k.arg for k in call.keywords}, f"{path.name}:{call.lineno}"
 
 
 def test_style_lock_text_for_jobs():

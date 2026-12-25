@@ -31,6 +31,7 @@ from image_transport import consume_openai_image, consume_gemini_image, before_g
 from image_files import NO_SPACE, STORAGE_FULL, save_png_atomic
 import image_errors
 import russia_materials
+import scene_plan
 import zukai_style
 from channel_styles import is_suasi_style
 from suasi_presenter import BOARD_INSTRUCTION, compose_presenter, diagram_edit_source, load_artworks, read_recipe
@@ -705,8 +706,11 @@ def _build_full_prompt(
     preserve_source_text: bool = False,
     keep_source_background: bool = False,
     full_photo: bool = False,
+    planned: bool = False,
 ) -> str:
     """画像生成用のシステム接頭辞を付与
+
+    planned=True は、描く前の設計（scene_plan）で作った指示文の時。部品の数と文字の決まりを、設計に合わせる。
 
     allowed_terms には「画像内に入れて良い日本語の語句」のホワイトリストを渡す。
     リストに無い文字・ラベル・数値はすべて画像から除外するよう AI に厳格指示する。
@@ -760,6 +764,8 @@ def _build_full_prompt(
         style = _STYLE_LOCK_SCENE_HINTS.get(prompt_type) or style_hints.get(prompt_type, "")
         if prompt_type == "diagram":
             style = _LOCKED_DIAGRAM_HINT + style
+        if planned:
+            style = scene_plan.PICTURE_HINT.get(prompt_type, style)
     else:
         style = style_hints.get(prompt_type, style_hints["illustration"])
     preset_hints = {
@@ -830,6 +836,8 @@ def _build_full_prompt(
             "the source sentence. Do not invent additional claims, names, numbers, or headings.\n"
             "- When removing the old presenter, retain all diagram content and its relationships.\n"
         )
+    elif planned:
+        text_policy = scene_plan.text_policy(terms)
     elif terms and prompt_type == "diagram":
         terms_str = ", ".join(terms)
         text_policy = (
@@ -891,11 +899,12 @@ def _build_full_prompt(
         "- 16:9 landscape aspect ratio for video presentation (WIDE, not square, not tall).\n"
         + composition +
         "- Simple, clear, professional. Avoid clutter.\n"
+        + (scene_plan.REQUIREMENTS if planned else
         "- For diagrams, do NOT make a mere keyword list. Show one clear structure: cause -> effect, comparison, process flow, or relationship map.\n"
         "- For geographic relationships in diagrams, do NOT create a detailed map. Use simplified region blocks, arrows, corridors, influence zones, and short labels instead.\n"
         "- For diagrams, the viewer must understand the message by following the labels and arrows in order. Use 3-5 connected elements, not scattered isolated cards.\n"
         "- For diagrams, every label must support the visual argument; omit decorative or redundant labels.\n"
-        "- Avoid duplicate labels, overlapping text, and repeated words.\n"
+        "- Avoid duplicate labels, overlapping text, and repeated words.\n")
     )
     body = f"{style}\n{preset}\n{text_policy}{common}\nContent to visualize:\n{user_prompt}"
     if not lock:
@@ -904,7 +913,7 @@ def _build_full_prompt(
         "CHANNEL ART STYLE (mandatory for every image of this channel; it overrides any style, "
         "medium, lighting or color words in the content below):\n"
         f"{lock}\n\n{body}\n\n"
-        + (f"{_ACCENT_MARKS_RULE}\n\n" if limits_accent_marks(lock) else "") +
+        + (f"{scene_plan.NO_ACCENT_MARKS if planned else _ACCENT_MARKS_RULE}\n\n" if limits_accent_marks(lock) else "") +
         "STYLE CHECK: The finished image must follow the CHANNEL ART STYLE above, with the same "
         "look, outlines, palette and character design as every other image of this channel. "
         "If the content above asks for a different look (photo, 3D, painterly, anime, watercolor "
@@ -1363,7 +1372,7 @@ class ParallelImageGenerator:
                     full_prompt = _PHOTO_EDIT + "\n\n" + full_prompt
             else:
                 full_prompt = _build_full_prompt(prompt_text, prompt_type, allowed_terms=allowed_terms,
-                                                 full_photo=full_photo,
+                                                 full_photo=full_photo, planned=scene_plan.is_planned(prompt_entry),
                                                  style_preset=row_style, style_lock=self.style_lock_text,
                                                  backdrop=backdrop_key(prompt_entry), board=idx,
                                                  preserve_source_text=bool(self.suasi_artwork
@@ -1432,7 +1441,8 @@ class ParallelImageGenerator:
                         if subject == "ordinary" and prompt_type != "realphoto" and not photo_edit:
                             full_prompt += "\n\n" + _ORDINARY_PERSON_EDIT
                     elif not self.suasi_artwork:
-                        full_prompt = _EDIT_SOURCE_INSTRUCTION + "\n\n" + full_prompt
+                        # 先生を外す作り直し（ordinary）は見本を渡さないので、見本の読み方の文も付けない
+                        full_prompt = _EDIT_SOURCE_INSTRUCTION + "\n\n" + (scene_prompt if subject == "ordinary" else full_prompt)
                 if self.region_edit:
                     full_prompt += ("\n\nEdit only the selected areas of the first image, at their original "
                                     "positions and scale. Preserve the framing and surrounding pixels.")

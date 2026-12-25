@@ -54,6 +54,17 @@ def test_file_and_pasted_text_notice(monkeypatch):
     assert html.count("updateManuscriptSource()") >= 5
 
 
+def test_only_karakuri_says_every_scene_gets_a_picture(monkeypatch):
+    """枚数の説明は、選んだ枚数まで全部の場面に付けるチャンネルと、まとまりごとに付けるチャンネルで分ける。"""
+    monkeypatch.delenv("SCENE_PLAN", raising=False)
+    html = _page(monkeypatch, lambda cid: {"gemini": "g", "openai": "o", "anthropic": ""})
+    options = html.split('id="channelSelect"', 1)[1].split("</select>", 1)[0].split("<option ")[1:]
+    marked = [o.split('value="', 1)[1].split('"', 1)[0] for o in options if 'data-every-scene="1"' in o]
+    assert marked == ["keizai"] and 'id="everySceneNote"' in html and 'id="beatCountNote"' in html
+    monkeypatch.setenv("SCENE_PLAN", "off")
+    assert 'data-every-scene="1"' not in _page(monkeypatch, lambda cid: {"gemini": "g", "openai": "o", "anthropic": ""})
+
+
 def test_direct_diagram_count_uses_one_submission_field(monkeypatch):
     html = _page(monkeypatch, lambda cid: {"gemini": "g", "openai": "o", "anthropic": ""})
     # 直接入力の有効化はチャンネル選択後。サーバーに渡すのは従来のスライダーだけ。

@@ -20,6 +20,7 @@ from typing import Optional
 
 import anthropic
 
+import scene_plan
 from utils import parse_json_object
 from safe_images import open_image
 
@@ -143,6 +144,9 @@ def verify_image(
             )
         except Exception:
             blueprint_block = ""
+
+    if scene_plan.is_planned({"diagram_blueprint": diagram_blueprint}):
+        blueprint_block += f"\n{scene_plan.REVIEW_JA}\n"
 
     system = (
         "あなたは厳しい図解レビュアーです。動画原稿の文脈を踏まえて、画像がその文の"

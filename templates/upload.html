@@ -144,7 +144,7 @@
                     class="w-full px-4 py-3 border border-indigo-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white">
               {% for c in channels %}
               <option value="{{ c.id }}"
-                data-defaults='{{ c.defaults | tojson }}'
+                data-defaults='{{ c.defaults | tojson }}' data-every-scene="{{ '1' if c._every_scene else '0' }}"
                 data-ready="{{ '1' if (c._has_openai or c._has_gemini) else '0' }}"
                 data-has-gemini="{{ '1' if c._has_gemini else '0' }}"
                 data-has-openai="{{ '1' if c._has_openai else '0' }}"
@@ -385,7 +385,8 @@
                 </span>
               </div>
               <p id="maxDiagramsError" role="alert" class="text-xs text-red-700 mb-2" hidden>1〜300の整数を入力してください。</p>
-              <p class="text-xs text-gray-500 mb-2">完成枚数の保証ではありません。場面の区切り・重要度・前の素材の継続などで配置が変わり、失敗した場面も生成対象に含まれます。</p>
+              <p id="everySceneNote" class="text-xs text-gray-500 mb-2" hidden>選んだ枚数まで、どの場面にも1枚ずつ絵を付けます。場面の数より多く選ぶと、全部の場面に付きます。少なく選ぶと、重要な場面から付きます。登録のお願いなどの決まり文句には付けません（いつもの動画や写真を使うため）。画像の料金は、付けた枚数だけかかります。</p>
+              <p id="beatCountNote" class="text-xs text-gray-500 mb-2">完成枚数の保証ではありません。場面の区切り・重要度・前の素材の継続などで配置が変わり、失敗した場面も生成対象に含まれます。</p>
               <p class="text-xs text-gray-500 mb-2">画像を多めにしたい場合は、1,000文字あたり約40枚を上限設定の目安にできます（8,500文字なら約340枚 → 設定上限の300枚）。不足する場面は生成後に個別追加できます。</p>
               <input type="range" name="max_diagrams" id="maxDiagrams" min="1" max="300" step="1" value="150" class="w-full">
               <div class="flex justify-between text-xs text-gray-400 mt-1">
@@ -711,6 +712,9 @@
       if (noRealNote) noRealNote.classList.toggle('hidden', d.allow_ai_realphoto !== false);
       const photoFirst = d.allow_ai_realphoto !== false && !!d.realphoto_after_photo;
       document.getElementById('photoFirstNote').classList.toggle('hidden', !photoFirst);
+      const everyScene = opt.getAttribute('data-every-scene') === '1';
+      document.getElementById('everySceneNote').hidden = !everyScene;
+      document.getElementById('beatCountNote').hidden = everyScene;
       setRange('concurrency', 'concurrencyLabel', d.concurrency);
       if (d.max_diagrams != null) maxDiagrams.value = d.max_diagrams;
       maxDiagramsInput.hidden = maxDiagramsInput.disabled = opt.value !== 'roshia';

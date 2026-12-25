@@ -11,6 +11,7 @@ import csv
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import shutil
@@ -42,6 +43,7 @@ from PIL import __version__ as PILLOW_VERSION
 import cloudflare_access
 import image_errors
 import material_store
+import scene_plan
 import channel_diagrams
 from russia_materials import BLACK_BACKGROUND_MESSAGE
 from channel_styles import is_suasi_style
@@ -904,6 +906,7 @@ def index():
     for c in channels:
         if selected_project and c["id"] == selected_channel:
             c["defaults"] = selected_project["profile"]
+        c["_every_scene"] = scene_plan.draws_every_scene(c.get("defaults") or {})
         keys = resolve_channel_keys(c)
         c["_has_gemini"] = bool(keys["gemini"])
         c["_has_openai"] = bool(keys["openai"])
@@ -2501,7 +2504,7 @@ def _preserve_before_regen(job_dir, no) -> None:
         print(f"  [regen] 作り直す前の画像を残せませんでした（作り直しは続けます）: {type(exc).__name__}", flush=True)
 
 
-def _renew_simple_prompt(job_dir, target, params, defaults, ch_keys, style_lock_text) -> bool:
+def _renew_simple_prompt(job_dir, target, params, defaults, ch_keys, style_lock_text, script=None) -> bool:
     """簡易の指示文の文を、もう一度 AI に頼む。できたら target と prompts.json を書き換えて True。"""
     from prompter import generate_all_prompts
     from utils import get_anthropic_client
@@ -2512,7 +2515,7 @@ def _renew_simple_prompt(job_dir, target, params, defaults, ch_keys, style_lock_
             user_instructions=params.get("user_instructions") or defaults.get("user_instructions", "") or "",
             style_preset=params.get("style_preset", "flat_infographic"),
             worldview_desc=style_lock_text or params.get("worldview_desc") or defaults.get("worldview_desc", "") or "",
-            max_workers=1, style_lock=bool(style_lock_text))[0]
+            max_workers=1, style_lock=bool(style_lock_text), script=script)[0]
     except Exception as exc:
         logging.warning("Could not renew a simple image prompt: %s", type(exc).__name__)
         return False
@@ -3056,8 +3059,12 @@ def api_regenerate(job_id, no):
     route = route or "illustration"
     # 簡易の指示文（AI の答えが間に合わなかった文）のまま描き直しても、同じような絵しか出ない。指示文から頼み直す
     renewed = False
+    # 図解モードの回は、選んだ要所の文しか持っていない。離れた文どうしを、続きの台本として読ませない
+    script = None if any(r.get("diagram_options") for r in records) else material_store.source_rows(job_dir)
     if target and target.get("prompt_fallback") and not force_route and not diagram_edit:
-        renewed = _renew_simple_prompt(job_dir, target, params, defaults, ch_keys, style_lock_text)
+        renewed = _renew_simple_prompt(job_dir, target, params, defaults, ch_keys, style_lock_text, script)
+        if renewed and scene_plan.is_planned(target):
+            route = target["type"]  # 描く前の設計が、図解と場面の絵を選び直した（まとめて作る時と同じ）
     if force_route and (not target or not target.get("prompt") or original_route != force_route):
         from utils import get_anthropic_client
         from prompter import generate_all_prompts
@@ -3098,6 +3105,7 @@ def api_regenerate(job_id, no):
                 max_workers=1,
                 log=lambda *args, **kwargs: None,
                 style_lock=bool(style_lock_text),
+                script=script,
             )
         except Exception as e:
             generated_prompts = []
@@ -3111,6 +3119,8 @@ def api_regenerate(job_id, no):
             source_row["type"] = force_route
             source_row["route"] = force_route
             source_row["prompt_error"] = str(e)[:120]
+            if scene_plan.is_planned(source_row):
+                source_row["diagram_blueprint"] = {}  # 簡易の指示文を、前の種類の設計で描かせない
         target = (generated_prompts[0] if generated_prompts else source_row)
         target["route"] = force_route
         target["type"] = force_route
@@ -3118,22 +3128,34 @@ def api_regenerate(job_id, no):
             target["prompt"] = f"{target.get('prompt') or ''}\n\n{STAND_IN_PHOTO_RULE}"  # 写真が無い時の代わりと、同じ決まりで描く
         _save_regen_prompt(job_dir, target)
 
+    note = ""
     if diagram_edit:
         target = dict(target or snap_row or {"no": no})
         bp = dict(target.get("diagram_blueprint") or {})
         labels_raw = (request.form.get("diagram_labels", "") or "").strip()
-        labels = [x.strip() for x in labels_raw.replace("、", ",").split(",") if x.strip()]
+        planned = scene_plan.is_planned(target)
+        # 1行に1つ。1行に並べて書いた時は「、」「,」でも分けるが、「9,352円」は割らない。設計のある場面の言葉には
+        # 「あれ、もう終わり？」のように「、」が入るので、行だけで分ける
+        labels = [x.strip() for x in re.split(r"\n" if planned else r"\n|、|,(?!\d)|(?<!\d),", labels_raw) if x.strip()][:6]
         structure = (request.form.get("diagram_structure", "") or "").strip()
         visual_goal = (request.form.get("diagram_visual_goal", "") or "").strip()
         relationships_raw = (request.form.get("diagram_relationships", "") or "").strip()
         relationships = [x.strip() for x in relationships_raw.splitlines() if x.strip()]
+        relabel = bool(labels) or (planned and "diagram_labels" in request.form)  # 欄を空にして送ったら、文字なしの絵にする
+        if planned:
+            if structure == "relationship" and not relationships and bp.get("form") not in ("versus", "flow"):
+                structure = ""  # 画面の初めの値。数字の札など、つなぐ物の無い設計に「関係図」を頼まない
+            if relabel:
+                target["prompt"] = scene_plan.with_texts(target.get("prompt") or "", target.get("allowed_terms"), labels)
         if structure:
             bp["structure"] = structure
         if visual_goal:
             bp["visual_goal"] = visual_goal
-        if labels:
-            bp["labels"] = labels[:6]
-            target["allowed_terms"] = labels[:6]
+            if bp.get("plan"):
+                bp["point"] = visual_goal  # 見直しと次の候補も、人が直した「伝えること」で見る
+        if relabel:
+            bp["labels"] = labels
+            target["allowed_terms"] = labels
         if relationships:
             bp["relationships"] = relationships[:4]
         target["diagram_blueprint"] = bp
@@ -3145,15 +3167,27 @@ def api_regenerate(job_id, no):
         edit_note = (
             "Editor-adjusted diagram blueprint. Regenerate as a clear diagram using this blueprint exactly. "
             f"Structure: {bp.get('structure', '')}. Visual goal: {bp.get('visual_goal', '')}. "
-            f"Labels: {', '.join(bp.get('labels', []))}. Relationships: {'; '.join(bp.get('relationships', []))}. "
+            f"Labels: {', '.join(bp.get('labels') or [])}. Relationships: {'; '.join(bp.get('relationships') or [])}. "
             "Keep labels short, readable, non-overlapping, and only use the listed Japanese labels."
         )
-        extra = f"{extra}\n{edit_note}".strip()
+        note = edit_note
         route_reason = route_reason or "編集UIで図解設計を調整して再生成"
         _save_regen_prompt(job_dir, target)
 
     prompt_text = target.get("prompt", "")
-    if extra:
+    shows_character = bool(target.get("character", False)) and route == "illustration"
+    without_professor = False
+    if (extra or note) and scene_plan.is_planned(target):
+        # 設計の「この言葉を必ず書く」より、人の依頼を強くする。「先生は描かない」の時は、先生の見本も渡さない
+        # （見るのは人が書いた依頼だけ。図解設計の欄の「先生が不要な支出を指さす」などで、先生を消さない）
+        prompt_text, asked, without_professor = scene_plan.without_professor(prompt_text, extra)
+        if without_professor:
+            shows_character = False
+            target = dict(target, prompt=prompt_text, character=False)  # 描けたら記録にも残す（次の候補で先生が戻らない）
+        prompt_text += "\n" + scene_plan.editor_request(f"{asked}\n{note}")
+        extra = extra or note
+    elif extra or note:
+        extra = f"{extra}\n{note}".strip()
         prompt_text = f"{prompt_text}\n\nAdditional instruction: {extra}"
     # 新しい指示文で描く時は、簡易の指示で描いた絵を元にしない（元にすると、その構図のまま少し直るだけになる）。
     # Web写真を AI の絵に替える時も、写真を元にしない（他人の写真を描き写した絵になり、出典も要る）
@@ -3202,7 +3236,8 @@ def api_regenerate(job_id, no):
         "style": style_preset,
         "edit_source": bool(edit_image_path),
         # 元の行が先生シーン(character)なら、再生成でもキャラ固定
-        "character": bool(target.get("character", False)) and route == "illustration",
+        "character": shows_character,
+        **({"edit_subject": "ordinary"} if without_professor else {}),  # 元の絵を直す時も、先生の見本を渡さない
     }
 
     _update_regen_snapshot(
@@ -3262,6 +3297,14 @@ def api_regenerate(job_id, no):
             "diagram_blueprint": target.get("diagram_blueprint", {}),
             "allowed_terms": target.get("allowed_terms", []),
         })
+    if scene_plan.is_planned(target) or scene_plan.is_planned(snap_row):
+        # 素材選びの「候補を生成」は、この記録の設計で描く。人が替えた種類・言葉の前の設計を残さない
+        success_extra.update(prompt=target.get("prompt") or "", type=route,
+                             character=bool(target.get("character")) and route == "illustration",
+                             allowed_terms=target.get("allowed_terms") or [],
+                             diagram_blueprint=target.get("diagram_blueprint") or {})
+    if without_professor:
+        _save_regen_prompt(job_dir, target)
 
     # rows_progress.json を更新（AI 生成は engine=ai のまま）
     _update_regen_snapshot(

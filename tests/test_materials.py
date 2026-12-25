@@ -811,6 +811,45 @@ def test_a_candidate_that_could_not_be_drawn_is_told(studio, monkeypatch):
         assert request.get("shortfall") == ("1案は描けませんでした。" + image_errors.plain(errors[name]) if errors[name] else None)
 
 
+def test_a_new_picture_follows_the_plan_of_the_scene(studio, monkeypatch):
+    """設計のある場面の「新しく作る」は、設計と人の依頼で描く。設計の無い場面と種類を変えた作り直しは、これまでどおり。"""
+    import generator
+    import scene_plan
+    client, headers, root = studio
+    d, _, original = make_job(root)
+    snapshot = store.read(d / "rows_progress.json")
+    snapshot["rows"][0].update(prompt="Two bags. Left 「値上げ前」.", allowed_terms=["値上げ前"],
+                               diagram_blueprint={"plan": 1, "point": "量が減る", "labels": ["値上げ前"]})
+    store.save(d / "rows_progress.json", snapshot)
+    monkeypatch.setenv("KEIZAI_OPENAI_API_KEY", "offline-key")
+    drawn = {}
+
+    def generate(**kwargs):
+        name = kwargs["output_dir"].name
+        drawn[name] = kwargs["prompts"]
+        for p in kwargs["prompts"]:
+            Image.new("RGB", (32, 18), (p["index"] * 60, 80, len(name))).save(kwargs["output_dir"] / f"{p['index']}.png")
+        return [{"success": True, "filename": f"{p['index']}.png", "error": ""} for p in kwargs["prompts"]]
+    monkeypatch.setattr("generator.run_parallel_generation", generate)
+
+    def new(name, **body):
+        result = client.post("/api/material-jobs/sample/variant", headers=headers, data={
+            "request_id": name, "kind": "generate", "revision": store.load_library(d)["revision"], **body})
+        assert result.status_code == 200, result.text
+        return drawn[name]
+
+    first, second = new("planned-two", no="1", count="2", instruction="右の袋だけを大きく")
+    assert first["prompt"].startswith("Two bags.") and "3-5 connected" not in first["prompt"] and first["prompt"] != second["prompt"]
+    assert "Editor request" in first["prompt"] and first["prompt"].endswith("右の袋だけを大きく")
+    assert first["allowed_terms"] == ["値上げ前"] and scene_plan.is_planned(first)
+    full = generator._build_full_prompt(first["prompt"], first["type"], first["allowed_terms"], style_lock="x", planned=True)
+    assert "1. 「値上げ前」" in full and 'unless an "Editor request" asks for it' in full
+    unplanned, = new("no-plan", no="2")
+    assert "Source sentence: 前の図を見ながら続けます。" in unplanned["prompt"] and not scene_plan.is_planned(unplanned)
+    other, = new("other-type", no="1", target_type="illustration", candidate_id=original["id"])
+    assert "Source sentence:" in other["prompt"] and not scene_plan.is_planned(other)
+
+
 def test_old_library_and_undo_migrate_without_rewriting_on_read(studio):
     _, _, root = studio
     d, _, original = make_job(root)

@@ -165,8 +165,8 @@ def allocate(rows: list, routes: dict, max_diagrams: int,
     return out
 
 
-def write_allocation(path, rows: list, routes: dict, alloc: dict) -> None:
-    """allocation.json（監査用）を書き出す。"""
+def write_allocation(path, rows: list, routes: dict, alloc: dict, every_scene: bool = False) -> None:
+    """allocation.json（監査用）を書き出す。every_scene は、選んだ枚数までどの場面にも絵を付けた回の印（再開の時に読む）。"""
     items = []
     for r in rows:
         no = r["no"]
@@ -185,7 +185,7 @@ def write_allocation(path, rows: list, routes: dict, alloc: dict) -> None:
         })
     try:
         Path(path).write_text(
-            json.dumps({"items": items}, ensure_ascii=False, indent=2),
+            json.dumps({**({"every_scene": True} if every_scene else {}), "items": items}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
     except Exception:

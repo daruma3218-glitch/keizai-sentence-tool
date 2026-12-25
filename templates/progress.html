@@ -258,8 +258,8 @@
             <textarea id="modalDiagramGoal" rows="3" class="editor-field"></textarea>
           </label>
           <label class="block mb-2">
-            <span class="block text-[10px] font-semibold text-gray-500 mb-1">画像内ラベル（カンマ区切り・最大6語）</span>
-            <input id="modalDiagramLabels" class="editor-field" placeholder="ロシア, ベラルーシ, 経済依存">
+            <span class="block text-[10px] font-semibold text-gray-500 mb-1">画像内ラベル（1行に1つ・最大6つ）</span>
+            <textarea id="modalDiagramLabels" rows="4" class="editor-field" placeholder="ロシア&#10;ベラルーシ&#10;経済依存"></textarea>
           </label>
           <label class="block mb-3">
             <span class="block text-[10px] font-semibold text-gray-500 mb-1">要素の関係（1行1つ）</span>
@@ -1291,9 +1291,9 @@
       try { bp = JSON.parse(tr.getAttribute('data-blueprint') || '{}') || {}; } catch (e) { bp = {}; }
       let terms = [];
       try { terms = JSON.parse(tr.getAttribute('data-terms') || '[]') || []; } catch (e) { terms = []; }
-      document.getElementById('modalDiagramStructure').value = bp.structure || 'relationship';
-      document.getElementById('modalDiagramGoal').value = bp.visual_goal || (tr.getAttribute('data-sentence') || '');
-      document.getElementById('modalDiagramLabels').value = (bp.labels && bp.labels.length ? bp.labels : terms).slice(0, 6).join(', ');
+      document.getElementById('modalDiagramStructure').value = bp.structure || { versus: 'comparison', flow: 'cause_effect' }[bp.form] || 'relationship';
+      document.getElementById('modalDiagramGoal').value = bp.visual_goal || bp.point || (tr.getAttribute('data-sentence') || '');
+      document.getElementById('modalDiagramLabels').value = (bp.labels && bp.labels.length ? bp.labels : terms).slice(0, 6).join('\n');
       document.getElementById('modalDiagramRelationships').value = (bp.relationships || []).join('\n');
       const reason = tr.getAttribute('data-verify-reason') || '';
       let tags = [];
