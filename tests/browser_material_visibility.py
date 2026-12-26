@@ -42,6 +42,8 @@ def check_compare_backdrop(page, width):
 
     compare.click()
     note = "この場面からFLOW動画を使用"
+    directions = dialog.locator("#review-scene-directions")
+    expect(directions).to_have_attribute("open", "")  # この場面は継続表示で候補なし
     dialog.get_by_role("textbox", name="採用画像なしの編集指示").fill(note)
     with page.expect_response(lambda r: r.url.endswith("/edit-note") and r.ok):
         click(right, y)
@@ -49,6 +51,7 @@ def check_compare_backdrop(page, width):
     page.reload()
     expect(scene.get_by_role("textbox", name="採用画像なしの編集指示")).to_have_value(note)
     compare.click()
+    expect(dialog.get_by_role("textbox", name="採用画像なしの編集指示")).to_have_value(note)
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
 

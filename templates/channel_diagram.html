@@ -1,6 +1,6 @@
 {% extends "material_base.html" %}
 {% block title %}図解モード｜{{ ch.name }}｜素材スタジオ{% endblock %}
-{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='channel_diagram.css', v='20261221') }}">{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='channel_diagram.css', v='20261226') }}">{% endblock %}
 {% block content %}
 {% set query = 'channel=' ~ ch.id ~ ('&here=1' if trial else '&style_id=sozai_classic' if ch.id == 'russia' and not engine else '') %}
 {% set card_id = (project.trello_url or '').split('/')[-1] if project else card %}
@@ -12,13 +12,28 @@
     {% else %}<a class="button" href="/materials/diagram/history?{{ query }}">過去の図解を編集</a>{% endif %}
   </header>
   {% if not history_only %}
-  {% if engine and not trial and not project %}<p class="hint">図解スタジオで作りかけの動画は、続きも<a class="quiet-link" href="https://zukai.apprendre.jp/" target="_blank" rel="noopener">図解スタジオ ↗</a>で作ってください。図解スタジオも、しばらくは今までどおり使えます。</p>{% endif %}
+  {% if engine and not trial and not project %}<p class="hint">図解スタジオで作りかけの動画は、続きも<a class="quiet-link" href="https://zukai.apprendre.jp/" target="_blank" rel="noopener">図解スタジオ ↗</a>で。</p>{% endif %}
   <form id="diagram-form" class="panel" enctype="multipart/form-data" data-limit="{{ maximum }}" onsubmit="return false">
     <input type="hidden" name="studio_mode" value="diagram">
     <input type="hidden" name="channel_id" value="{{ ch.source_id }}">
     {% if trial %}<input type="hidden" name="here" value="1">{% endif %}
     {% if card %}<input type="hidden" name="card" value="{{ card }}">{% endif %}
     {% if project %}<input type="hidden" name="project_id" value="{{ project.project_id }}">{% endif %}
+    {% if unavailable %}<p class="info" role="status">{{ unavailable }}</p>{% endif %}
+    {% if before.text %}<p class="info" role="status">前の回の原稿と設定を引き継ぎました。直してから開始すると、新しい回として作ります（画像代がかかります。前の回の絵は残ります）。</p>{% endif %}
+    {% if project %}<p class="hint">案件　<strong>{{ project.title }}</strong></p>
+    {% else %}
+      {% if engine and jobs %}<p class="hint">同じ動画の続きの章は、<a href="#diagram-jobs">下の履歴</a>の「同じ案件で次の章を作る」から始めると、指示と書き出しの番号が続きになります。</p>{% endif %}{% endif %}
+    {% if card_id %}<div><button type="button" class="button compact" id="read-card"{% if engine and not project %} data-auto="1"{% endif %}>案件カードから原稿を読む</button>
+        <select id="card-choice" aria-label="原稿を選ぶ" hidden></select>
+        <p class="hint" role="status" id="card-status"></p></div>{% endif %}
+    <label for="diagram-text">図解を作る原稿 <span class="subtle">100文字以上</span></label>
+    <div class="file-line"><input id="diagram-file" aria-label="原稿ファイルを選ぶ" type="file" name="manuscript_file" accept=".txt,.md,.docx,.json"></div>
+    <textarea id="diagram-text" name="manuscript_text" rows="6" placeholder="ここに完成原稿を貼り付けてください">{{ before.text }}</textarea>
+    {% if not project %}
+      <label for="diagram-name">動画のタイトル <span class="subtle">任意</span></label>
+      <input id="diagram-name" name="title" value="{{ title }}" maxlength="160" placeholder="空欄なら原稿から決めます">
+    {% endif %}
     <fieldset><legend>画風と設定</legend>
     {% if choices %}
       <div class="diagram-looks">{% for style in choices %}
@@ -29,19 +44,7 @@
       <p class="diagram-look">{{ '案件に保存した画風' if project and not engine else 'チャンネルの画風' }}　<strong>{{ style_name if ch.id != 'china' else '準備中' }}</strong></p>
     {% endif %}
     <p class="hint">{% if ch.id == 'economy' %}先生が登場する場面では、設定済みの参照画像を使います。{% elif ch.id == 'otona' %}テイストは候補の追加や手直しにも引き継ぎます。{% elif ch.id == 'china' %}正式な画風とキャラクターは未設定です。{% elif engine %}図解スタジオと同じ選び方と画像の指示で、図解・イラスト・実写風・グラフ・地図を作ります。章ごとに分けて作れます。{% else %}このチャンネルの画像の指示を引き継ぎます。{% endif %} 位置関係が重要な場面には実際の地図データを使います。</p>
-    {% if unavailable %}<p class="info" role="status">{{ unavailable }}</p>{% endif %}
     </fieldset>
-    {% if before.text %}<p class="info" role="status">前の回の原稿と設定を引き継ぎました。直してから開始すると、新しい回として作ります（画像代がかかります。前の回の絵は残ります）。</p>{% endif %}
-    {% if project %}<p class="hint">案件　<strong>{{ project.title }}</strong></p>
-    {% else %}<label for="diagram-name">動画のタイトル <span class="subtle">任意</span></label>
-      <input id="diagram-name" name="title" value="{{ title }}" maxlength="160" placeholder="空欄なら原稿から決めます">
-      {% if engine and jobs %}<p class="hint">同じ動画の続きの章は、<a href="#diagram-jobs">下の履歴</a>の「同じ案件で次の章を作る」から始めると、指示と書き出しの番号が続きになります。</p>{% endif %}{% endif %}
-    {% if card_id %}<div><button type="button" class="button compact" id="read-card"{% if engine and not project %} data-auto="1"{% endif %}>案件カードから原稿を読む</button>
-        <select id="card-choice" aria-label="原稿を選ぶ" hidden></select>
-        <p class="hint" role="status" id="card-status"></p></div>{% endif %}
-    <label for="diagram-text">図解を作る原稿</label>
-    <textarea id="diagram-text" name="manuscript_text" rows="7" placeholder="100文字以上の原稿を貼り付けるか、下からファイルを選択してください。">{{ before.text }}</textarea>
-    <div class="file-line"><label for="diagram-file">原稿ファイル</label><input id="diagram-file" type="file" name="manuscript_file" accept=".txt,.md,.docx,.json"></div>
     <label for="diagram-hint">今回の画像の指示 <span class="subtle">任意</span></label>
     <textarea id="diagram-hint" name="extra_instructions" rows="{{ 9 if engine and before.hint else 5 if engine else 2 }}"{% if hint_max %} maxlength="{{ hint_max }}"{% endif %} placeholder="例　変更の前後が一目で分かるように">{{ before.hint }}</textarea>
     {% if before.chapter and before.hint %}<p class="hint">前の章で使った指示を入れてあります。変える時は、このまま書き直してください。</p>{% endif %}

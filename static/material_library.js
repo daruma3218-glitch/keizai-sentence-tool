@@ -292,6 +292,7 @@
   }
   let lastVisit = null, reviewNo = '', reviewCandidate = '', reviewReference = '', reviewTrigger = null, firstCommentRow = null;
   let dialogScenes = null, reviewTarget = null;
+  let afterReview = null, advancing = false;
   try { lastVisit = MaterialView.saved(JSON.parse(localStorage.getItem(storageKey))); } catch (_) { /* Storage is optional. */ }
   let reviewStatus = lastVisit?.reviewStatus || '';
   if (lastVisit) { filter = lastVisit.filter; $('search').value = lastVisit.query; $('restore-view').hidden = false; }
@@ -468,6 +469,7 @@
     $('comment-review-start').disabled = value || !firstCommentRow;
     document.querySelectorAll('#rows button, #scene-jump button, #before-jump, #review-sequence button, #refresh, #undo, #variant-submit, #review-adopt, #review-adopt-next, #review-skip, #review-next, #review-use-reference, #review-candidate-id, #review-reference-id, #review-visibility, #show-hidden-candidates, #review-show-hidden, #review-scene-none').forEach(button => { button.disabled = value || button.dataset.visibilityLocked === 'true'; });
     $('review-next').disabled = value || !reviewTarget;
+    if ($('preview-dialog').open) reviewButtons();
     updateReviewNavigation();
     if (regionEditor && !regionEditor.valid()) $('variant-submit').disabled = true;
     updateOperations();
@@ -533,7 +535,8 @@
     const adoptionProgress = $('adoption-progress');
     if (adoptionProgress) { adoptionProgress.max = Math.max(required.length, 1); adoptionProgress.value = adopted; }
     StudioStatus.apply($('job-status'), data.status);
-    const remaining = MaterialView.remaining(rows, lib).length;
+    const unresolved = MaterialView.remaining(rows, lib);
+    const remaining = unresolved.length;
     const pending = required.length - adopted;
     const flags = rows.filter(row => lib.flags[String(row.no)]).length;
     const choosing = remaining > 0 || !rows.length;
@@ -543,11 +546,15 @@
       element.setAttribute('aria-current', index === current ? 'step' : 'false');
       element.classList.toggle('is-done', index < current);
     });
-    $('download').classList.toggle('dark', !choosing && data.status === 'completed');
-    $('next-action').textContent = ['error','failed','interrupted','cancelled'].includes(data.status)
+    const finished = !choosing && data.status === 'completed';
+    $('download').classList.toggle('dark', finished);
+    $('download').textContent = finished ? 'ZIPを保存' : '途中版ZIP';
+    const interrupted = ['error','failed','interrupted','cancelled'].includes(data.status);
+    $('inspect-progress').hidden = !interrupted;
+    $('next-action').textContent = interrupted
       ? '生成は途中で止まっています。手直し画面の「残りの生成を再開」で作れます。' + (adopted ? '採用分は書き出せます。' : '')
       : pending ? 'あと ' + pending + ' 場面' : remaining ? '要確認 ' + remaining + ' 場面' :
-        data.status === 'completed' ? '選び終わりました。' : '生成の完了までお待ちください。';
+        finished ? '選び終わりました。' : data.status === 'completed' ? '場面なし' : '生成の完了までお待ちください。';
     const empty = rows.filter(row => MaterialView.noImage(row, lib)).length;
     document.querySelectorAll('[data-filter]').forEach(button => {
       const labels = {all:'すべて',pending:'未採用',selected:'採用済み',flagged:'要修正',empty:'絵がまだ無い',comments:'未対応コメント'};
@@ -575,10 +582,17 @@
     const actions = {pending:'次の未採用へ', selected:'採用済みを見る', flagged:'要修正を見る',
       comments:'コメントを確認', empty:'場面を確認', issue:'要確認の場面へ', all:'順に確認する'};
     $('review-next').textContent = reviewTarget ? actions[reviewTarget.kind] : '該当なし';
-    $('review-next').classList.toggle('dark', choosing && !!reviewTarget);
     const fields = [reviewStatus, view.chapter, view.query].filter(Boolean).length;
     const filtered = fields > 0 || filter !== 'all';
     $('clear-view').hidden = !filtered;
+    // 絞り込んだ範囲が終わっても、別の章や検索外の場面へ勝手に移動しない。
+    const outside = filtered && remaining > 0 && !unresolved.some(row => MaterialView.matches(row, lib, view));
+    const reset = filtered && !finished && (!visible.length || outside && reviewTarget?.kind === 'all');
+    $('clear-view').classList.toggle('next-reset', reset);
+    $('review-next').classList.toggle('dark', choosing && !!reviewTarget && !reset);
+    if (outside && !interrupted && data.status === 'completed') {
+      $('next-action').textContent = '表示範囲外に要確認 ' + remaining + ' 場面';
+    }
     $('search-count').textContent = fields ? ' (' + fields + ')' : '';
     if (initialView && fields) $('library-search').open = true;
     if (reviewStatus === MaterialView.noneWithCandidates && data.status === 'completed') {
@@ -1040,6 +1054,30 @@
     input.dataset.base = storedNote(reviewNo, key);
     input.value = noteValue(reviewNo, key);
   }
+  function reviewButtons() {
+    const image = $('preview-image');
+    const ready = reviewCandidate && image.complete && image.naturalWidth > 0 && !image.hidden;
+    const locked = busy || advancing || !ready;
+    $('review-adopt').disabled = $('review-adopt-next').disabled = locked;
+    sequenceTools?.querySelectorAll('[data-action="append"]').forEach(button => { button.disabled = locked; });
+  }
+  function loadReviewImage(url) {
+    const image = $('preview-image');
+    $('review-retry').hidden = true;
+    image.hidden = false;
+    image.dataset.requested = url;
+    if (url) image.src = url;
+    else image.removeAttribute('src');
+    reviewButtons();
+  }
+  for (const type of ['load', 'error']) $('preview-image').addEventListener(type, () => {
+    const image = $('preview-image');
+    if (!image.dataset.requested || !image.complete) return;
+    image.hidden = !image.naturalWidth;
+    $('review-retry').hidden = !image.hidden;
+    reviewButtons();
+  });
+  $('review-retry').addEventListener('click', () => loadReviewImage($('preview-image').dataset.requested));
   function renderReview() {
     if (composingNote) { redrawAfterComposition = true; return; }
     const row = data.rows.find(row => String(row.no) === reviewNo);
@@ -1100,7 +1138,9 @@
       });
       updateOperations();
     }
-    if (focused) $('preview-image').src = src(focused); else $('preview-image').removeAttribute('src');
+    const url = focused ? src(focused) : '';
+    if (url !== $('preview-image').dataset.requested) loadReviewImage(url);
+    else reviewButtons();
     // 見ている1枚だけを保存（2026-12-09・図解スタジオの「この画像をダウンロード」）。名前は場面の番号と候補の番号。
     const save = $('review-download');
     save.hidden = !focused;
@@ -1147,11 +1187,16 @@
       const input = $('review-scene-input');
       input.placeholder = sceneNoteExample;
       showReviewNote(input, sceneNoteKey(reviewNo));
+      // 既存の編集指示と、候補の無い場面を隠さない。同じ場面の更新では開閉状態を保つ。
+      if (sceneDirections.dataset.scene !== reviewNo || !focused || input.value.trim()) {
+        sceneDirections.open = !focused || !!input.value.trim() || display(row) === 'none';
+        sceneDirections.dataset.scene = reviewNo;
+      }
       $('review-scene-none').hidden = display(row) === 'none';
     }
     $('review-chosen').textContent = isHidden ?'非表示の候補 · 候補に戻すと採用できます' : adopted ? '✓ 採用中の画像' +
       (sequenceTools ? ' · ' + MaterialView.imageNumber(reviewNo, ids.indexOf(focused.id)) + '（' + (ids.indexOf(focused.id) + 1) + '枚目）' : '') :
-      $('preview-dialog').dataset.mode === 'comments' ? '未採用の候補' : '採用すると、この場面で使う画像として保存されます。';
+      $('preview-dialog').dataset.mode === 'comments' ? '未採用の候補' : '';
     fillReview($('review-check'), focused, reviewNo);
     comments.selectImage(reviewNo, reviewCandidate);
     const next = nextReview();
@@ -1171,6 +1216,7 @@
   function openReview(no, candidate, mode = $('preview-dialog').open ? $('preview-dialog').dataset.mode : 'compare', scenes = null, fromList = false) {
     const dialog = $('preview-dialog'), opening = !dialog.open;
     if (opening) {
+      afterReview = null;
       reviewTrigger = document.activeElement;
       // Keep arrow navigation stable when adoption or a reply removes the scene from the filtered list.
       const view = currentView();
@@ -1208,7 +1254,7 @@
   $('review-candidate-id').addEventListener('change', event => { reviewCandidate = event.target.value; renderReview(); });
   sequenceTools?.addEventListener('click', async event => {
     const button = event.target.closest('button[data-action]');
-    if (!button || busy || !reviewCandidate) return;
+    if (!button || button.disabled || busy || !reviewCandidate) return;
     if (await select(reviewNo, button.dataset.action, reviewCandidate) === true) $('review-status').textContent = '使う画像と順番を保存しました。';
   });
   imageActions?.addEventListener('click', event => {
@@ -1251,24 +1297,58 @@
     const next = nextReview();
     if (next) openReview(next.no);
   });
-  async function adoptReview(advance) {
-    if (busy || !reviewCandidate) return;
+  // 一覧へ戻った瞬間、同じ場所の連打が背後の候補や保存ボタンに届くのを防ぐ。
+  // キーボード、別の位置の操作、時間が経ってからのクリックは通す。
+  function guardReturnClick(event) {
+    if (!event?.detail) return;
+    const types = ['pointerdown', 'mousedown', 'click', 'dblclick'];
+    const clear = () => { for (const type of types) document.removeEventListener(type, stop, true); };
+    const stop = e => {
+      if (e.button !== 0 || (e.type === 'click' && !e.detail) || e.timeStamp - event.timeStamp > 400 ||
+          Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) > 24) return clear();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    for (const type of types) document.addEventListener(type, stop, true);
+    setTimeout(clear, 400);
+  }
+
+  async function adoptReview(advance, event) {
+    if (busy || advancing || !reviewCandidate || $('review-adopt-next').disabled) return;
     $('review-status').textContent = '採用を保存しています…';
     // 保存待ちがある場面は、画面では採用中に見えても、つながると変わる。省かずに、最後に選んだ物として待ちに入れる
     const alreadyAdopted = sequenceTools && !waitingChanges().some(change => change.no === String(reviewNo)) && MaterialView.selectedIds(data.library, reviewNo).includes(reviewCandidate);
-    const saved = alreadyAdopted || await select(reviewNo, 'select', reviewCandidate);
-    if (!saved || !$('preview-dialog').open) return;
+    const scene = reviewNo, candidate = reviewCandidate;
+    const saved = alreadyAdopted || await select(scene, 'select', candidate);
+    if (!saved || !$('preview-dialog').open || reviewNo !== scene || reviewCandidate !== candidate) return;
     const message = saved === 'waiting' ? '採用は保存待ちです。つながりしだい自動で保存します。' : '採用を保存しました。';
     $('review-status').textContent = message;
     $('review-more').open = false;
     if (advance) {
       const next = nextReview();
-      if (next) { openReview(next.no); if (saved === 'waiting') $('review-status').textContent = '前の場面の' + message; }
-      else { $('preview-dialog').close(); Studio.notice((saved === 'waiting' ? message : '') + 'この範囲の未採用素材を確認しました。要修正メモと書き出し前の状態も確認できます。'); }
+      if (next) {
+        // ダブルクリック・連続タップの2回目で、次の場面を見ずに採用しない。
+        advancing = true;
+        setTimeout(() => { advancing = false; reviewButtons(); }, 400);
+        openReview(next.no);
+        if (saved === 'waiting') $('review-status').textContent = '前の場面の' + message;
+      } else {
+        // 自動ダウンロードはしない。保存待ちや要修正の場面が残っていない場合だけ保存ボタンへ。
+        if (saved === true && !keptChanges.all().length && !noteTrouble.size && !noteDrafts.size) {
+          if (data.status === 'completed' && data.rows.length && !MaterialView.remaining(data.rows, data.library).length) {
+            afterReview = $('download');
+          } else if (!$('clear-view').hidden && (!reviewTarget || reviewTarget.kind === 'all')) {
+            afterReview = $('clear-view');
+          } else if (reviewTarget?.kind === 'issue') afterReview = $('review-next');
+        }
+        guardReturnClick(event);
+        $('preview-dialog').close();
+        Studio.notice(saved === 'waiting' ? message : afterReview === $('download') ? '選定完了' : 'この範囲の確認を終えました。');
+      }
     }
   }
   $('review-adopt').addEventListener('click', () => adoptReview(false));
-  $('review-adopt-next').addEventListener('click', () => adoptReview(true));
+  $('review-adopt-next').addEventListener('click', event => event?.detail > 1 ? undefined : adoptReview(true, event));
   $('review-visibility').addEventListener('click', async () => {
     if (busy || !reviewCandidate) return;
     const action = data.library.hidden_candidates?.[reviewCandidate] ? 'restore' : 'hide';
@@ -1306,6 +1386,15 @@
     pressedBackdrop = false;
     dialogScenes = null;
     batchReview = false;
+    if (afterReview) {
+      const target = afterReview;
+      afterReview = null;
+      if (!target.hidden && !target.disabled) {
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:'center', behavior:'instant'});
+        return;
+      }
+    }
     const scene = [...document.querySelectorAll('.scene')].find(el => el.dataset.no === reviewNo);
     const trigger = reviewDialog.dataset.mode === 'comments' && reviewTrigger?.isConnected && reviewTrigger;
     (trigger || scene || $('review-next')).focus({preventScroll:true});
@@ -1788,7 +1877,10 @@
     if (status) $('library-search').open = true;
     draw(); savePosition();
   }
-  $('clear-view').addEventListener('click', () => showAllChapters(''));
+  $('clear-view').addEventListener('click', () => {
+    showAllChapters('');
+    if (reviewTarget) $('review-next').focus();
+  });
   $('check-none-candidates').addEventListener('click', () => showAllChapters(MaterialView.noneWithCandidates));
   function restoreView(view) {
     if (!view || busy || composingNote) return;

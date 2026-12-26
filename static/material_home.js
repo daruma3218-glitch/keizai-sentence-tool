@@ -149,6 +149,13 @@ document.getElementById('confirm-remove')?.addEventListener('click', async event
 });
 
 const projectDialog = document.getElementById('new-project-dialog');
-document.querySelectorAll('[data-open-project]').forEach(button => button.addEventListener('click', () => projectDialog.showModal()));
+document.querySelectorAll('[data-open-project]').forEach(button => button.addEventListener('click', () => {
+  if (button.hasAttribute('data-regular')) {
+    // 「素材を作る」からは、前に選んだ図解モードに戻さない。入力した題・カードは残す。
+    projectForm.elements.namedItem('studio_mode').value = 'normal';
+    updateProjectMode();
+  }
+  projectDialog.showModal();
+}));
 document.querySelector('[data-close-project]')?.addEventListener('click', () => projectDialog.close());
 if (projectDialog && (document.getElementById('trello-url').value || document.getElementById('project-title').value || location.hash === '#new-project')) projectDialog.showModal();

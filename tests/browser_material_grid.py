@@ -60,6 +60,7 @@ def exercise_grid(browser, origin, root, width):
         start = page.locator("#review-next")
         page.locator('[data-filter="selected"]').click()
         expect(start).to_have_text("採用済みを見る")
+        expect(page.locator("#download")).to_have_text("途中版ZIP")
         start.click()
         expect(page.locator("#review-sentence")).to_have_text("場面1の原稿です。")
         expect(page.locator("#review-position")).to_have_text("1 / 1 場面")
@@ -68,11 +69,17 @@ def exercise_grid(browser, origin, root, width):
         page.keyboard.press("Escape")
         page.locator('[data-filter="flagged"]').click()
         expect(start).to_be_disabled()
+        expect(page.locator("#clear-view.next-reset")).to_be_visible()
         expect(page.locator("#rows .scene")).to_have_count(0)
         page.locator('[data-filter="pending"]').click()
         start.click()
         expect(page.locator("#review-sentence")).to_have_text("場面2の原稿です。")
         expect(page.locator("#review-position")).to_have_text("1 / 5 場面")
+        directions = page.locator("#review-scene-directions")
+        expect(page.locator("#review-scene-input")).to_be_hidden()
+        directions.locator("summary").click()
+        expect(page.locator("#review-scene-input")).to_be_visible()
+        directions.locator("summary").click()
         page.keyboard.press("Escape")
         page.locator("#clear-view").click()
         expect(page.locator("#clear-view")).to_be_hidden()
@@ -168,6 +175,11 @@ def exercise_grid(browser, origin, root, width):
         assert overflow <= 1, f"横にはみ出し {overflow}px"
         # 原稿入力の「画像の指示」：このブラウザで前回使った指示を、チャンネルごとに入れ直せる
         page.goto(f"{origin}/?channel_id=keizai")
+        expect(page.locator("#channelSelect")).to_be_hidden()
+        expect(page.locator("#currentChannel")).to_have_text("日本カラクリ経済学")
+        expect(page.locator('label[for="manuscriptText"]')).to_contain_text("① 原稿を入れる")
+        expect(page.locator("#submitText")).to_have_text("② 素材をまとめて作る")
+        assert page.locator("#uploadForm").evaluate("f => new FormData(f).get('channel_id')") == "keizai"
         field, restore = page.locator("#extraInstructions"), page.locator("#restoreInstructions")
         expect(field).to_be_visible()
         expect(restore).to_be_hidden()
@@ -178,7 +190,37 @@ def exercise_grid(browser, origin, root, width):
         expect(field).to_have_value("水彩タッチでやわらかく")
         expect(restore).to_be_hidden()
         assert not errors, errors
-        print(f"Chrome {width}px: grid, popup keys, download, edit and reuse, chapter pages, saved layout and last instructions passed", flush=True)
+        # 章の最後では範囲を守り、全場面が終わったらZIPにフォーカスするだけ。勝手に保存しない。
+        last, _ = seed_chapters(root, f"finish{width}")
+        page.goto(f"{origin}/materials/jobs/finish{width}")
+        expect(page.locator("#rows .scene")).to_have_count(6)
+        page.locator("#library-search summary").click()
+        page.locator("#chapter-filter").select_option("i:1")
+        advance = page.locator("#review-adopt-next")
+        start.click()
+        for no in (2, 3):
+            expect(page.locator("#review-sentence")).to_have_text(f"場面{no}の原稿です。")
+            advance.dblclick(delay=135)
+        expect(dialog).to_be_hidden()
+        expect(page.locator("#clear-view.next-reset")).to_be_focused()
+        expect(page.locator("#rows .scene")).to_have_count(3)
+        expect(page.locator("#download")).to_have_text("途中版ZIP")
+        page.locator("#clear-view").click()
+        expect(start).to_be_focused()
+        start.click()
+        for no in (4, 5, 6):
+            expect(page.locator("#review-sentence")).to_have_text(f"場面{no}の原稿です。")
+            if no == 6:
+                advance.dblclick(delay=135)
+            else:
+                advance.click()
+        expect(dialog).to_be_hidden()
+        expect(page.locator("#download.dark")).to_be_focused()
+        expect(page.locator("#download")).to_have_text("ZIPを保存")
+        expect(page.locator("#review-next.dark")).to_have_count(0)
+        assert len(store.load_library(last)["selections"]) == 6
+        assert not errors, errors
+        print(f"Chrome {width}px: grid, keys, saved layout, chapter scope and final ZIP focus passed", flush=True)
     finally:
         context.close()
 

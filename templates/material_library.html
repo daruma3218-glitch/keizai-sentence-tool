@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='material_citations.css', v='20261222') }}">
 {% if region_edit_enabled %}<link rel="stylesheet" href="{{ url_for('static', filename='material_regions.css', v='20261124') }}">{% endif %}
 <link rel="stylesheet" href="{{ url_for('static', filename='material_batch.css', v='20261223') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='material_library_focus.css', v='20261226') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='material_library_focus.css', v='20261226b') }}">
 {% endblock %}
 {% block content %}
 <section class="library-heading">
@@ -23,7 +23,7 @@
 {% if release.due and not release.conflict %}<p class="info">この回は {{ release.day }} に公開済みです。{{ release.due }} 以降に、作った絵を自動で片付けます（原稿・指示・採用の記録と、取り込んだ絵は残ります）。絵を残す時は、<a class="quiet-link" href="/production-history/{{ job_id }}">設定・指示の履歴</a>で「この案件の画像を残す」を押してください。</p>{% endif %}
 <ol class="studio-steps" aria-label="素材制作の工程"><li id="library-step-generation"><b>1</b> 素材を生成</li><li id="library-step-selection" aria-current="step"><b>2</b> 確認・採用</li><li id="library-step-export"><b>3</b> 書き出し</li></ol>
 <div class="selection-toolbar">
-  <div class="summary-bar"><div class="library-task-heading"><img src="/static/brand/sozai-choose-v1.png" width="56" height="56" alt=""><div><strong id="adoption-count">読込中…</strong><span id="job-status" class="subtle"></span><p id="next-action" class="hint" role="status"></p></div></div><div class="actions"><button class="button dark compact" id="review-next" disabled>次の未採用へ</button><a class="button compact" id="download" href="/materials/jobs/{{ job_id }}/download" title="絞り込みに関係なく、全場面の採用素材を書き出す">採用素材ZIP</a></div></div>
+  <div class="summary-bar"><div class="library-task-heading"><img src="/static/brand/sozai-choose-v1.png" width="56" height="56" alt=""><div><strong id="adoption-count">読込中…</strong><span id="job-status" class="subtle"></span><p id="next-action" class="hint" role="status"></p><a class="quiet-link" id="inspect-progress" href="/progress/{{ job_id }}" hidden>進捗・手直しへ →</a></div></div><div class="actions"><button class="button dark compact" id="review-next" disabled>次の未採用へ</button><a class="button compact" id="download" href="/materials/jobs/{{ job_id }}/download" title="絞り込みに関係なく、全場面の採用素材を書き出す">採用素材ZIP</a></div></div>
   <progress id="adoption-progress" class="adoption-progress" value="0" max="1" aria-label="素材を採用した場面の割合"></progress>
   <div class="library-controls">
     <nav class="filters selection-filters" aria-label="素材の絞り込み"><button data-filter="all" data-tone="neutral" class="active" aria-pressed="true">すべて</button><button data-filter="pending" data-tone="queued" aria-pressed="false">未採用</button><button data-filter="selected" data-tone="done" aria-pressed="false">採用済み</button><button data-filter="flagged" data-tone="attention" aria-pressed="false">要修正</button><button data-filter="empty" data-tone="queued" aria-pressed="false" hidden>絵がまだ無い</button><button data-filter="comments" data-tone="attention" aria-pressed="false">未対応コメント</button></nav>
@@ -162,16 +162,16 @@
   <header class="dialog-heading review-header"><div class="review-heading-group"><span class="review-mark" aria-hidden="true"></span><div><p id="review-location" class="hint"></p><h2 id="review-title" tabindex="-1">候補を比較・採用</h2></div></div><button class="icon-button" data-close="preview-dialog" aria-label="閉じる">×</button></header>
   <div id="review-body">
   <p id="review-sentence" class="review-sentence"></p><p id="review-flag" class="hint flag-label" hidden></p>
-  <p class="hint review-browse-hint">見る場面を移動 <span>· 採用は変更しません</span></p>
-  <nav class="review-navigation" aria-label="拡大したまま場面を移動"><button id="review-prev-scene" type="button" class="button compact" aria-keyshortcuts="ArrowLeft" title="← キーでも移れます">← 前の場面</button><span id="review-position" class="hint" role="status"></span><button id="review-next-scene" type="button" class="button compact" aria-keyshortcuts="ArrowRight" title="→ キーでも移れます">次の場面 →</button><span class="hint keys-hint" aria-hidden="true">← → キーでも移れます</span></nav>
-  <div id="review-scene-directions" hidden>
+  <nav class="review-navigation" aria-label="採用を変えずに場面を移動"><button id="review-prev-scene" type="button" class="button compact" aria-keyshortcuts="ArrowLeft" title="← キーでも移れます">← 前の場面</button><span id="review-position" class="hint" role="status"></span><button id="review-next-scene" type="button" class="button compact" aria-keyshortcuts="ArrowRight" title="→ キーでも移れます">次の場面 →</button><span class="hint keys-hint" aria-hidden="true">← → キーでも移れます</span></nav>
+  <details id="review-scene-directions" hidden>
+    <summary>素材なし・編集指示</summary>
     <div class="note-field"><label for="review-scene-input">採用画像なしの編集指示</label><textarea id="review-scene-input" class="edit-note-input" rows="1" maxlength="2000"></textarea><span class="note-state" aria-live="polite"></span></div>
     <button id="review-scene-cite" type="button" class="button compact">出典を入れる</button>
     <button id="review-scene-none" type="button" class="button compact">この場面を「素材なし」にする</button>
-  </div>
+  </details>
   <div id="review-grid" class="review-grid">
     <div id="review-reference" class="review-pane"><label for="review-reference-id">比較する候補</label><select id="review-reference-id"></select><img id="review-reference-image" alt="比較する候補の拡大表示"><button id="review-use-reference" type="button" class="button review-use-reference">この候補を選ぶ →</button></div>
-    <div class="review-pane review-choice"><div class="review-image-tools"><label id="review-candidate-label" for="review-candidate-id">採用する候補</label><select id="review-candidate-id"></select><a id="review-download" class="text-button" href="" download hidden>この画像を保存 ↓</a><button type="button" id="comment-script-toggle" class="text-button" aria-expanded="false" aria-controls="comment-script" hidden>原稿<span aria-hidden="true">⌄</span></button></div><img id="preview-image" alt="表示中の候補画像"><p id="comment-script" hidden></p><p id="review-chosen" class="hint"></p><div id="review-check" class="candidate-review" role="status" hidden></div>
+    <div class="review-pane review-choice"><div class="review-image-tools"><label id="review-candidate-label" for="review-candidate-id">採用する候補</label><select id="review-candidate-id"></select><a id="review-download" class="text-button" href="" download hidden>この画像を保存 ↓</a><button type="button" id="comment-script-toggle" class="text-button" aria-expanded="false" aria-controls="comment-script" hidden>原稿<span aria-hidden="true">⌄</span></button></div><img id="preview-image" alt="表示中の候補画像"><button id="review-retry" class="button" type="button" hidden>↻ 画像を再読み込み</button><p id="comment-script" hidden></p><p id="review-chosen" class="hint"></p><div id="review-check" class="candidate-review" role="status" hidden></div>
       {% if channel.id == 'russia' %}<a class="hint" id="review-web-source" href="#" target="_blank" rel="noopener noreferrer" hidden>出典を確認 ↗</a>{% endif %}
       {% if region_edit_enabled %}<button type="button" id="review-mark" class="button compact">囲んで直す</button>{% endif %}
       <!-- 直す・種類を変えて作り直す（ロシアで始め、2026-12-09 から全チャンネル） -->
@@ -286,6 +286,6 @@
 <script src="{{ url_for('static', filename='material_text.js', v='20261222') }}"></script>
 <script src="{{ url_for('static', filename='material_citations.js', v='20261225') }}"></script>
 <script src="{{ url_for('static', filename='material_waiting.js', v='20261224') }}"></script>
-<script src="{{ url_for('static', filename='material_library.js', v='20261226') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261226b') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

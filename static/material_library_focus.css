@@ -52,6 +52,35 @@
 .library-review-tools #comment-review-start { color:#06574f; }
 .selection-toolbar #review-next:disabled { background:#ecf3f1; border-color:#d1e0dc; box-shadow:none; color:#51665f; }
 .selection-toolbar #review-next:disabled::before { display:none; }
+/* 進める操作だけを強調する。途中版も書き出せるが、確認画面は省かない。 */
+.selection-toolbar #review-next:not(.dark):enabled {
+  background:white; border-color:#b8cec8; box-shadow:none; color:#235349;
+}
+.selection-toolbar #download.dark { box-shadow:0 3px 0 #045b53; }
+.selection-toolbar #download:focus-visible, .selection-toolbar #clear-view:focus-visible {
+  outline:3px solid #045b53; outline-offset:3px;
+}
+.selection-toolbar #clear-view.next-reset {
+  min-height:44px; padding:6px 12px; color:white; background:#08766a; font-weight:700; border-radius:10px;
+}
+#inspect-progress[hidden], #review-scene-directions[hidden],
+#preview-dialog #review-retry[hidden], #preview-dialog #preview-image[hidden] { display:none; }
+#review-retry { width:100%; min-height:56px; padding:12px; }
+#review-adopt-next:disabled { color:#445c56; background:#edf4f1; border-color:#b4cfc8; box-shadow:none; cursor:wait; }
+#inspect-progress { display:inline-block; padding:6px 0; font-size:14px; }
+#review-scene-directions { margin:0 0 10px; border:0; padding:0; }
+#review-scene-directions > summary {
+  padding:10px 12px; cursor:pointer; color:#31554f; background:#f5f8f7; border-radius:8px;
+  font-size:13px; font-weight:700; line-height:22px;
+}
+#review-scene-directions > summary:focus-visible { outline:2px solid #08766a; }
+.review-dialog[data-mode="compare"] .review-navigation { margin:6px 0 8px; padding:6px; }
+.review-dialog[data-mode="compare"] .review-image-tools {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 6px;
+}
+.review-dialog[data-mode="compare"] #review-candidate-id { grid-column:1 / -1; min-width:0; width:100%; }
+.review-dialog[data-mode="compare"] #review-download { grid-area:1/2; padding:5px 0; }
+.review-dialog[data-mode="compare"] .review-pane select { min-height:42px; }
 @media(max-width:1000px) {
   .selection-toolbar .summary-bar > .actions { flex:1 1 auto; width:100%; }
   .selection-toolbar .summary-bar > .actions > * { flex:1 1 auto; }
@@ -74,6 +103,7 @@
     width:100%; min-width:0; padding:6px 3px; gap:3px; font-size:13px; line-height:1.35; white-space:normal;
   }
   .selection-toolbar #review-next::before, .selection-toolbar #download::before { width:18px; height:18px; flex-basis:18px; background-size:contain; }
+  .selection-toolbar .summary-bar > .actions:has(#download.dark) { grid-template-columns:minmax(0,1fr) minmax(0,1.25fr); }
   .selection-toolbar .library-controls { order:0; margin:0; padding:0; border:none; gap:4px; }
   .selection-toolbar .selection-filters { display:contents; }
   .selection-toolbar .selection-filters button { min-height:38px; padding:6px; font-size:12px; flex:1 0 auto; }

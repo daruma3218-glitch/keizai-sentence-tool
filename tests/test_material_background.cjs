@@ -12,6 +12,7 @@ function fixture(saved = [], prepare = () => {}, reopened = null) {
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
       value:'', textContent:'', innerHTML:'', hidden:false, disabled:false, open:false,
+      complete:true, naturalWidth:640,
       dataset:{}, files:[], events:{}, classList:{toggle() {}, add() {}, remove() {}},
       addEventListener(name, handler) { this.events[name] = handler; },
       setAttribute() {}, removeAttribute() {}, focus() {},
@@ -502,12 +503,35 @@ test('reading again in the background never locks the buttons', async () => {
   assert.equal(f.element('update-state').hidden, true);
 });
 
+test('読み込みに失敗した画像は採用せず、再読み込みに成功してから進める', async () => {
+  const f = fixture(); await tick();
+  f.element('review-next').events.click();
+  const image = f.element('preview-image'), advance = f.element('review-adopt-next');
+  image.naturalWidth = 0;
+  image.events.error();
+  assert.equal(advance.disabled, true);
+  assert.equal(f.element('review-retry').hidden, false);
+  await advance.events.click();
+  assert.equal(f.latest.library.selections['1'], undefined);
+  f.element('review-retry').events.click();
+  image.naturalWidth = 640;
+  image.events.load();
+  assert.equal(advance.disabled, false);
+  await advance.events.click();
+  assert.equal(f.latest.library.selections['1'], 'one');
+});
+
 test('the scene after a waiting adoption is the next one, not the same one again', async () => {
   const f = fixture(); await tick();
   f.failures.push({url:'/selection', error:outage});
   f.element('review-next').events.click();
   await f.element('review-adopt-next').events.click();
   assert.match(f.element('review-status').textContent, /前の場面の採用は保存待ちです/);
+  assert.equal(f.element('review-adopt-next').disabled, true);
+  await f.element('review-adopt-next').events.click();
+  assert.equal(kept(f).length, 1);
+  f.elapse(400);
+  assert.equal(f.element('review-adopt').disabled, false);
   await f.element('review-adopt').events.click();
   assert.deepEqual(kept(f).map(item => [item.no, item.candidate_id]), [['1','one'],['2','two']]);
 });

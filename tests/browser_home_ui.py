@@ -11,6 +11,7 @@ from werkzeug.serving import make_server
 
 ROOT = Path(__file__).resolve().parents[1]
 app = Flask(__name__, template_folder=str(ROOT / "templates"), static_folder=str(ROOT / "static"))
+app.jinja_env.globals.update(own_channels=lambda: None, russia_diagrams_here=lambda: True)
 BOARD = dict(running=None, waiting=[], other_operations=0, accepting=True)
 CHANNELS = [dict(id="economy", source_id="keizai", name="日本カラクリ経済学", color="#087f73", mark="経", logo="channel-logos/keizai.png", description="経済のしくみを、身近な言葉と図で。", ready=True, styles=[]),
             dict(id="russia", source_id="roshia", name="ロシア解体新書", color="#7553c8", mark="露", logo="channel-logos/roshia.png", description="暮らし・歴史・社会を読み解く。", ready=True, styles=[]),
@@ -28,7 +29,8 @@ def home():
         rows = []
     drafts = [dict(project_id=f"ms-{i}", title=title, source_channel_id="keizai", missing_jobs=i == 1, removable=i != 3)
               for i, title in enumerate(["試しに作った、とても長い題名の案件がスマホの幅でも読めるかを確かめるための枠", "断られる枠", "素材が残る枠"], 1)] if request.args.get("drafts") else []
-    return render_template("materials.html", csrf="fixture", channels=CHANNELS, selected=request.args.get("channel"),
+    return render_template("materials.html", csrf="fixture", channels=CHANNELS[:1] if request.args.get("single") else CHANNELS,
+                           selected=request.args.get("channel"),
                            history=dict(jobs=rows, unfinished=13, completed=12, warning=False, drafts=drafts), board=BOARD,
                            prefill_title="", prefill_trello="")
 
@@ -62,10 +64,16 @@ def main(output):
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.on("request", lambda req: writes.append(req.url) if req.method != "GET" else None)
                     page.goto(origin + "/materials")
-                    expect(page.locator("h1")).to_contain_text("使える素材に。")
+                    expect(page.locator("h1")).to_have_text("チャンネルを選ぶ")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
                     page.screenshot(path=str(output / f"material-entry-{width}.png"), full_page=True)
-                    page.goto(origin + "/materials?channel=economy")
+                    expect(page.locator(".start-channel")).to_have_count(len(CHANNELS))
+                    page.locator('.start-channel[href="/materials?channel=economy"]').click()
+                    expect(page.locator(".start-choice")).to_have_count(2)
+                    expect(page.locator(".diagram-choice")).to_have_attribute("href", "/materials/diagram?channel=economy")
+                    page.locator(".switch-channel summary").click()
+                    expect(page.locator('.start-channel[aria-current="page"] strong')).to_have_text("日本カラクリ経済学")
+                    page.locator(".switch-channel summary").click()
                     rows = page.locator(".job-row:visible")
                     expect(rows).to_have_count(20)
                     page.locator("#history-more").click()
@@ -90,6 +98,14 @@ def main(output):
                     expect(page.locator("#history-search")).to_have_value("")
                     page.locator("[data-open-project]").first.click()
                     expect(page.locator("#new-project-dialog")).to_be_visible()
+                    page.locator("#project-title").fill("作業途中のタイトル")
+                    page.locator('[name="studio_mode"][value="diagram"]').check()
+                    expect(page.locator("#project-title")).to_be_disabled()
+                    page.keyboard.press("Escape")
+                    page.locator("[data-regular]").click()
+                    expect(page.locator('[name="studio_mode"][value="normal"]')).to_be_checked()
+                    expect(page.locator("#project-title")).to_have_value("作業途中のタイトル")
+                    expect(page.locator("#project-title")).to_be_focused()
                     page.keyboard.press("Escape")
                     expect(page.locator("#new-project-dialog")).not_to_be_visible()
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
@@ -118,9 +134,14 @@ def main(output):
                     page.locator("#confirm-remove").click()
                     expect(page.locator("#notice")).to_contain_text("制作した回が残っています")
                     expect(page.locator(".draft-row")).to_have_count(2)
+                    page.goto(origin + "/materials?channel=economy&single=1")
+                    expect(page.locator("h1")).to_have_text("日本カラクリ経済学")
+                    expect(page.locator(".switch-channel")).to_have_count(0)
+                    expect(page.locator(".start-choice")).to_have_count(2)
+                    expect(page.locator(".continue-card a")).to_be_visible()
                     assert [u.rsplit("/", 1)[1] for u in writes] == ["ms-1", "ms-2"] and not errors, (errors, writes)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
-                    results.append(dict(width=width, history=25, writes=2, errors=0, checks="multiword/fullwidth/filter/reset/restore/keyboard/dialog/empty/overflow/remove-project"))
+                    results.append(dict(width=width, history=25, writes=2, errors=0, checks="multiword/fullwidth/filter/reset/restore/keyboard/dialog/empty/overflow/remove-project/single-channel"))
                     context.close()
             finally:
                 browser.close()

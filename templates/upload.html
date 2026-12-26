@@ -1,4 +1,6 @@
 <!DOCTYPE html>
+{% set fixed_channel = channels|length == 1 %}
+{% set start_label = '② 素材をまとめて作る' if fixed_channel else '③ 素材をまとめて作る' %}
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
@@ -34,7 +36,15 @@
     }
     #maxDiagramsInput:focus { outline: 2px solid #2563eb; outline-offset: 1px; }
     #maxDiagramsInput[aria-invalid="true"] { border-color: #b91c1c; outline-color: #b91c1c; }
-      #submitBtn { min-height:56px; font-size:17px; }
+    #submitBtn { min-height:56px; font-size:17px; }
+    #generationOptions { scroll-margin-top:clamp(6.5rem,18vh,10rem); }
+    #generationOptions:focus-visible { outline:2px solid #087f73; outline-offset:4px; }
+    #uploadForm #dropText { overflow-wrap:anywhere; }
+    #manuscriptText { min-height:9rem; height:clamp(9rem,22vh,18rem); font-size:16px; }
+    #checkOptions { display:inline-flex; align-items:center; min-height:44px; border-radius:10px;
+      padding:8px 16px; color:white; background:#08766a; font-weight:700; font-size:14px; }
+    #checkOptions[hidden] { display:none; }
+    #checkOptions:hover { background:#055c54; }
     #dropZone:focus-visible { outline:3px solid #2563eb; outline-offset:3px; }
   </style>
 {% include '_studio_icons.html' %}
@@ -78,7 +88,6 @@
         </div>
         {% endif %}
         <h1 class="text-3xl font-bold text-gray-900 mb-2">原稿から素材を作る</h1>
-        <p class="text-sm text-gray-500 mb-6">原稿を章/ブロック/センテンスに分解して、各文に図解を割り当てます</p>
 
         <!-- 選択中チャンネルのキー有無で出し分け（JS が applyChannelDefaults で制御） -->
         <div id="keyWarning" class="mb-5 p-4 bg-amber-50 border border-amber-200 rounded-xl hidden">
@@ -91,10 +100,12 @@
           </div>
         </div>
 
-        <p class="mb-4"><a href="/materials" class="text-cyan-700 font-bold">← 素材スタジオ・チャンネルと案件</a></p>
+        <div class="flex flex-wrap gap-x-4 items-center mb-4 text-sm">
+        <a href="/materials{% if studio_channel %}?channel={{ studio_channel }}{% endif %}" class="text-cyan-700 font-bold py-2">← 素材スタジオ</a>
         {% if studio_channel %}
-        <nav class="mb-4 flex flex-wrap gap-3 text-sm" aria-label="作り方">
-          <strong aria-current="page">通常モード</strong>
+        <details>
+          <summary class="cursor-pointer py-2 text-cyan-700">図解モード・履歴</summary>
+          <nav class="flex flex-wrap gap-3 py-2" aria-label="作り方">
           {% set classic = studio_channel == 'russia' and material_project and material_project.profile.style_id == 'sozai_classic' %}
           {% if studio_channel == 'russia' and not classic and not russia_diagrams_here() %}
           <a class="text-cyan-700 underline" href="/materials/diagram{% if material_project and material_project.trello_url %}?card={{ material_project.trello_url.split('/')[-1] }}{% endif %}" target="_blank" rel="noopener">図解モードで新しく作る ↗</a>
@@ -104,13 +115,15 @@
           <a class="text-cyan-700 underline" href="/materials/diagram?{{ diagram_channel }}{% if material_project %}&amp;project_id={{ material_project.project_id }}{% endif %}" target="_blank" rel="noopener">図解モードで新しく作る ↗</a>
           <a class="text-cyan-700 underline" href="/materials/diagram/history?{{ diagram_channel }}" target="_blank" rel="noopener">過去の図解を編集 ↗</a>
           {% endif %}
-        </nav>
+          </nav>
+        </details>
         {% endif %}
+        </div>
         {% if material_project %}
         <div class="mb-4 p-4 bg-emerald-50 rounded-xl border border-emerald-200">
           <strong>{{ material_project.title }}</strong><br><small>この案件のチャンネル設定を使います。{% if material_project.profile.style_name %} テイスト：{{ material_project.profile.style_name }}{% endif %}</small>
           {% if material_project.trello_url %}
-          <!-- ハブの案件（Trello のカード）の原稿を原稿欄へ入れる（2026-10-22）。生成は「③ 素材をまとめて作る」を押した時だけ -->
+          <!-- ハブの案件（Trello のカード）の原稿を原稿欄へ入れる（2026-10-22）。生成は「{{ start_label }}」を押した時だけ -->
           <div id="trelloSource" data-project="{{ material_project.project_id }}" class="mt-3 text-sm text-emerald-900">
             <p id="trelloSourceStatus">Trello のカードから原稿を探しています…</p>
             <div id="trelloSourcePick" class="hidden mt-2 flex flex-wrap gap-2 items-center">
@@ -121,26 +134,17 @@
           {% endif %}
         </div>
         {% endif %}
-        <section class="mb-6 p-4 rounded-2xl border border-cyan-200 bg-cyan-50" aria-label="制作の流れ">
-          <p class="text-xs font-bold text-cyan-800 mb-2">まずはここから</p>
-          <ol class="grid grid-cols-3 gap-2 text-xs sm:text-sm text-gray-700" style="list-style:none;padding:0">
-          <li aria-current="step" class="font-bold text-cyan-800"><span class="block text-xl mb-1">①</span>原稿を入れる</li><li><span class="block text-xl mb-1">②</span>候補を比較・採用</li><li><span class="block text-xl mb-1">③</span>採用素材を保存</li></ol>
-          <p class="text-sm text-gray-700 mt-3">完成原稿を入れて、下の生成ボタンへ。生成後は使う画像を選び、採用した分を保存します。</p>
-        </section>
         <form id="uploadForm" enctype="multipart/form-data" class="space-y-6" onsubmit="return false">
           {% if material_project %}<input type="hidden" name="project_id" value="{{ material_project.project_id }}">{% endif %}
 
-          <!-- 作る人の名前（任意）。いま作成中の表示と完了の知らせに出す。このパソコンで覚える -->
-          <div>
-            <label for="creatorName" class="block text-sm font-bold text-gray-700 mb-1">作る人の名前（任意）</label>
-            <input type="text" id="creatorName" name="creator" maxlength="20" placeholder="例: 新居"
-                   class="w-full px-4 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          </div>
-
           <!-- チャンネル選択（部屋）。前回選んだチャンネルを覚えて最初から選ぶ -->
-          <div class="bg-indigo-50 rounded-xl border border-indigo-200 p-4">
-            <label for="channelSelect" class="block text-sm font-bold text-indigo-900 mb-2">① チャンネルを選ぶ</label>
-            <select name="channel_id" id="channelSelect"
+          <div class="grid sm:grid-cols-[auto_1fr] gap-x-4 gap-y-2 items-center">
+            {% if fixed_channel %}
+            <span class="text-sm font-bold text-teal-800" id="currentChannel">{{ channels[0].name }}</span>
+            {% else %}
+            <label for="channelSelect" class="block text-sm font-bold text-gray-800">① チャンネルを選ぶ</label>
+            {% endif %}
+            <select name="channel_id" id="channelSelect"{% if fixed_channel %} hidden aria-label="チャンネル"{% endif %}
                     class="w-full px-4 py-3 border border-indigo-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white">
               {% for c in channels %}
               <option value="{{ c.id }}"
@@ -153,41 +157,49 @@
               </option>
               {% endfor %}
             </select>
-            <!-- このチャンネルで実際に使う設定の要約（詳しい設定を開かなくても分かるように） -->
-            <div id="settingsSummary" class="mt-3 bg-white/80 rounded-lg border border-indigo-100 px-3 py-2.5 text-xs text-gray-700 leading-relaxed">
-              <p class="text-[11px] font-semibold text-indigo-800 mb-1">このチャンネルの設定（そのまま使えます）</p>
-              <ul id="settingsSummaryList" class="space-y-0.5"></ul>
-            </div>
           </div>
 
           <div>
-            <label class="block text-sm font-bold text-gray-800 mb-2">
-              ② 原稿を入れる
-              <span class="text-xs text-gray-400 font-normal">（章は3行以上の改行で区切ると認識しやすい）</span>
+            <label for="manuscriptText" class="block text-sm font-bold text-gray-800 mb-2">
+              {% if fixed_channel %}①{% else %}②{% endif %} 原稿を入れる <span class="text-xs text-gray-600 font-normal">（100文字以上）</span>
             </label>
-
-            <div id="dropZone" role="button" tabindex="0" aria-label="原稿ファイルを選ぶ" class="drop-zone border-2 border-dashed border-gray-300 rounded-xl p-6 text-center cursor-pointer bg-white">
+            <div id="dropZone" role="button" tabindex="0" aria-label="原稿ファイルを選ぶ" class="drop-zone flex items-center gap-3 border-2 border-dashed border-gray-300 rounded-xl px-4 py-3 cursor-pointer bg-white">
               <input type="file" id="fileInput" name="manuscript_file" accept=".txt,.md,.docx,.json" class="hidden">
-              <svg class="w-10 h-10 text-gray-400 mx-auto mb-2" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+              <svg class="w-7 h-7 shrink-0 text-cyan-700" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M9 8.25H7.5a2.25 2.25 0 00-2.25 2.25v9a2.25 2.25 0 002.25 2.25h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25H15M9 12l3 3m0 0l3-3m-3 3V2.25"/>
               </svg>
-              <p id="dropText" class="text-sm text-gray-600">クリックまたはドラッグ&ドロップで .txt / .md / .docx / final.json ファイル</p>
-              <p class="text-xs text-gray-400 mt-1">Googleドキュメントは「ファイル→ダウンロード→Word(.docx)」でDLしてアップ。見出しスタイルが章タイトルになります</p>
-              <p class="text-xs text-gray-400 mt-1">原稿パイプラインの <span class="font-medium text-gray-500">final.json</span> をそのままアップ/貼り付けでも直結（タイトル・検証済み出典も自動取り込み）。下のテキストエリアに直接貼り付けでもOK</p>
-            </div>
-
-            <textarea id="manuscriptText" name="manuscript_text" rows="12"
-                      placeholder="ここに完成原稿を貼り付け。章題の行は先頭に【章】か■を付けると、画像を作らず章の区切りになります（例：【章】なぜ日本だけ金利が低いのか？）。原稿パイプラインの final.json をそのまま貼り付けてもOK"
-                      class="mt-3 w-full px-4 py-3 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-cyan-500 text-sm resize-y"></textarea>
-            <p class="text-xs text-gray-500 mt-1">章題の行：先頭に <span class="font-medium">【章】</span>（原稿スタジオと同じ印）か <span class="font-medium">■</span>・<span class="font-medium">#</span> を付けるか、「第1章」で始めると、その行は画像を作らず章の区切りになります。原稿スタジオ・Trello の Doc から読み込んだ原稿は自動で付きます。</p>
-            <div class="text-xs text-gray-400 mt-1 text-right">
-              <span id="charCount">0</span> 文字（目安: 1,000文字あたり20〜40場面。実際の画像数は場面の判定と枚数上限で変わります）
+              <div>
+                <p id="dropText" class="text-sm font-bold text-cyan-800">原稿ファイルを選ぶ</p>
+                <p class="text-xs text-gray-500 mt-1">.txt / .md / .docx / final.json をドロップ</p>
+              </div>
             </div>
             <div id="manuscriptSourceNote" role="status" aria-live="polite" class="hidden mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
               <span id="manuscriptSourceText"></span>
               <button type="button" id="clearManuscriptFile" class="ml-2 font-semibold text-cyan-700 hover:underline">ファイルを外す</button>
             </div>
+            <textarea id="manuscriptText" name="manuscript_text" rows="7"
+                      placeholder="ここに完成原稿を貼り付けてください"
+                      class="mt-3 w-full px-4 py-3 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-cyan-500 resize-y"></textarea>
+            <div class="flex flex-wrap items-center gap-2 justify-between mt-1 min-h-11">
+              <span class="text-xs text-gray-600"><span id="charCount">0</span> 文字</span>
+              <button type="button" id="checkOptions" aria-controls="generationOptions" hidden>生成設定へ ↓</button>
+            </div>
+            <details class="text-xs text-gray-600 leading-relaxed">
+              <summary class="cursor-pointer py-2">章の区切り・枚数の目安・ファイル形式</summary>
+              <p>行頭に「【章】」「■」「#」「第1章」を付けた行は章題として扱い、画像を作りません。章間は3行以上空けてください。原稿スタジオ・Trello の Doc から読み込むと、章題の印は自動で付きます。</p>
+              <p>1,000文字あたり20〜40場面が目安です。画像数は場面の判定と枚数上限で変わります。</p>
+              <p>Googleドキュメントは Word（.docx）で保存すると、見出しを章題に使えます。final.json は貼り付けも可能です。タイトルと検証済み出典も取り込みます。</p>
+            </details>
           </div>
+          <section id="generationOptions" tabindex="-1" aria-labelledby="optionsTitle" class="rounded-xl bg-emerald-50 border border-emerald-200 p-4">
+            <h2 id="optionsTitle" class="text-base font-bold text-emerald-900">生成設定</h2>
+            <!-- このチャンネルで実際に使う設定の要約（詳しい設定を開かなくても分かるように） -->
+            <p id="settingsCount" class="mt-1 text-sm text-emerald-950"></p>
+            <details id="settingsSummary" class="mt-1 text-sm text-gray-700 leading-relaxed">
+              <summary class="font-semibold cursor-pointer py-2">モデル・画風・写真・検品</summary>
+              <ul id="settingsSummaryList" class="space-y-1 text-xs bg-white/80 rounded-lg p-3"></ul>
+            </details>
+          </section>
 
           <!-- この回の画像の指示（任意・2026-12-09 図解スタジオの「図解スタイルの指示」と同じ）。チャンネル・案件の設定より優先 -->
           <div>
@@ -212,6 +224,13 @@
             </label>
             <p class="text-xs text-gray-700 mt-2 leading-relaxed">オフでも、あとから「大きく比較・採用」→「Web写真」で1場面ずつ探せます。図解などのAI画像には通常の生成料金がかかります。</p>
           </section>
+
+          <!-- 作る人の名前（任意）。いま作成中の表示と完了の知らせに出す。このパソコンで覚える -->
+          <div>
+            <label for="creatorName" class="block text-sm font-bold text-gray-700 mb-1">作る人の名前（任意）</label>
+            <input type="text" id="creatorName" name="creator" maxlength="20" placeholder="例: 新居"
+                   class="w-full px-4 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          </div>
 
           <!-- 枚数上限は原稿に応じて変更。他はチャンネルの既定値で始められる。 -->
           <details id="advancedSettings" class="group bg-white rounded-xl border border-gray-200">
@@ -450,7 +469,7 @@
 
           <button type="submit" id="submitBtn"
                   class="w-full py-4 bg-gradient-to-r from-cyan-600 to-blue-600 text-white font-bold rounded-xl hover:from-cyan-700 hover:to-blue-700 transition shadow-lg disabled:opacity-50 disabled:cursor-not-allowed">
-            <span id="submitText">③ 素材をまとめて作る</span>
+            <span id="submitText">{{ start_label }}</span>
           </button>
 
           <div id="errorBox" class="hidden p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700"></div>
@@ -539,17 +558,24 @@
       if (files.length > 0) { fileInput.files = files; updateManuscriptSource(); }
     });
 
-    manuscriptText.addEventListener('input', () => {
-      charCount.textContent = manuscriptText.value.length.toLocaleString();
-      updateManuscriptSource();
-    });
+    manuscriptText.addEventListener('input', updateManuscriptSource);
 
     // 原稿のファイルと貼り付けの両方がある時は、ファイルを使う（サーバーの扱い）。それを原稿の欄のそばで知らせ、
     // ファイルを外せるようにする（2026-11-06。以前はファイル名が出るだけで、貼り付けた本文が黙って使われなかった）。
     const DROP_TEXT = dropText.textContent;
     const sourceNote = document.getElementById('manuscriptSourceNote');
+    const checkOptions = document.getElementById('checkOptions');
+    checkOptions.addEventListener('click', () => {
+      const options = document.getElementById('generationOptions');
+      options.focus({preventScroll:true});
+      options.scrollIntoView({block:'start'});
+    });
     function updateManuscriptSource() {
       const file = fileInput.files.length ? fileInput.files[0].name : '';
+      const chars = Array.from(manuscriptText.value.trim()).length;
+      charCount.textContent = chars.toLocaleString();
+      checkOptions.hidden = !file && chars < 100;
+      dropZone.setAttribute('aria-label', file ? '原稿ファイルを変更　' + file : '原稿ファイルを選ぶ');
       dropText.textContent = file ? `📄 ${file}` : DROP_TEXT;
       sourceNote.classList.toggle('hidden', !file);
       document.getElementById('manuscriptSourceText').textContent = !file ? ''
@@ -580,9 +606,8 @@
             say(`Trello のカードに原稿「${data.title}」があります。原稿欄に入力済みのため入れていません。`);
           } else {
             manuscriptText.value = data.text;
-            charCount.textContent = manuscriptText.value.length.toLocaleString();
             updateManuscriptSource();
-            say(`Trello のカードから原稿「${data.title}」（${data.provider}）を入れました。確かめて「③ 素材をまとめて作る」を押すと始まります。`);
+            say(`Trello のカードから原稿「${data.title}」（${data.provider}）を入れました。確かめて「{{ start_label }}」を押すと始まります。`);
           }
         } else {
           say('カードに原稿が複数あるか、本文が見つかりませんでした。入れる原稿を選んでください。');
@@ -784,10 +809,10 @@
           : d.realphoto_after_photo ? '実写: 先に本物の写真を探し、無い時だけ AI の実写風（「イメージ」と入る）'
           : '実写: AI の実写風には、右上に「イメージ」と入る',
         check,
-        (maxDiagramsError.hidden ? `枚数: 画像は最大 ${fd.get('max_diagrams')} 枚・` : '枚数: 図解枚数を確認してください・') +
-          (webImageCount.disabled ? 'Web写真はオフ' :
-          `Web写真は ${fd.get('web_image_count')} 件を目安に検索`),
       ].filter(Boolean);
+      document.getElementById('settingsCount').textContent = maxDiagramsError.hidden ? `画像は最大 ${fd.get('max_diagrams')} 枚・` +
+          (webImageCount.disabled ? 'Web写真はオフ' : `Web写真は ${fd.get('web_image_count')} 件を目安に検索`) :
+          '図解枚数を確認してください';
       list.replaceChildren(...items.map(t => { const li = document.createElement('li'); li.textContent = '・' + t; return li; }));
     }
     form.addEventListener('change', renderSummary);
@@ -825,7 +850,7 @@
       applyChannelDefaults();  // 初期チャンネルの設定を反映
     }
 
-    const START_LABEL = '③ 素材をまとめて作る';
+    const START_LABEL = '{{ start_label }}';
 
     document.querySelectorAll('.deleteJobBtn').forEach(btn => {
       btn.addEventListener('click', async () => {
@@ -907,7 +932,7 @@
         submitText.textContent = START_LABEL;
       }
       // 読み直して戻った時は、ブラウザーが後から原稿と設定を欄へ戻す。字数・枚数・要約を、欄の中身に合わせ直す
-      charCount.textContent = manuscriptText.value.length.toLocaleString();
+      charCount.textContent = Array.from(manuscriptText.value.trim()).length.toLocaleString();
       concurrencyLabel.textContent = concurrency.value;
       webImageCountLabel.textContent = webImageCount.value;
       syncCountFromSlider();
