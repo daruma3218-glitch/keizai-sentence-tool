@@ -43,8 +43,9 @@
     <textarea id="diagram-text" name="manuscript_text" rows="7" placeholder="100文字以上の原稿を貼り付けるか、下からファイルを選択してください。">{{ before.text }}</textarea>
     <div class="file-line"><label for="diagram-file">原稿ファイル</label><input id="diagram-file" type="file" name="manuscript_file" accept=".txt,.md,.docx,.json"></div>
     <label for="diagram-hint">今回の画像の指示 <span class="subtle">任意</span></label>
-    <textarea id="diagram-hint" name="extra_instructions" rows="{{ 5 if engine else 2 }}"{% if hint_max %} maxlength="{{ hint_max }}"{% endif %} placeholder="例　変更の前後が一目で分かるように">{{ before.hint }}</textarea>
+    <textarea id="diagram-hint" name="extra_instructions" rows="{{ 9 if engine and before.hint else 5 if engine else 2 }}"{% if hint_max %} maxlength="{{ hint_max }}"{% endif %} placeholder="例　変更の前後が一目で分かるように">{{ before.hint }}</textarea>
     {% if before.chapter and before.hint %}<p class="hint">前の章で使った指示を入れてあります。変える時は、このまま書き直してください。</p>{% endif %}
+    {% if before.usual %}<p class="hint">いつもの指示を入れてあります。変える時は、このまま書き直してください。</p>{% endif %}
     <p class="hint" id="last-hint" hidden><button type="button" class="text-button" id="restore-hint">前回の指示を入れる</button></p>
     <fieldset><legend>候補の出し方</legend><div class="diagram-choices">
       {% for value, label, hint in [('single','1案','要所ごとに1枚'),('pair','構図違いの2案','同じ内容を別の配置で'),('mixed','型違いの2〜3案' if engine else '型違いの2案','図解・イラスト・実写風・地図から、その文に合うもの' if engine else '図解とイラストを比較')] %}

@@ -111,6 +111,8 @@ def setup(module, args):
         card=args.get("card", ""), style_id=args.get("style_id", ""), here=made_here(module, args))
     if engine and project and not before:
         before = previous_chapter(module, project)
+    if engine and not before and config.get("diagram_instructions"):
+        before = dict(hint=config["diagram_instructions"], usual=True)  # 図解スタジオで毎回貼っていた指示。欄に見せて、書き直せる
     maximum, initial = limits(defaults)
     look = resolve_style(config, ENGINE_STYLE) if engine else defaults
     return dict(ch=ch, project=project, card=args.get("card", ""), title=args.get("title", "")[:160],

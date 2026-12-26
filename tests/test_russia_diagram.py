@@ -1194,6 +1194,29 @@ def chapter_two(russia):
     return dict(manuscript_text="\n".join(text for _, _, text in russia.ai.sentences) * 2, target_count="3", card="AbcDE012")
 
 
+def test_a_new_video_starts_with_the_usual_instruction(switched):
+    """図解スタジオで毎回貼っていた指示は、最初から欄に入っている。前の章・前の回を引き継ぐ時は、そちらだけ。"""
+    import html as escape
+    russia, client = switched, switched.client
+    usual, note = russia.config["diagram_instructions"], "いつもの指示を入れてあります"
+    box = lambda page: escape.unescape(re.search(r'<textarea id="diagram-hint"[^>]*>(.*?)</textarea>', page, re.S)[1])  # noqa: E731
+    fresh = client.get("/materials/diagram?channel=russia").text
+    assert "#D9E1E8" in usual and box(fresh) == usual and note in fresh
+    assert box(client.get("/materials/diagram?channel=russia&card=AbcDE012").text) == usual  # 新しい案件カードから
+    for url in ("/materials/diagram?channel=russia&style_id=sozai_classic", "/materials/diagram?channel=otona"):
+        other = client.get(url).text
+        assert box(other) == "" and note not in other, url
+    # 欄を空にして作った章の続きには、いつもの指示を足し直さない
+    first = russia.make(card="AbcDE012", extra_instructions="")
+    for url in ("/materials/diagram?channel=russia&project_id=trello-AbcDE012",
+                f"/materials/diagram?channel=russia&from={first.name}"):
+        again = client.get(url).text
+        assert box(again) == "" and note not in again, url
+    russia.config["diagram_instructions"] = ""  # 設定を空にすると、前と同じく空の欄から
+    blank = client.get("/materials/diagram?channel=russia").text
+    assert box(blank) == "" and note not in blank
+
+
 def test_chapters_of_one_card_are_told_apart_and_reachable(switched):
     russia, client = switched, switched.client
     first = russia.make(card="AbcDE012")
