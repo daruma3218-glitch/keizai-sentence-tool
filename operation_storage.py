@@ -94,7 +94,8 @@ def _compact_one(path, read_only, lock, busy, *, pressure=False):
         if not isinstance(record, dict):
             return None
     packed = pack(original, record, path.stem, level=6 if pressure else 1)
-    if packed is None or (pressure and len(packed) + 4096 >= len(raw)):
+    if packed is None or (pressure and (len(packed) + 4096 >= len(raw)
+                                        or len(packed) + 4096 > shutil.disk_usage(path.parent).free)):
         return None
     # Stage one file on the same disk. Nothing in output/ is opened or changed.
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
@@ -122,6 +123,31 @@ def _compact_one(path, read_only, lock, busy, *, pressure=False):
         temp.unlink(missing_ok=True)
 
 
+def _pressure_order(folder, valid_id, read_only, start, free):
+    # 空き容量がほとんどない時、大きな控えを圧縮しても仮置き先に入らないことがある。
+    # 小さいものを先に試し、空きが戻ったら大きいものを優先。読むのはこの段階では名前と属性のみ。
+    candidates = []
+    for pos, path in enumerate(folder.glob("*.json")):
+        if (pos >= 512 or time.monotonic() - start > 0.35 or read_only() or folder.is_symlink()):
+            break
+        if not valid_id.fullmatch(path.stem):
+            continue
+        try:
+            st = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and MIN_SIZE <= st.st_size <= MAX_SIZE:
+            candidates.append((st.st_size, path))
+    candidates.sort(key=lambda x: x[0])
+    previous = free
+    for i in range(min(64, len(candidates))):
+        # 大きい控えの仮置きができず空きが増えない時にも小さいものに切り替える。
+        tiny = free < 1024 * 1024
+        small = (tiny and i < 4) or (i % 2 == 1 and (tiny or free <= previous))
+        yield candidates.pop(0 if small else -1)[1]
+        previous, free = free, shutil.disk_usage(folder).free
+
+
 def recover_space(folder, valid_id, read_only, lock, busy, required):
     """Before any generation only. Preserve the original ID, bytes and two-day expiry.
 
@@ -131,17 +157,15 @@ def recover_space(folder, valid_id, read_only, lock, busy, required):
     if read_only() or folder.is_symlink() or not folder.is_dir():
         return 0
     start = time.monotonic()
-    counted = saved = 0
-    for pos, path in enumerate(folder.glob("*.json")):
-        if (pos >= 512 or counted >= 64 or time.monotonic() - start > 1.5
+    free = shutil.disk_usage(folder).free
+    if free >= required:
+        return 0
+    saved = 0
+    for path in _pressure_order(folder, valid_id, read_only, start, free):
+        if (time.monotonic() - start > 1.5
                 or read_only() or folder.is_symlink() or shutil.disk_usage(folder).free >= required):
             break
-        if not valid_id.fullmatch(path.stem):
-            continue
         try:
-            if not MIN_SIZE <= path.lstat().st_size <= MAX_SIZE:
-                continue
-            counted += 1
             sizes = _compact_one(path, read_only, lock, busy, pressure=True)
             if sizes:
                 saved += sizes[0] - sizes[1]

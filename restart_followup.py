@@ -6,7 +6,7 @@
 起動して落ち着いてから（START_DELAY）、次の2つをする。
 1. 再起動で止まった回を、続きから自動で作る。画面の「残りの生成を再開」と同じ処理なので、できている画像は
    作り直さない。1回の回につき1度だけ。もう一度止まったら人が再開する（同じ所で落ち続けないため）。
-2. チャンネルの Chatwork の部屋へ、どの回がどうなったかを1通で知らせる（鍵が無ければログに残すだけ）。
+2. 自動で再開できなかった回だけを、チャンネルの Chatwork の部屋へ1通で知らせる（鍵が無ければログに残すだけ）。
 
 止める指示を出していた回・止まってから時間のたった回・空き容量の足りない時は、自動で始めない。
 環境変数 AUTO_RESUME_INTERRUPTED=0 で、自動の再開だけを止められる（知らせは残る）。
@@ -90,7 +90,7 @@ def just_stopped(module, clock=time.time):
     return [(name, state) for _, _, name, state in sorted(found, key=lambda item: item[:3])]
 
 
-def may_resume(module, state, clock=time.time):
+def may_resume(module, state, clock=time.time, *, recover=False):
     """自動で続きを始めてよいか。だめな時は、人に見せる理由を返す（よければ空文字）。"""
     if os.environ.get("AUTO_RESUME_INTERRUPTED", "1").strip().lower() in ("0", "off", "false", "no"):
         return "自動の再開は止めてあります"
@@ -99,7 +99,12 @@ def may_resume(module, state, clock=time.time):
     age = _seconds_ago(state.get("recovery_last_update"), clock)
     if age is None or age > RESUME_MAX_AGE:
         return "止まってから時間がたっています"
-    if store.storage_status(module.OUTPUT_ROOT)["level"] in ("full", "unknown"):
+    if recover:
+        # 画面の読取では走らせない。更新保護を確保した再開時、発注する前にだけ空きを戻す。
+        import studio_operations
+        if not studio_operations.ready_after_pressure(module):
+            return "保存先の空き容量が足りません"
+    elif store.storage_status(module.OUTPUT_ROOT)["level"] in ("full", "unknown"):
         return "保存先の空き容量が足りません"
     return ""
 
@@ -130,7 +135,7 @@ def _wait_for_redraw(module, job_id, sleep):
 
 def _go_on(module, job_id, state, stamp, resume, sleep, clock):
     """1つの回の続きを始める。戻り値は、始めなかった理由（始めたら空文字）。"""
-    why = may_resume(module, state, clock) if resume else "更新の準備が続いています"
+    why = may_resume(module, state, clock, recover=True) if resume else "更新の準備が続いています"
     if why:
         return why
     _wait_for_redraw(module, job_id, sleep)
@@ -138,42 +143,51 @@ def _go_on(module, job_id, state, stamp, resume, sleep, clock):
     mark = {"auto_resumed_at": stamp} if state.get("recovery_previous_status") == "running" else {}
     why, _ = module._resume_job(
         job_id, "サーバーの再起動で止まったため、続きを自動で始めました（できている画像は使い回します）",
-        only={"interrupted"}, **mark)
+        only={"interrupted"}, automatic_source=state, restart_followed_up=stamp, **mark)
     return why or ""
 
 
-def _still_stopped(module, job_id):
-    """順番が来た時も止まったままか。待つ間に人が消した・再開した回には触らない。"""
-    state = module._get_job_state(job_id)
-    return (state.get("status") == "interrupted" and not state.get("restart_followed_up")
-            and (module.OUTPUT_DIR / job_id).is_dir())
+def same_interruption(state, source):
+    return (state.get("status") == "interrupted" and state.get("recovery_reason") == "worker_restarted"
+            and not state.get("restart_followed_up") and all(
+                state.get(key) == source.get(key) for key in (
+                    "recovery_last_update", "recovery_previous_status", "updated_at",
+                    "cancel_requested_at", "auto_resumed_at")))
 
 
 def follow_up(module, sleep=time.sleep, clock=time.time, resume=True):
-    """止まった回を続きから始め、部屋ごとに1通で知らせる。戻り値は [(回の番号, 何をしたか)]。"""
+    """この再起動で止まった回を再確認し、再開できない回だけをまとめて知らせる。"""
     rooms, done = {}, []
     for job_id, state in just_stopped(module, clock):
-        stamp = datetime.now().isoformat(timespec="seconds")
+        stamp = datetime.now().isoformat(timespec="microseconds")
         try:
-            if state.get("cancel_requested_at"):
-                # 「止める」を押した後に落ちた回。続きは作らない
-                with module._RESUME_LOCK:
-                    if not _still_stopped(module, job_id):
-                        continue
-                    module._finish_cancelled_job(module.OUTPUT_DIR / job_id, job_id)
-                    module._set_job_state(job_id, restart_followed_up=stamp)
-                done.append((job_id, "cancelled"))
-                continue
-            if not _still_stopped(module, job_id):
-                continue
-            why = _go_on(module, job_id, state, stamp, resume, sleep, clock)
+            folder = module.OUTPUT_DIR / job_id
+            why = "再開の準備中に作業の状態が変わりました"
+            if (not state.get("cancel_requested_at") and folder.is_dir()
+                    and same_interruption(module._get_job_state(job_id), state)):
+                why = _go_on(module, job_id, state, stamp, resume, sleep, clock)
             if why:
-                with module._RESUME_LOCK:  # 人が同時に「再開」を押していないことを確かめてから
-                    if not _still_stopped(module, job_id):
+                with module._RESUME_LOCK:
+                    current = module._get_job_state(job_id)
+                    if not folder.is_dir() or current.get("status") != "interrupted":
+                        continue  # 消した、人が再開した、完了した
+                    # 自分で付けた印の直後にスレッド起動が失敗した場合は知らせる。
+                    mark = current.get("restart_followed_up")
+                    if (mark and mark != stamp) or current.get("recovery_reason") != "worker_restarted":
                         continue
-                    if module._back_to_finished(job_id, f"残りの絵は、自動では描きませんでした（{why}）。"):
-                        state = dict(state, finished=True)
-            module._set_job_state(job_id, restart_followed_up=stamp)
+                    if current.get("cancel_requested_at"):
+                        module._finish_cancelled_job(folder, job_id)
+                        module._set_job_state(job_id, restart_followed_up=stamp)
+                        done.append((job_id, "cancelled"))
+                        continue
+                    # 待つ間に変わった回は新しい記録から通知先を決める。画像・完了履歴には触らない。
+                    if not mark and not same_interruption(current, state):
+                        why = "再開の準備中に作業の状態が変わりました"
+                    elif not mark and module._back_to_finished(job_id, f"残りの絵は、自動では描きませんでした（{why}）。"):
+                        current = dict(current, finished=True)
+                    state = current
+                    if not mark:
+                        module._set_job_state(job_id, restart_followed_up=stamp)
         except Exception as exc:
             # 1つの回の記録が壊れていても、ほかの回の再開と知らせは続ける
             logging.warning("Could not follow up a stopped job: %s", type(exc).__name__)
@@ -184,8 +198,8 @@ def follow_up(module, sleep=time.sleep, clock=time.time, resume=True):
         else:
             _wait_until_started(module, job_id, sleep)
         done.append((job_id, why or "resumed"))
-        if channel_diagrams.trial(state):
-            continue  # 試しの図解の回は、部屋へ知らせない
+        if not why or channel_diagrams.trial(state):
+            continue  # 人の操作が不要な自動再開と試しの図解は、部屋へ知らせない
         room = module._notice_room(state)
         rooms.setdefault(room, []).append((job_id, state, why))
     for room, jobs in rooms.items():

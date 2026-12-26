@@ -227,6 +227,24 @@ def _run(module, record, captured):
             _RUNNING.pop(op_id, None)
 
 
+def can_retry_upload(module):
+    """The original POST is still in progress. Never write through a closed or unknown guard."""
+    guard = getattr(module, "_deploy_guard", None)
+    mode = getattr(module, "_operation_read_only", None)
+    return bool(guard is not None and mode is not None and not mode() and guard.intake_open()
+                and ready_after_pressure(module) and not mode() and guard.intake_open())
+
+
+def ready_after_pressure(module):
+    """Must be inside a counted write or a deploy guard hold, outside all job and queue locks."""
+    level = store.storage_status(module.OUTPUT_ROOT)["level"]
+    if level == "full":
+        if not _recover_before_accept(module):
+            return False
+        level = store.storage_status(module.OUTPUT_ROOT)["level"]
+    return level in ("ok", "low")
+
+
 def _recover_before_accept(module):
     """One bounded, lossless attempt on a full disk, never under the operation lock."""
     guard = getattr(module, "_deploy_guard", None)
@@ -277,7 +295,7 @@ def start(module, request, kind, parts):
             if existing:
                 return _accepted(op_id, existing.get("status") or "running")
             level = store.storage_status(module.OUTPUT_ROOT)["level"] if kind == "variant" else "ok"
-            if recovered is not None and (not recovered or level not in ("ok", "low")):
+            if level == "unknown" or (recovered is not None and (not recovered or level not in ("ok", "low"))):
                 return store.CAPACITY_ERROR, 507
             if level != "full":
                 if len(_RUNNING) >= queue_limit():

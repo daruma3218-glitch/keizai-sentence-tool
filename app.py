@@ -1547,7 +1547,7 @@ def _combine_extra_instructions(extra: str, channel_instructions: str) -> str:
 
 def _no_room():
     """保存先の空きが無い時の返事。画像の料金がかかる作業は、始める前に断る（2026-12-23）。"""
-    if material_store.storage_status(OUTPUT_ROOT)["level"] == "full":
+    if not studio_operations.ready_after_pressure(sys.modules[__name__]):
         return jsonify(material_store.CAPACITY_ERROR), 507
     return None
 
@@ -1987,7 +1987,7 @@ def _build_resume_args(job_id: str):
 _STOPPED = frozenset({"error", "failed", "interrupted", "cancelled"})
 
 
-def _resume_job(job_id: str, note: str, only=_STOPPED, **extra):
+def _resume_job(job_id: str, note: str, only=_STOPPED, *, automatic_source=None, **extra):
     """止まった回の続きを始める。戻り値は (エラー文, HTTP の状態)。始められたら (None, 200)。
 
     画面の「残りの生成を再開」と、再起動の後の自動の再開（restart_followup.py）が同じ道を通る。
@@ -1999,11 +1999,17 @@ def _resume_job(job_id: str, note: str, only=_STOPPED, **extra):
             active = job_id == _RUNNING["job_id"] or job_id in _QUEUE
         if active or state.get("status") not in only:
             return "実行中・待機中・完了済み、または状態未確認のため再開できません。画面を更新してください", 409
+        if automatic_source is not None:
+            import restart_followup
+            if state.get("cancel_requested_at") or not restart_followup.same_interruption(state, automatic_source):
+                return "再開の準備中に作業の状態が変わりました", 409
+            if why := restart_followup.may_resume(sys.modules[__name__], state):
+                return why, 409
         if production_history.retired(OUTPUT_DIR / job_id):  # 押した要求が待つ間に、公開から30日の片付けが終わった
             return "公開後の画像整理を開始した案件です。設定・指示の履歴を開いてください。", 410
         if _REDRAWING[job_id] > 0:
             return "この回の画像を1枚作り直している途中です。終わってから、もう一度押してください", 409
-        if material_store.storage_status(OUTPUT_ROOT)["level"] == "full":
+        if material_store.storage_status(OUTPUT_ROOT)["level"] in ("full", "unknown"):
             return material_store.CAPACITY_ERROR["error"], 507
         try:
             args, err = _build_resume_args(job_id)

@@ -229,10 +229,7 @@ def test_jobs_stopped_by_a_restart_go_on_by_themselves_in_order(isolated, monkey
     # 作っていた回が先、順番待ちだった回が次。どちらも「再開」の印（resume=True）で始まる
     assert started == [("20261223_100000_run001", True), ("20261223_090000_wait01", True)]
     assert [what for _, what in done] == ["resumed", "resumed"]
-    room, body = sent[0]
-    assert len(sent) == 1 and room == "437763937"  # 部屋ごとに1通
-    assert "止まった回を、続きから作っています" in body and "「題01」（担当Aさん）" in body and "操作は要りません" in body
-    assert "/progress/20261223_100000_run001" in body
+    assert sent == []  # 手が要らない回の再開では連絡を増やさない
     assert restart_followup.just_stopped(appmod) == []  # もう一度呼んでも二重に始めない
 
 
@@ -336,7 +333,7 @@ def test_a_job_resumed_by_a_person_is_not_taken_for_a_stopped_one(isolated, monk
     appmod._jobs.clear()
     deploy_guard.interrupt_orphaned_jobs(isolated)
     started, sent, done = _follow_up(monkeypatch)
-    assert started == [(job, True)] and done == [(job, "resumed")] and len(sent) == 1
+    assert started == [(job, True)] and done == [(job, "resumed")] and not sent
 
 
 def test_a_waiting_job_goes_on_again_after_another_restart(isolated, monkeypatch):
@@ -356,7 +353,8 @@ def test_one_broken_record_does_not_stop_the_others(isolated, monkeypatch):
     deploy_guard.interrupt_orphaned_jobs(isolated)
     started, sent, done = _follow_up(monkeypatch)
     assert started == [("20261223_110000_run002", True)] and "記録を読めない" in dict(done)[broken.name]
-    assert len(sent) == 1 and "記録を読めない" in sent[0][1] and "題02" in sent[0][1]
+    assert len(sent) == 1 and "記録を読めない" in sent[0][1] and "題02" not in sent[0][1]
+    assert f"/progress/{broken.name}" in sent[0][1]
     r = _press(f"/api/resume/{broken.name}")
     assert r.status_code == 400 and "記録を読めない" in r.get_json()["error"]
 

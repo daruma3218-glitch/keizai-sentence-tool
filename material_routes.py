@@ -811,7 +811,7 @@ def register(module):
             scene_key = (job_id, no)
             if scene_key in ACTIVE:
                 raise ValueError("この場面の候補を作成中です。別の場面は操作できます")
-            if store.storage_status(d)["level"] == "full":
+            if store.storage_status(d)["level"] in ("full", "unknown"):
                 return jsonify(store.CAPACITY_ERROR), 507
             # Candidates are immutable additions. Other scenes/selection may change
             # while an accepted operation waits for its generation slot.
@@ -874,6 +874,8 @@ def register(module):
                 if exc.errno not in store.NO_SPACE:
                     raise
                 return jsonify(store.CAPACITY_ERROR), 507
+            ticket = dict(lib["requests"][request_id])
+            registered_revision = lib["revision"]
             ACTIVE[scene_key] = request_id
         if by_zukai and source and target_type in russia_diagram.LABELS and not channel_diagrams.trial(defaults):
             # 「この文はこの種類ではなかった」を、次の回の要所選びの例として残す
@@ -1056,14 +1058,25 @@ def register(module):
                     raise VariantFailed(image_errors.plain(raw))
             return produced, missed
 
-        try:
+        def still_registered(saved):
+            return (ACTIVE.get(scene_key) == request_id and saved["requests"].get(request_id) == ticket
+                    and saved["revision"] == registered_revision)
+
+        def save_result(expected_upload=None):
             # Only this request's scratch files are disposable. The snapshot
             # is independent of mutable originals and of legacy operation paths.
             with tempfile.TemporaryDirectory(dir=d, prefix=".variant-", ignore_cleanup_errors=True) as scratch:
                 produced, missed = produce(Path(scratch) / request_id)
+                if expected_upload and (len(produced) != 1 or store.digest(produced[0][0]) != expected_upload):
+                    raise VariantFailed("元の画像と一致しないため保存を中止しました。")
                 with store.LOCK:
                     lib = store.load_library(d)
+                    if expected_upload and not still_registered(lib):
+                        raise VariantFailed("保存中に候補が更新されました。")
                     added = [store.snapshot(d, lib, no, path, label, metadata) for path, label, metadata in produced]
+                    if expected_upload and (added[0]["sha256"] != expected_upload
+                                            or store.digest(store.safe_path(d, added[0]["filename"])) != expected_upload):
+                        raise VariantFailed("元の画像と候補の内容が一致しません。")
                     if by_zukai and route == "map" and kind == "generate" and all(c.get("request_id") != request_id for c in added):
                         raise VariantFailed("前の候補とまったく同じ地図になりました。見せたい地域や地名を「どんな案にするか」に書くと、別の地図になります。")
                     if kind == "text":
@@ -1077,10 +1090,42 @@ def register(module):
                                                        **({"shortfall": short} if short else {}),
                                                        **({"candidate_id": added[0]["id"]} if kind == "text" else {}))
                     store.commit_library(d, lib, "operation_completed", {"request_id": request_id})
+                    return added
+
+        try:
+            try:
+                added = save_result()
+            except OSError as full:
+                # 取り込み専用。写真加工、AIへの依頼、失われた原本はやり直さない。
+                if (full.errno not in store.NO_SPACE or kind != "upload" or uses_image_ai
+                        or len(request.files.getlist("image")) != 1):
+                    raise
+                import studio_operations
+                if not studio_operations.can_retry_upload(module):
+                    raise
+                with store.LOCK:
+                    if not still_registered(store.load_library(d)):
+                        raise
+                stream = request.files["image"].stream
+                if not stream.seekable() or stream.seek(0) != 0:
+                    raise
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(65536), b""):
+                    digest.update(chunk)
+                if not stream.tell() or stream.seek(0) != 0:
+                    raise
+                added = save_result(digest.hexdigest())
         except Exception as exc:
             reason = variant_error(exc)
             with store.LOCK:
                 lib = store.load_library(d)
+                if kind == "upload" and (ACTIVE.get(scene_key) != request_id
+                                         or lib["requests"].get(request_id) != ticket):
+                    finished = lib["requests"].get(request_id) or {}
+                    if (finished.get("status") == "completed" and finished.get("created_images") == 1
+                            and all(finished.get(key) == value for key, value in ticket.items() if key != "status")):
+                        return jsonify(payload(d))
+                    raise ValueError("受付が変わりました。最新の状態をご確認ください。") from exc
                 lib["requests"][request_id].update(status="failed", finished_at=store.now(), error=reason)
                 try:
                     store.commit_library(d, lib, "operation_failed", {"request_id": request_id})
@@ -1093,7 +1138,8 @@ def register(module):
             raise ValueError(reason if re.search("元(の)?画像", reason) else reason + KEPT) from exc
         finally:
             with store.LOCK:
-                ACTIVE.pop(scene_key, None)
+                if ACTIVE.get(scene_key) == request_id:
+                    ACTIVE.pop(scene_key, None)
         if uses_image_ai and not by_zukai:  # 図解スタジオと同じ作り方の回は、自動の見直しと描き直しをしない
             # 囲んだ部分だけ・写真の加工・組み合わせは、見直しの結果だけ出す（描き直すと指定の外まで変わりうるため）
             simple = not (polygons or photo_edit)
