@@ -399,6 +399,8 @@ def register(module):
     def payload(d):
         lib = current_library(d)
         receipt = store.read(d / "material_last_export.json")
+        # 下で候補に「何回直したか」を足す前に比べる（足した後に比べると、直した絵を採用した回はいつも「変更あり」になる）
+        changed = bool(receipt and receipt.get("selection_hash") != store.selection_hash(d, lib))
         rows = [dict(scene.row, review_status=scene.status)
                 for scene in material_review.review_scenes(store.source_rows(d), lib)]
         failures = last_failures(lib)
@@ -414,7 +416,7 @@ def register(module):
         status = state.get("status", "unknown")
         return {"library": lib, "rows": rows, "storage": store.storage_status(d), "failures": failures,
                 "context": store.read(d / "material_context.json"),
-                "export": {"last": receipt, "changed": bool(receipt and receipt.get("selection_hash") != store.selection_hash(d, lib))},
+                "export": {"last": receipt, "changed": changed},
                 "status": status, "undrawn": undrawn(state),
                 # 途中で止まった回。残りは「残りの生成を再開」で作る（まとめて作ると、再開した時に同じ場面をまた描く）
                 "resumable": status in ("error", "failed", "interrupted", "cancelled") and not (d / "manifest.json").exists()

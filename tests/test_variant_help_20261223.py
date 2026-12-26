@@ -195,6 +195,23 @@ def test_the_studio_keeps_answering_while_a_zip_is_written(painter, monkeypatch)
     assert not latest(client, job)["export"]["changed"]
 
 
+def test_an_adopted_edit_is_not_reported_as_a_change_after_the_export(painter):
+    """直した絵を採用した回でも、書き出した直後は「変更があります」にしない（12/26 本番で見つけた）。"""
+    client, headers, root, _, _ = painter
+    job, _, original = make_job(root)
+    edited = post(client, headers, job, original, "snow-edit-00000001", "edit", instruction="屋根に雪を積もらせる").json["library"]["candidates"]["1"][-1]
+    choose(job, edited)
+    plan = client.get(f"/api/material-jobs/{job.name}/handoff").json
+    answer = client.post(f"/api/material-jobs/{job.name}/export", headers=headers,
+                         json={"revision": plan["material_revision"], "selection_hash": plan["selection_hash"]})
+    assert answer.status_code == 200
+    view = latest(client, job)
+    assert view["library"]["candidates"]["1"][-1]["edit_steps"] == 1  # 画面用の数は、今までどおり出す
+    assert view["export"]["last"] and not view["export"]["changed"]
+    choose(job, original)
+    assert latest(client, job)["export"]["changed"]
+
+
 def test_a_changed_picture_is_found_while_writing(painter):
     client, headers, root, _, _ = painter
     job, _, original = make_job(root)
