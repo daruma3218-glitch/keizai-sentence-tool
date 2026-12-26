@@ -77,6 +77,20 @@ test('next unadopted scene stays in chapter/search scope, wraps once and exclude
   assert.deepEqual(lib.selections, {'1':'chosen','4':'old-adoption'});
 });
 
+test('review starts inside the active list and stays empty if the chapter or filter has no matches', () => {
+  const start = (filter, params={}) => view.reviewStart(rows, lib, {filter, ...params});
+  assert.equal(start('all').row.no, 3);
+  assert.equal(start('pending').row.no, 3);
+  assert.equal(start('flagged').row.no, 1);
+  assert.equal(start('selected').row.no, 1);
+  assert.equal(start('comments', {openScenes:new Map([['5',1]])}).row.no, 5);
+  assert.equal(start('all', {chapter:'i:1'}).kind, 'issue');
+  assert.equal(start('selected', {chapter:'i:2'}), null);
+  assert.equal(start('flagged', {query:'third'}), null);
+  assert.equal(start('all', {reviewStatus:'absent'}), null);
+  assert.equal(start('comments'), null);
+});
+
 test('ready-looking adoption counts do not hide unresolved flags, missing candidates or invalid holds', () => {
   const scenes = [
     {no:1,chapter_index:1,display:'hold'},

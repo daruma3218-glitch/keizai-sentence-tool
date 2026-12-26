@@ -6,22 +6,33 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='material_citations.css', v='20261222') }}">
 {% if region_edit_enabled %}<link rel="stylesheet" href="{{ url_for('static', filename='material_regions.css', v='20261124') }}">{% endif %}
 <link rel="stylesheet" href="{{ url_for('static', filename='material_batch.css', v='20261223') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='material_library_focus.css', v='20261226') }}">
 {% endblock %}
 {% block content %}
 <section class="library-heading">
-  <div><a class="back-link" href="/materials?channel={{ channel.id }}">← {{ channel.name }}</a><h1>{{ title }}{% if own_title %}<span class="own-title">{{ own_title }}</span>{% endif %}</h1><p class="subtle">候補を比べて、動画に使う素材を選びます。{% if style_name %}<br>テイスト：{{ style_name }}{% endif %}</p></div>
-  <div class="actions"><a class="button" href="/production-history/{{ job_id }}">設定・指示の履歴</a><a class="button" href="/progress/{{ job_id }}">詳しい進捗・手直し</a><button class="button" id="refresh">素材を読み込む ↻</button></div>
+  <div class="job-title"><a class="back-link" href="/materials?channel={{ channel.id }}">← {{ channel.name }}</a><h1>{{ title }}{% if own_title %}<span class="own-title">{{ own_title }}</span>{% endif %}</h1>{% if style_name %}<p class="subtle">{{ style_name }}</p>{% endif %}</div>
+  <div class="actions job-tools">
+    <button class="button" id="refresh" aria-label="素材を読み込む" title="素材を読み込む">↻ 更新</button>
+    <details class="job-history"><summary>履歴・手直し</summary>
+      <div><a href="/production-history/{{ job_id }}">設定・指示の履歴</a>
+      <a href="/progress/{{ job_id }}">詳しい進捗・手直し</a></div>
+    </details>
+  </div>
 </section>
 {% if chapters|length > 1 or next_chapter %}<nav class="chapter-jobs" aria-label="この案件の回"><span class="hint">この案件の回</span>{% for item in chapters %}<a href="{{ item.href }}"{% if item.id == job_id %} aria-current="page"{% endif %} title="{{ item.title }}"><span>{{ item.title }}</span><small>{{ item.started }}{% if item.id != job_id %}・{{ item.state }}{% endif %}</small></a>{% endfor %}{% if next_chapter %}<a class="next-chapter" href="{{ next_chapter }}">＋ 次の章を作る</a>{% endif %}</nav>{% endif %}
 {% if release.due and not release.conflict %}<p class="info">この回は {{ release.day }} に公開済みです。{{ release.due }} 以降に、作った絵を自動で片付けます（原稿・指示・採用の記録と、取り込んだ絵は残ります）。絵を残す時は、<a class="quiet-link" href="/production-history/{{ job_id }}">設定・指示の履歴</a>で「この案件の画像を残す」を押してください。</p>{% endif %}
 <ol class="studio-steps" aria-label="素材制作の工程"><li id="library-step-generation"><b>1</b> 素材を生成</li><li id="library-step-selection" aria-current="step"><b>2</b> 確認・採用</li><li id="library-step-export"><b>3</b> 書き出し</li></ol>
 <div class="selection-toolbar">
-  <div class="summary-bar"><div class="library-task-heading"><img src="/static/brand/sozai-choose-v1.png" width="56" height="56" alt=""><div><span class="next-kicker">画像を見比べて選ぶ</span><strong id="adoption-count">読込中…</strong><span id="job-status" class="subtle"></span><p id="next-action" class="hint" role="status"></p></div></div><div class="actions"><button class="button dark compact" id="review-next">次の未採用を確認</button><a class="button compact" id="download" href="/materials/jobs/{{ job_id }}/download">採用素材を書き出す</a></div></div>
+  <div class="summary-bar"><div class="library-task-heading"><img src="/static/brand/sozai-choose-v1.png" width="56" height="56" alt=""><div><strong id="adoption-count">読込中…</strong><span id="job-status" class="subtle"></span><p id="next-action" class="hint" role="status"></p></div></div><div class="actions"><button class="button dark compact" id="review-next" disabled>次の未採用へ</button><a class="button compact" id="download" href="/materials/jobs/{{ job_id }}/download" title="絞り込みに関係なく、全場面の採用素材を書き出す">採用素材ZIP</a></div></div>
   <progress id="adoption-progress" class="adoption-progress" value="0" max="1" aria-label="素材を採用した場面の割合"></progress>
   <div class="library-controls">
     <nav class="filters selection-filters" aria-label="素材の絞り込み"><button data-filter="all" data-tone="neutral" class="active" aria-pressed="true">すべて</button><button data-filter="pending" data-tone="queued" aria-pressed="false">未採用</button><button data-filter="selected" data-tone="done" aria-pressed="false">採用済み</button><button data-filter="flagged" data-tone="attention" aria-pressed="false">要修正</button><button data-filter="empty" data-tone="queued" aria-pressed="false" hidden>絵がまだ無い</button><button data-filter="comments" data-tone="attention" aria-pressed="false">未対応コメント</button></nav>
-    <label class="review-filter" for="review-status-filter">状態（G列）<select id="review-status-filter"><option value="">すべて</option></select></label>
-    <select id="chapter-filter" aria-label="章"><option value="">すべての章</option></select><input id="search" type="search" placeholder="原稿から検索" aria-label="原稿から検索">
+    <details id="library-search"><summary>検索・状態<span id="search-count"></span></summary>
+      <div class="search-fields">
+        <label class="review-filter" for="review-status-filter">状態（G列）<select id="review-status-filter"><option value="">すべて</option></select></label>
+        <select id="chapter-filter" aria-label="章"><option value="">すべての章</option></select><input id="search" type="search" placeholder="原稿から検索" aria-label="原稿から検索">
+      </div>
+    </details>
   </div>
   <div class="library-location">
     <form id="scene-jump" role="search" aria-label="場面番号で探す">
@@ -33,24 +44,26 @@
     <button id="before-jump" type="button" hidden>← 元の絞り込みへ</button>
     <span id="visible-count" class="hint" role="status"></span>
     <button id="check-none-candidates" type="button" hidden></button>
-    <button id="clear-view" class="text-button" type="button">絞り込みを解除</button><button id="restore-view" class="text-button" type="button" hidden>前回の位置へ</button><span class="layout-switch" role="group" aria-label="一覧の表示"><button type="button" data-layout="list" aria-pressed="true">センテンスごと</button><button type="button" data-layout="grid" aria-pressed="false">グリッド</button></span><button class="text-button" id="undo">直前の採用・非表示操作を戻す</button>
+    <button id="clear-view" class="text-button" type="button" hidden>絞り込み解除</button><button id="restore-view" class="text-button" type="button" hidden>前回の位置へ</button><span class="layout-switch" role="group" aria-label="一覧の表示"><button type="button" data-layout="list" aria-pressed="true">センテンスごと</button><button type="button" data-layout="grid" aria-pressed="false">グリッド</button></span><button class="text-button" id="undo" title="直前の採用・非表示操作を戻す" aria-label="直前の採用・非表示操作を戻す">↶ 元に戻す</button>
   </div>
   <label id="hidden-candidates-control" class="hidden-candidates-control" hidden><input id="show-hidden-candidates" type="checkbox">非表示の候補も表示 <span id="hidden-candidates-count"></span></label>
 </div>
 <p id="undrawn" class="operation-status" data-tone="attention" hidden><span></span> <a href="/progress/{{ job_id }}">足りない絵だけを描く画面へ →</a></p>
+<div class="library-review-tools">
 <section class="image-review-entry" aria-label="画像のコメント">
   <span class="review-mark" aria-hidden="true"></span>
-  <div><strong>画像のコメント</strong><p id="comment-summary" role="status">コメントを読み込んでいます…</p></div>
-  <button id="comment-review-start" type="button" class="button" disabled>画像を順に見る <span aria-hidden="true">→</span></button>
+  <div class="comment-tally"><p id="comment-summary" role="status">コメントを読み込んでいます…</p></div>
+  <button id="comment-review-start" type="button" class="button" title="画像を順に見てコメントする" disabled>コメント</button>
 </section>
+<details class="review-export-details"><summary>確認用の一覧 <span>シート・CSV</span></summary>{% include '_material_review_export.html' %}</details>
+<details class="selection-help"><summary>保存方法</summary><p class="hint">一覧には軽量な画像を表示します。原寸で保存するときは、画像を拡大して「この画像を保存」を押してください。採用・要修正は保存されます。章と表示位置は、このブラウザで続きから開けます。ダウンロードは絞り込みに関係なく全体が対象です。書き出しの比較は、この画面で作成したZIPが対象です。従来画面からのダウンロードは照合の対象外です。</p></details>
+</div>
 <section class="citation-entry" id="citation-entry" aria-label="出典" hidden>
   <div><strong>出典</strong><p id="citation-summary" role="status"></p></div>
   <div class="actions"><button id="citation-load" type="button" class="button" hidden>原稿スタジオの出典を読み込む</button><button id="citation-bulk" type="button" class="button" hidden>出典をまとめて入れる</button><button id="citation-copy" type="button" class="button" hidden>概要欄の出典をコピー</button></div>
 </section>
 <div class="selection-summary" id="selection-summary" aria-live="polite" hidden></div>
 <p id="export-state" class="hint export-status" role="status"></p>
-<details class="review-export-details"><summary>コメント用の一覧を書き出す <span>Googleシート・CSV</span></summary>{% include '_material_review_export.html' %}</details>
-<details class="selection-help"><summary>保存・書き出しについて</summary><p class="hint">一覧には軽量な画像を表示します。原寸で保存するときは、画像を拡大して「この画像を保存」を押してください。採用・要修正は保存されます。章と表示位置は、このブラウザで続きから開けます。ダウンロードは絞り込みに関係なく全体が対象です。書き出しの比較は、この画面で作成したZIPが対象です。従来画面からのダウンロードは照合の対象外です。</p></details>
 <p id="update-state" class="operation-status" data-tone="attention" role="status" hidden></p>
 <p id="operation-state" class="operation-status" data-tone="working" hidden></p>
 <section id="unsaved-changes" class="unsaved-changes" aria-label="保存できなかった変更" hidden></section>
@@ -266,13 +279,13 @@
 {% endblock %}
 {% block scripts %}
 <script>window.materialJobId = {{ job_id | tojson }}; window.materialChannelId = {{ channel.id | tojson }}; window.materialByZukai = {{ (not auto_review) | tojson }};</script>
-<script src="{{ url_for('static', filename='material_view.js', v='20261225') }}"></script>
+<script src="{{ url_for('static', filename='material_view.js', v='20261226') }}"></script>
 <script src="{{ url_for('static', filename='material_comments.js', v='20261222c') }}"></script>
 {% if region_edit_enabled %}<script src="{{ url_for('static', filename='material_regions.js', v='20261223') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='material_photo.js', v='20261222c') }}"></script>
 <script src="{{ url_for('static', filename='material_text.js', v='20261222') }}"></script>
 <script src="{{ url_for('static', filename='material_citations.js', v='20261225') }}"></script>
 <script src="{{ url_for('static', filename='material_waiting.js', v='20261224') }}"></script>
-<script src="{{ url_for('static', filename='material_library.js', v='20261225') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261226') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

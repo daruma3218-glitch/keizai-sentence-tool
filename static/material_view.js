@@ -93,6 +93,16 @@
       return unresolved;
     });
   }
+  // 一覧の主ボタンは実際の表示範囲内で選ぶ。章をまたぐ「前の素材を継続」の判定は全行で行う。
+  function reviewStart(rows, lib, view) {
+    const visible = rows.filter(row => matches(row, lib, view));
+    if (!visible.length) return null;
+    if (view.filter !== 'all' || view.reviewStatus) return {row:visible[0], kind:view.filter};
+    const pending = visible.find(row => mode(row, lib) === 'image' && !lib.selections[String(row.no)]);
+    if (pending) return {row:pending, kind:'pending'};
+    const issue = remaining(rows, lib).find(row => matches(row, lib, view));
+    return issue ? {row:issue, kind:'issue'} : {row:visible[0], kind:'all'};
+  }
   function saved(value) {
     if (!value || typeof value !== 'object') return null;
     return {filter:['all','pending','selected','flagged','empty','comments'].includes(value.filter) ? value.filter : 'all',
@@ -151,7 +161,7 @@
       pump();
     };
   }
-  const api = {mode, chapter, state, reviewOf, noImage, matches, saved, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates, previewLoader};
+  const api = {mode, chapter, state, reviewOf, noImage, matches, saved, reviewStart, nextPending, remaining, candidates, selectedIds, imageNumber, numberedScene, displayOrder, noneWithCandidates, previewLoader};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MaterialView = api;
 })(typeof window === 'object' ? window : {});

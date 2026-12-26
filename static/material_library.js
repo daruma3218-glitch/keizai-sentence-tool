@@ -291,7 +291,7 @@
     updateOperations();
   }
   let lastVisit = null, reviewNo = '', reviewCandidate = '', reviewReference = '', reviewTrigger = null, firstCommentRow = null;
-  let dialogScenes = null;
+  let dialogScenes = null, reviewTarget = null;
   try { lastVisit = MaterialView.saved(JSON.parse(localStorage.getItem(storageKey))); } catch (_) { /* Storage is optional. */ }
   let reviewStatus = lastVisit?.reviewStatus || '';
   if (lastVisit) { filter = lastVisit.filter; $('search').value = lastVisit.query; $('restore-view').hidden = false; }
@@ -299,7 +299,17 @@
   let batchReview = false;
   function nextReview() {
     const open = row => heldScenes.get(String(row.no)) !== 'waiting';  // 採用が保存待ちの場面は、もう選び終えている
-    if (!batchReview) return MaterialView.nextPending(data.rows.filter(row => String(row.no) === reviewNo || open(row)), data.library, reviewNo, currentView());
+    if (!batchReview) {
+      const view = currentView();
+      const matches = row => open(row) && MaterialView.matches(row, data.library, view);
+      // 採用済み等を順に確認中は、先頭に戻って同じものを再表示しない。
+      if (dialogScenes && ['flagged','selected','comments'].includes(view.filter)) {
+        const index = dialogScenes.findIndex(row => String(row.no) === reviewNo);
+        const rest = new Set(dialogScenes.slice(index + 1).map(row => String(row.no)));
+        return data.rows.find(row => rest.has(String(row.no)) && matches(row)) || null;
+      }
+      return MaterialView.nextPending(data.rows.filter(row => String(row.no) === reviewNo || matches(row)), data.library, reviewNo, view);
+    }
     const at = dialogScenes.findIndex(row => String(row.no) === reviewNo);
     return [...dialogScenes.slice(at + 1), ...dialogScenes.slice(0, Math.max(0, at))].find(row => !data.library.selections[String(row.no)] && open(row)) || null;
   }
@@ -440,7 +450,7 @@
     base, sceneCandidates, assetUrl:cardSrc, loadCards,
     switchImage:id => { reviewCandidate = id; renderReview(); $('comment-history-bar').focus(); },
     onChange() {
-      $('comment-summary').textContent = comments.summary;
+      $('comment-summary').textContent = comments.summary === '未対応コメント 0 件' ? '' : comments.summary;
       if (!data) return;
       if (filter === 'comments') { draw(); return; }
       document.querySelector('[data-filter="comments"]').textContent = '未対応コメント ' + comments.openScenes.size;
@@ -457,6 +467,7 @@
     busy = value;
     $('comment-review-start').disabled = value || !firstCommentRow;
     document.querySelectorAll('#rows button, #scene-jump button, #before-jump, #review-sequence button, #refresh, #undo, #variant-submit, #review-adopt, #review-adopt-next, #review-skip, #review-next, #review-use-reference, #review-candidate-id, #review-reference-id, #review-visibility, #show-hidden-candidates, #review-show-hidden, #review-scene-none').forEach(button => { button.disabled = value || button.dataset.visibilityLocked === 'true'; });
+    $('review-next').disabled = value || !reviewTarget;
     updateReviewNavigation();
     if (regionEditor && !regionEditor.valid()) $('variant-submit').disabled = true;
     updateOperations();
@@ -518,14 +529,13 @@
     if (!hiddenCount) $('show-hidden-candidates').checked = false;
     const required = rows.filter(row => display(row) === 'image');
     const adopted = required.filter(row => lib.selections[String(row.no)]).length;
-    $('adoption-count').textContent = adopted + ' / ' + required.length + ' 場面の素材を採用';
+    $('adoption-count').textContent = adopted + ' / ' + required.length + ' 場面を採用';
     const adoptionProgress = $('adoption-progress');
     if (adoptionProgress) { adoptionProgress.max = Math.max(required.length, 1); adoptionProgress.value = adopted; }
     StudioStatus.apply($('job-status'), data.status);
     const remaining = MaterialView.remaining(rows, lib).length;
     const pending = required.length - adopted;
     const flags = rows.filter(row => lib.flags[String(row.no)]).length;
-    $('next-action').textContent = (pending ? 'あと ' + pending + ' 場面の素材を採用' : '必要な素材は採用済み') + (flags ? ' · 要修正 ' + flags + ' 場面' : '') + (remaining ? ' · 確認が必要 ' + remaining + ' 場面' : ' · 書き出し時に最新版を照合します');
     const choosing = remaining > 0 || !rows.length;
     ['generation','selection','export'].forEach((step, index) => {
       const element = $('library-step-' + step);
@@ -534,11 +544,10 @@
       element.classList.toggle('is-done', index < current);
     });
     $('download').classList.toggle('dark', !choosing && data.status === 'completed');
-    $('review-next').classList.toggle('dark', pending > 0);
-    $('review-next').textContent = pending ? '次の未採用を確認' : remaining ? '確認が必要な場面へ' : '採用した素材を見直す';
-    $('review-next').classList.toggle('dark', choosing);
-    $('next-action').textContent = pending ? '画像を押して比較 → 採用して次へ。あと ' + pending + ' 場面。' : remaining ? '要修正や表示方法を確認してください。採用済みでも確認が残っている場面があります。' : data.status === 'completed' ? '選び終わりました。「採用素材を書き出す」で編集担当へ渡すZIPを保存します。' :
-      ['error','failed','interrupted','cancelled'].includes(data.status) ? 'この回は途中で止まっています。残りは、進み具合の画面の「残りの生成を再開」で作れます。' + (adopted ? '今ある採用素材だけでも書き出せます。' : '') : '完成した素材から確認できます。生成の完了までお待ちください。';
+    $('next-action').textContent = ['error','failed','interrupted','cancelled'].includes(data.status)
+      ? '生成は途中で止まっています。手直し画面の「残りの生成を再開」で作れます。' + (adopted ? '採用分は書き出せます。' : '')
+      : pending ? 'あと ' + pending + ' 場面' : remaining ? '要確認 ' + remaining + ' 場面' :
+        data.status === 'completed' ? '選び終わりました。' : '生成の完了までお待ちください。';
     const empty = rows.filter(row => MaterialView.noImage(row, lib)).length;
     document.querySelectorAll('[data-filter]').forEach(button => {
       const labels = {all:'すべて',pending:'未採用',selected:'採用済み',flagged:'要修正',empty:'絵がまだ無い',comments:'未対応コメント'};
@@ -562,11 +571,21 @@
     const view = currentView();
     const visible = rows.filter(row => MaterialView.matches(row, lib, view));
     firstCommentRow = visible.find(row => sceneCandidates(row.no).length);
-    if (reviewStatus || pending && !MaterialView.nextPending(rows, lib, '', view)) $('review-next').textContent = 'この範囲の素材を見直す';
-    if (reviewStatus === MaterialView.noneWithCandidates) {
-      $('next-action').textContent = '候補を採用すると表示も切り替わります。画像を使わない場面は「素材なし」のままで構いません。';
+    reviewTarget = MaterialView.reviewStart(rows, lib, view);
+    const actions = {pending:'次の未採用へ', selected:'採用済みを見る', flagged:'要修正を見る',
+      comments:'コメントを確認', empty:'場面を確認', issue:'要確認の場面へ', all:'順に確認する'};
+    $('review-next').textContent = reviewTarget ? actions[reviewTarget.kind] : '該当なし';
+    $('review-next').classList.toggle('dark', choosing && !!reviewTarget);
+    const fields = [reviewStatus, view.chapter, view.query].filter(Boolean).length;
+    const filtered = fields > 0 || filter !== 'all';
+    $('clear-view').hidden = !filtered;
+    $('search-count').textContent = fields ? ' (' + fields + ')' : '';
+    if (initialView && fields) $('library-search').open = true;
+    if (reviewStatus === MaterialView.noneWithCandidates && data.status === 'completed') {
+      $('next-action').textContent = '画像を使わない場面は「素材なし」のままでOKです。';
     }
-    $('scene-count').textContent = $('visible-count').textContent = visible.length + ' / ' + rows.length + ' 場面を表示';
+    $('scene-count').textContent = visible.length + ' / ' + rows.length + ' 場面を表示';
+    $('visible-count').textContent = filtered ? $('scene-count').textContent : '';
     // 候補の帯の横位置を場面ごとに保つ。採用中が左・新しい候補ほど左に並ぶ（2026-12-09）ので、
     // 見ていた候補を同じ位置に戻し、新しく増えた候補・いま採用した候補は帯の中に見えるようにする。
     const list = $('rows'), stripPositions = new Map();
@@ -1137,6 +1156,8 @@
     comments.selectImage(reviewNo, reviewCandidate);
     const next = nextReview();
     $('review-skip').hidden = !next;
+    $('review-skip').textContent = batchReview || !reviewStatus && ['all','pending'].includes(filter) ?
+      '今回は選ばず、次の未採用へ' : '今回は選ばず、次の場面へ';
     $('review-more').hidden = !focused && !next;
     $('review-adopt-next').textContent = next ? '採用して次へ →' : '採用して一覧へ戻る';
     $('review-adopt').textContent = adopted ? '採用中の候補を保存' : '採用してこの場面にとどまる';
@@ -1147,14 +1168,15 @@
     }
     updateReviewNavigation();
   }
-  function openReview(no, candidate, mode = $('preview-dialog').open ? $('preview-dialog').dataset.mode : 'compare', scenes = null) {
+  function openReview(no, candidate, mode = $('preview-dialog').open ? $('preview-dialog').dataset.mode : 'compare', scenes = null, fromList = false) {
     const dialog = $('preview-dialog'), opening = !dialog.open;
     if (opening) {
       reviewTrigger = document.activeElement;
       // Keep arrow navigation stable when adoption or a reply removes the scene from the filtered list.
       const view = currentView();
       batchReview = !!scenes;
-      dialogScenes = scenes || (mode === 'comments' || reviewStatus ? data.rows.filter(row =>
+      // 一覧上部の「順に確認」は絞り込みを保つ。個別の「大きく比較」からは前後の文脈にも移動できる。
+      dialogScenes = scenes || (mode === 'comments' || reviewStatus || fromList && filter !== 'all' ? data.rows.filter(row =>
         (mode !== 'comments' || sceneCandidates(row.no).length) && MaterialView.matches(row, data.library, view)) : null);
     }
     dialog.dataset.mode = mode;
@@ -1175,14 +1197,9 @@
     if (mode === 'compare' || opening) $(mode === 'comments' ? 'review-title' : 'review-candidate-id').focus({preventScroll:true});
   }
   function reviewNext() {
-    if (!data || busy) return;
-    const view = currentView();
-    const inScope = row => MaterialView.matches(row, data.library, view);
-    const first = reviewStatus ? data.rows.find(inScope) :
-      MaterialView.nextPending(data.rows, data.library, '', view) ||
-      MaterialView.remaining(data.rows, data.library).find(row => MaterialView.matches(row, data.library, {...view, filter:'all'})) ||
-      data.rows.find(row => MaterialView.matches(row, data.library, {...view, filter:'all'}));
-    if (first) openReview(first.no); else Studio.notice('この条件に合う場面はありません。絞り込みを解除してください。');
+    if (!data || busy || !reviewTarget) return;
+    const {row, kind} = reviewTarget;
+    openReview(row.no, '', kind === 'comments' && sceneCandidates(row.no).length ? 'comments' : 'compare', null, true);
   }
   $('review-next').addEventListener('click', reviewNext);
   $('review-scene-none').addEventListener('click', () => select(reviewNo, 'none'));
@@ -1768,6 +1785,7 @@
   });
   function showAllChapters(status) {
     filter = 'all'; reviewStatus = status; $('search').value = ''; $('chapter-filter').value = '';
+    if (status) $('library-search').open = true;
     draw(); savePosition();
   }
   $('clear-view').addEventListener('click', () => showAllChapters(''));
@@ -1776,6 +1794,7 @@
     if (!view || busy || composingNote) return;
     filter = view.filter; reviewStatus = view.reviewStatus;
     $('search').value = view.query; $('chapter-filter').value = view.chapter;
+    if (reviewStatus || view.query || view.chapter) $('library-search').open = true;
     draw();
     // すぐに再読み込みしても、スクロールの復元を待つ間に古い条件へ戻さない。
     persistView(view);

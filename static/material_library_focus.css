@@ -1,0 +1,97 @@
+/* 候補一覧の上には、選択と移動に使う操作をまとめる。 */
+.library-heading .job-tools { flex-wrap:wrap; gap:6px; align-items:flex-start; }
+.job-history { position:relative; margin:0; border:none; background:none; }
+.job-history > summary, #library-search > summary {
+  cursor:pointer; padding:9px 12px; border-radius:8px; border:1px solid #b8cec8;
+  color:#17493f; background:white; font-size:13px; font-weight:700; line-height:20px;
+}
+.job-history > div {
+  position:absolute; right:0; top:calc(100% + 4px); z-index:15; padding:6px;
+  background:white; border:1px solid #cbddd7; box-shadow:0 6px 20px #11291e20; border-radius:10px;
+}
+.job-history a { display:block; white-space:nowrap; padding:10px; font-size:13px; }
+.job-history a:hover, .job-history a:focus-visible { background:#ecf6f2; }
+.selection-toolbar .summary-bar { padding:6px 12px; }
+.selection-toolbar #next-action:empty, .selection-toolbar #clear-view[hidden],
+.selection-toolbar #visible-count:empty, .selection-toolbar [data-filter][hidden] { display:none; }
+.selection-toolbar .adoption-progress { margin-bottom:6px; }
+.selection-toolbar .library-controls { flex-wrap:wrap; gap:5px 10px; }
+.selection-toolbar .selection-filters { flex-wrap:wrap; gap:4px; }
+.selection-toolbar .selection-filters button { min-height:36px; padding:6px 10px; }
+#library-search { margin:0 0 0 auto; background:none; border:none; }
+#library-search[open] { flex:1 0 100%; min-width:0; }
+#library-search > summary { width:fit-content; padding:7px 12px; }
+#library-search[open] > summary, #library-search:has(#search-count:not(:empty)) > summary {
+  color:#075b50; border-color:#85b7ab; background:#effaf6;
+}
+#library-search .search-fields { display:flex; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap; }
+#library-search .search-fields > * { margin:0; flex:1 1 200px; min-width:0; }
+#library-search .review-filter { flex-basis:280px; }
+#library-search #review-status-filter { flex:1 1 150px; min-width:0; }
+.selection-toolbar .library-location { margin-top:6px; }
+.library-review-tools { display:flex; flex-wrap:wrap; align-items:center; gap:6px 20px; margin:8px 0; }
+.library-review-tools .image-review-entry {
+  flex:1 1 auto; display:flex; gap:8px; padding:0; margin:0; background:none; border:none;
+}
+.library-review-tools .image-review-entry p { margin:0; }
+.library-review-tools .review-mark { height:30px; width:30px; flex:none; background-size:18px; }
+.library-review-tools #comment-review-start { padding:5px 10px; font-size:13px; min-height:36px; margin:0; }
+.library-review-tools details { margin:0; background:none; border:0; }
+.library-review-tools details > summary {
+  color:#355951; cursor:pointer; padding:8px 2px; font-size:13px; font-weight:600; min-height:36px;
+}
+.library-review-tools details[open] { flex:1 0 100%; min-width:0; }
+.library-review-tools details[open] > summary { color:#086655; }
+#studio-main:has(.selection-toolbar) .chapter-tabs { margin:10px 0; }
+/* スタジオ全体のナビと色は保ち、重複する件数は必要なときだけ出す。 */
+.job-history { overflow:visible; }
+.library-review-tools .image-review-entry { flex:0 1 auto; }
+.library-review-tools details:not([open]) { width:auto; }
+.library-review-tools details > summary span { display:inline; }
+.image-review-entry:has(#comment-summary:empty) :is(.review-mark, .comment-tally) { display:none; }
+.library-review-tools #comment-review-start { color:#06574f; }
+.selection-toolbar #review-next:disabled { background:#ecf3f1; border-color:#d1e0dc; box-shadow:none; color:#51665f; }
+.selection-toolbar #review-next:disabled::before { display:none; }
+@media(max-width:1000px) {
+  .selection-toolbar .summary-bar > .actions { flex:1 1 auto; width:100%; }
+  .selection-toolbar .summary-bar > .actions > * { flex:1 1 auto; }
+}
+@media(max-width:650px) {
+  .library-heading { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px; margin-bottom:8px; align-items:center; }
+  .library-heading .job-title { display:contents; }
+  .library-heading .job-title > .back-link { grid-area:1/1; overflow-wrap:anywhere; }
+  .library-heading .job-tools { grid-area:1/2; }
+  .library-heading .job-title > :is(h1, p) { grid-column:1/-1; }
+  .library-heading + .studio-steps { display:none; }
+  .selection-toolbar #scene-jump-input, #library-search :is(input, select) { font-size:16px; }
+  .selection-toolbar .library-task-heading > img { display:none; }
+  .library-heading h1 { font-size:20px; margin:2px 0; }
+  .library-heading .job-tools { width:100%; justify-content:flex-end; }
+  .library-heading .button, .job-history > summary { min-height:36px; padding:7px 10px; font-size:12px; }
+  .selection-toolbar .summary-bar { padding:8px; gap:6px; }
+  .selection-toolbar .summary-bar > .actions { display:grid; align-self:stretch; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); gap:6px; }
+  .selection-toolbar .summary-bar #review-next, .selection-toolbar .summary-bar #download {
+    width:100%; min-width:0; padding:6px 3px; gap:3px; font-size:13px; line-height:1.35; white-space:normal;
+  }
+  .selection-toolbar #review-next::before, .selection-toolbar #download::before { width:18px; height:18px; flex-basis:18px; background-size:contain; }
+  .selection-toolbar .library-controls { order:0; margin:0; padding:0; border:none; gap:4px; }
+  .selection-toolbar .selection-filters { display:contents; }
+  .selection-toolbar .selection-filters button { min-height:38px; padding:6px; font-size:12px; flex:1 0 auto; }
+  #library-search { margin:0; flex:1 0 auto; }
+  #library-search > summary { width:auto; text-align:center; font-size:12px; padding:8px; }
+  .selection-toolbar .library-location { border-top:1px solid #d5e6de; padding-top:6px; gap:4px; }
+  .selection-toolbar .library-location button { min-height:38px; padding:5px 6px; }
+  .library-review-tools { gap:0 12px; }
+  .library-review-tools details > summary span { display:none; }
+  .library-review-tools .image-review-entry:has(#comment-summary:empty) { width:auto; }
+  .library-review-tools .image-review-entry { justify-content:space-between; margin:0; width:100%; gap:3px; }
+  .library-review-tools .image-review-entry > div { margin:0 auto 0 4px; }
+  .library-review-tools #comment-review-start { width:auto; flex:none; padding:6px; min-height:40px; }
+  .library-review-tools details > summary { font-size:12px; padding:9px 0; }
+}
+@media(max-width:365px) {
+  .library-heading .job-tools { gap:3px; }
+  .library-heading .button, .job-history > summary { padding-inline:6px; }
+  .selection-toolbar #review-next::before, .selection-toolbar #download::before,
+  .library-review-tools .review-mark { display:none; }
+}
