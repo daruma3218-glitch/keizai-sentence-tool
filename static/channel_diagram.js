@@ -19,6 +19,41 @@
   const button = form.querySelector('button[type=submit]');
   const text = form.elements.manuscript_text;
   const file = form.elements.manuscript_file;
+  const clear = document.getElementById('diagram-clear');
+  const source = document.getElementById('diagram-source');
+  const chooseText = document.getElementById('choose-text');
+  const chooseFile = document.getElementById('choose-file');
+  const step = document.getElementById('diagram-step');
+  const remaining = document.getElementById('diagram-remaining');
+  const next = document.getElementById('checkOptions');
+  let selectedSource = '';
+  // 両方に原稿があれば本人が選ぶ。使わない欄は値を残したまま送信から外す。
+  function updateSource() {
+    const hasFile = file.files.length > 0;
+    const chars = Array.from(text.value.trim()).length;
+    const both = hasFile && chars > 0;
+    if (!both) selectedSource = '';
+    file.disabled = selectedSource === 'text';
+    text.disabled = selectedSource === 'file';
+    clear.hidden = !hasFile;
+    source.hidden = !both;
+    chooseText.setAttribute('aria-pressed', String(file.disabled));
+    chooseFile.setAttribute('aria-pressed', String(text.disabled));
+    const undecided = both && !selectedSource;
+    const missing = hasFile && !file.disabled ? 0 : Math.max(0, 100 - chars);
+    text.setCustomValidity(undecided ? '本文かファイルを選んでください。'
+      : missing ? '100文字以上の原稿かファイルが必要です。' : '');
+    step.hidden = undecided || (!hasFile && !chars);
+    remaining.textContent = missing && chars ? 'あと' + missing + '文字' : '';
+    next.hidden = undecided || missing > 0;
+  }
+  clear.addEventListener('click', () => {
+    file.value = '';
+    updateSource();
+    text.focus();
+  });
+  chooseText.addEventListener('click', () => { selectedSource = 'text'; updateSource(); });
+  chooseFile.addEventListener('click', () => { selectedSource = 'file'; updateSource(); });
   const read = document.getElementById('read-card');
   read?.addEventListener('click', async () => {
     const choice = document.getElementById('card-choice');
@@ -72,8 +107,7 @@
     estimate.textContent = count.validity.valid
       ? '最大 ' + (Number(count.value) * n) + ' 枚（' + count.value + 'か所 × ' + (n === 3 ? '2〜3' : n) + '案）'
       : '箇所数を1〜' + count.max + 'の範囲で指定してください。';
-    text.setCustomValidity(file.files.length && text.value.trim() ? '貼り付けとファイルのどちらか一方を選んでください。'
-      : !file.files.length && text.value.trim().length < 100 ? '100文字以上の原稿かファイルが必要です。' : '');
+    updateSource();
   };
   let wanted = 0;  // 上限に合わせて減らす前の箇所数。案の出し方を戻したら、この数へ戻す（数を打ち直したら忘れる）
   form.addEventListener('input', event => {

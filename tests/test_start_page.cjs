@@ -78,12 +78,17 @@ function diagram({answers, keys = StartKey, mode = 'pair', mixed = 2, remembered
   const posts = [], handlers = {}, went = [], restore = {addEventListener: (name, run) => { restore[name] = run; }}, lastHint = box();
   const modes = [['single', 1], ['pair', 2], ['mixed', mixed]].map(([value, images]) => ({value, checked: value === mode, dataset: {images: String(images)}}));
   const hint = {value: '', focus() {}}, storage = {getItem: key => remembered[key] ?? null, setItem: (key, value) => { remembered[key] = value; }};
-  const count = {value: '40', max: '', validity: {valid: true}}, text = {value: '原稿'.repeat(80), setCustomValidity() {}};
+  const count = {value: '40', max: '', validity: {valid: true}};
+  const text = {value: '原稿'.repeat(80), setCustomValidity(msg) { this.error = msg; }, focus() { this.focused = true; }};
+  const file = {files: [], set value(v) { if (!v) this.files = []; }};
   const button = box(), errorBox = box(), estimate = box();
-  const form = {elements: {target_count: count, manuscript_text: text, manuscript_file: {files: []}, candidate_mode: modes,
+  const form = {elements: {target_count: count, manuscript_text: text, manuscript_file: file, candidate_mode: modes,
     extra_instructions: hint, channel_id: {value: 'roshia'}}, dataset: {limit: '200'},
     querySelector: () => button, reportValidity: () => true, addEventListener: (name, run) => { handlers[name] = run; }};
   const nodes = {'diagram-form': form, estimate, 'diagram-error': errorBox, 'last-hint': lastHint, 'restore-hint': restore};
+  for (const id of ['diagram-clear','diagram-source','choose-text','choose-file','diagram-step','diagram-remaining','checkOptions']) {
+    nodes[id] = {...box(), addEventListener(name, run) { this[name] = run; }, setAttribute(name, value) { this[name] = value; }};
+  }
   const root = {StartKey: keys, addEventListener: (name, run) => { handlers[name] = run; }};
   const context = vm.createContext({
     console, StartKey: keys, window: root, location: {assign: url => went.push(url)}, TypeError, Error, localStorage: storage,
@@ -95,8 +100,36 @@ function diagram({answers, keys = StartKey, mode = 'pair', mixed = 2, remembered
   context.Studio = root.Studio;
   vm.runInContext(read('static/channel_diagram.js'), context);
   const choose = value => { modes.forEach(mode => { mode.checked = mode.value === value; }); handlers.change({target: {name: 'candidate_mode'}}); };
-  return {posts, went, count, choose, type: value => { count.value = value; handlers.input({target: count}); }, estimate, errorBox, hint, lastHint, remembered, restore: () => restore.click(), document: context.document, wheel: target => handlers['document wheel']({target}), press: () => handlers.submit({preventDefault() {}}), show: persisted => handlers.pageshow({persisted})};
+  return {posts, went, count, choose, nodes, text, file, update: () => handlers.input({target: text}),
+    type: value => { count.value = value; handlers.input({target: count}); }, estimate, errorBox, hint, lastHint, remembered, restore: () => restore.click(), document: context.document, wheel: target => handlers['document wheel']({target}), press: () => handlers.submit({preventDefault() {}}), show: persisted => handlers.pageshow({persisted})};
 }
+
+test('図解モードでは100文字を正しく数え、本文とファイルが重なった時だけ使う方を選べる', () => {
+  const {nodes, text, file, update, posts} = diagram({answers: []});
+  const step = nodes.checkOptions, source = nodes['diagram-source'];
+  text.value = ''; update();
+  assert.equal(nodes['diagram-step'].hidden, true);
+  text.value = '  ' + '𠮷'.repeat(99); update();
+  assert.equal(nodes['diagram-remaining'].textContent, 'あと1文字');
+  assert.ok(step.hidden && text.error);
+  text.value += '。'; update();
+  assert.ok(!step.hidden && !text.error && source.hidden);
+  file.files = [{name:'draft.md'}]; update();
+  assert.ok(step.hidden && text.error && !source.hidden);
+  nodes['choose-file'].click();
+  assert.ok(!step.hidden && !text.error && text.disabled && !file.disabled);
+  assert.equal(nodes['choose-file']['aria-pressed'], 'true');
+  nodes['choose-text'].click();
+  assert.ok(!step.hidden && !text.error && !text.disabled && file.disabled);
+  assert.equal(file.files.length, 1);
+  nodes['choose-file'].click();
+  nodes['diagram-clear'].click();
+  assert.equal(text.value, '  ' + '𠮷'.repeat(99) + '。');
+  assert.ok(text.focused && !text.disabled && !file.disabled && !file.files.length && source.hidden);
+  text.value = ''; file.files = [{name:'next.txt'}]; update();
+  assert.ok(!step.hidden && !text.error && source.hidden && !nodes['diagram-clear'].hidden);
+  assert.deepEqual(posts, []);
+});
 
 test('通信の失敗は日本語で知らせ、待つのをやめた印はそのまま渡す', async () => {
   const answers = [offline, () => { const error = new Error('stop'); error.name = 'AbortError'; throw error; }, signedOut, accepted], sent = [];
@@ -180,8 +213,10 @@ test('前回の画像の指示は、押した時だけ入れる。まとめて�
 });
 
 test('生成設定へ移った直後の同じ位置への連打で、生成や設定変更をしない', () => {
-  const source = read('templates/upload.html');
-  const move = source.match(/    const checkOptions = [\s\S]*?options\.scrollIntoView\([^\n]+\r?\n    \}\);/)[0];
+  for (const template of ['upload','channel_diagram']) {
+    assert.ok(read('templates/' + template + '.html').includes("{% include '_generation_options_button.html' %}"));
+  }
+  const move = read('templates/_generation_options_button.html').split('<script>')[1].split('</script>')[0];
   const doc = new EventTarget();
   let jump, release, moved = 0;
   doc.getElementById = id => id === 'checkOptions'

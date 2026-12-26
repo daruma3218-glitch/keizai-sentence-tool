@@ -1,6 +1,6 @@
 {% extends "material_base.html" %}
 {% block title %}図解モード｜{{ ch.name }}｜素材スタジオ{% endblock %}
-{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='channel_diagram.css', v='20261226') }}">{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='channel_diagram.css', v='20261226b') }}">{% endblock %}
 {% block content %}
 {% set query = 'channel=' ~ ch.id ~ ('&here=1' if trial else '&style_id=sozai_classic' if ch.id == 'russia' and not engine else '') %}
 {% set card_id = (project.trello_url or '').split('/')[-1] if project else card %}
@@ -28,13 +28,24 @@
         <select id="card-choice" aria-label="原稿を選ぶ" hidden></select>
         <p class="hint" role="status" id="card-status"></p></div>{% endif %}
     <label for="diagram-text">図解を作る原稿 <span class="subtle">100文字以上</span></label>
-    <div class="file-line"><input id="diagram-file" aria-label="原稿ファイルを選ぶ" type="file" name="manuscript_file" accept=".txt,.md,.docx,.json"></div>
+    <div class="file-line">
+      <input id="diagram-file" aria-label="原稿ファイルを選ぶ" type="file" name="manuscript_file" accept=".txt,.md,.docx,.json">
+      <button type="button" class="button" id="diagram-clear" hidden>ファイルを外す</button>
+    </div>
     <textarea id="diagram-text" name="manuscript_text" rows="6" placeholder="ここに完成原稿を貼り付けてください">{{ before.text }}</textarea>
+    <div id="diagram-source" role="group" aria-label="使う原稿" hidden>
+      <button type="button" class="button" id="choose-text" aria-pressed="false" aria-controls="diagram-text">本文を使う</button>
+      <button type="button" class="button" id="choose-file" aria-pressed="false" aria-controls="diagram-file">ファイルを使う</button>
+    </div>
+    <div id="diagram-step" hidden>
+      <span id="diagram-remaining" role="status"></span>
+      {% include '_generation_options_button.html' %}
+    </div>
     {% if not project %}
       <label for="diagram-name">動画のタイトル <span class="subtle">任意</span></label>
       <input id="diagram-name" name="title" value="{{ title }}" maxlength="160" placeholder="空欄なら原稿から決めます">
     {% endif %}
-    <fieldset><legend>画風と設定</legend>
+    <fieldset id="generationOptions" tabindex="-1"><legend>画風と設定</legend>
     {% if choices %}
       <div class="diagram-looks">{% for style in choices %}
         <label class="style-choice"><input type="radio" name="style_id" value="{{ style.id }}" {% if style.id == style_id %}checked{% endif %} required><span><strong>{{ style.name }}</strong><small>{{ style.description }}</small></span></label>
@@ -79,4 +90,4 @@
   </section>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='start_key.js', v='20261224') }}"></script><script src="{{ url_for('static', filename='channel_diagram.js', v='20261225') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='start_key.js', v='20261224') }}"></script><script src="{{ url_for('static', filename='channel_diagram.js', v='20261226b') }}"></script>{% endblock %}

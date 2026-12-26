@@ -16,6 +16,18 @@ body:has(.channel-diagrams) .skip-link:not(:focus){clip-path:inset(50%);width:1p
 #diagram-form input[type=file]::file-selector-button{min-height:40px;padding:8px 12px;color:#056358;background:#e6f6f2;border:0;border-radius:6px;cursor:pointer;font-weight:700}
 #diagram-form input[type=file]::file-selector-button:hover{background:#ccefe8}
 #diagram-form #diagram-text{font-size:16px;line-height:1.55}
+#diagram-form #diagram-file:disabled,#diagram-form #diagram-text:disabled{background:#f1f3f4;color:#58656e}
+#diagram-form #generationOptions{scroll-margin-top:8rem}
+#diagram-form #generationOptions:focus-visible{outline:2px solid #08766a;outline-offset:4px}
+#diagram-form #diagram-clear,#diagram-source .button,#diagram-step button{min-height:44px;padding:8px 12px;font-size:14px}
+#diagram-form .file-line:has(#diagram-clear:not([hidden])) #diagram-file{flex:1 1 210px}
+#diagram-source{display:flex;flex-wrap:wrap;gap:8px}
+#diagram-source .button{flex:1 1 8rem;justify-content:center}
+#diagram-source [aria-pressed=true]{background:#e6f6f2;color:#065a50;border-color:#08766a}
+#diagram-source [aria-pressed=true]::before{content:"✓";margin-right:4px}
+#diagram-step button{background:#08766a;color:white;font-weight:700;border:1px solid #08766a;border-radius:10px}
+#diagram-step{display:flex;align-items:center;justify-content:space-between;color:#465462;font-size:14px}
+#diagram-step button:hover{background:#055c54}
 #diagram-form label{margin:0}
 #diagram-form fieldset+label,#diagram-form .file-line+label,#diagram-form textarea+fieldset{margin-top:10px}
 .diagram-looks,.diagram-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:10px 0}

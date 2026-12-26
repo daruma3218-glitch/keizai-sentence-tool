@@ -40,6 +40,9 @@
     #generationOptions { scroll-margin-top:clamp(6.5rem,18vh,10rem); }
     #generationOptions:focus-visible { outline:2px solid #087f73; outline-offset:4px; }
     #uploadForm #dropText { overflow-wrap:anywhere; }
+    #manuscriptSourceNote:not(.hidden) { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; padding:4px 10px; }
+    #manuscriptSourceText { flex:1 1 9rem; }
+    #clearManuscriptFile { min-height:44px; font-size:14px; padding:6px 10px; border:1px solid #c7d5df; border-radius:8px; background:white; }
     #manuscriptText { min-height:9rem; height:clamp(9rem,22vh,18rem); font-size:16px; }
     #checkOptions { display:inline-flex; align-items:center; min-height:44px; border-radius:10px;
       padding:8px 16px; color:white; background:#08766a; font-weight:700; font-size:14px; }
@@ -175,14 +178,14 @@
             </div>
             <div id="manuscriptSourceNote" role="status" aria-live="polite" class="hidden mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
               <span id="manuscriptSourceText"></span>
-              <button type="button" id="clearManuscriptFile" class="ml-2 font-semibold text-cyan-700 hover:underline">ファイルを外す</button>
+              <button type="button" id="clearManuscriptFile" class="font-semibold text-cyan-700 hover:underline">ファイルを外す</button>
             </div>
             <textarea id="manuscriptText" name="manuscript_text" rows="7"
                       placeholder="ここに完成原稿を貼り付けてください"
                       class="mt-3 w-full px-4 py-3 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-cyan-500 resize-y"></textarea>
             <div class="flex flex-wrap items-center gap-2 justify-between mt-1 min-h-11">
               <span class="text-xs text-gray-600"><span id="charCount">0</span> 文字</span>
-              <button type="button" id="checkOptions" aria-controls="generationOptions" hidden>生成設定へ ↓</button>
+              {% include '_generation_options_button.html' %}
             </div>
             <details class="text-xs text-gray-600 leading-relaxed">
               <summary class="cursor-pointer py-2">章の区切り・枚数の目安・ファイル形式</summary>
@@ -565,36 +568,17 @@
     const DROP_TEXT = dropText.textContent;
     const sourceNote = document.getElementById('manuscriptSourceNote');
     const checkOptions = document.getElementById('checkOptions');
-    checkOptions.addEventListener('click', event => {
-      // 移動直後に同じ位置へ生成ボタンや設定が来る。連打だけを止め、キーボードや別の位置は通す。
-      if (event.detail) {
-        const guard = new AbortController();
-        const stop = e => {
-          if (e.button !== 0 || (e.type === 'click' && !e.detail) ||
-              Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) > 24) return guard.abort();
-          e.preventDefault();
-          e.stopImmediatePropagation();
-        };
-        for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick']) {
-          document.addEventListener(type, stop, {capture:true, signal:guard.signal});
-        }
-        setTimeout(() => guard.abort(), 450);
-      }
-      const options = document.getElementById('generationOptions');
-      options.focus({preventScroll:true});
-      options.scrollIntoView({block:'start'});
-    });
     function updateManuscriptSource() {
       const file = fileInput.files.length ? fileInput.files[0].name : '';
       const chars = Array.from(manuscriptText.value.trim()).length;
       charCount.textContent = chars.toLocaleString();
       checkOptions.hidden = !file && chars < 100;
       dropZone.setAttribute('aria-label', file ? '原稿ファイルを変更　' + file : '原稿ファイルを選ぶ');
-      dropText.textContent = file ? `📄 ${file}` : DROP_TEXT;
+      dropText.textContent = file || DROP_TEXT;
       sourceNote.classList.toggle('hidden', !file);
       document.getElementById('manuscriptSourceText').textContent = !file ? ''
-        : manuscriptText.value.trim() ? `ファイル「${file}」から作ります。下に貼り付けた本文は使いません。`
-        : `ファイル「${file}」から作ります。`;
+        : manuscriptText.value.trim() ? 'ファイルから作ります。下に貼り付けた本文は使いません。'
+        : 'ファイルから作ります。';
     }
     document.getElementById('clearManuscriptFile').addEventListener('click', () => {
       fileInput.value = '';
