@@ -108,6 +108,7 @@
         <button type="button" class="summary-tile" data-tone="error" data-summary-filter="failed" aria-pressed="false" onclick="setRowFilter('failed')"><strong id="failedCount">0</strong><span>× 失敗</span></button>
         <button type="button" class="summary-tile" data-tone="neutral" data-summary-filter="other" aria-pressed="false" onclick="setRowFilter('other')"><strong id="otherCount">0</strong><span>− 対象外・その他</span></button>
       </div>
+      <p id="imageCountNote" class="mt-3 text-sm leading-relaxed text-slate-700" hidden></p>
       <div id="generationReview" class="generation-notice" data-tone="attention" hidden><p id="generationReviewText"></p><button type="button" onclick="showReviewRows()">確認が必要な素材を見る →</button></div>
 
 
@@ -300,6 +301,7 @@
     let initialFilterChosen = false;
     let chapterFilter = null;
     let lastJobStatus = 'unknown';
+    let imageLimit = 0, countRead = 0, appliedRowRead = 0;
     let currentModalNo = null;
 
     const els = {
@@ -605,6 +607,7 @@
         return { ok: false, error };
       }
       redoing.add(no);
+      clearImageCount();
       try { return await work(); } finally { redoing.delete(no); }
     }
 
@@ -734,6 +737,41 @@
       return badge + verifyHtml + simpleHtml + fb;
     }
 
+    // 生成したファイルの枚数や採用数を推測しない。進捗の記録だけで、1場面を1回数える。
+    function imageCountText(rows, limit) {
+      if (diagramMode || !Number.isInteger(limit) || limit < 1 || limit > 300 || !rows.length) return '';
+      const seen = new Set(), has = value => typeof value === 'string' && value.trim().length > 0;
+      const groups = {'前の素材を継続':0, '素材なし':0, 'スキップ':0, '間引き':0, '上限で除外':0, '生成失敗':0, 'Webの参照のみ':0, '未確認':0};
+      let saved = 0;
+      for (const row of rows) {
+        if (!row || !Number.isSafeInteger(row.no) || row.no <= 0 || seen.has(row.no)) return '';
+        seen.add(row.no);
+        if (has(row.filename) || has(row.web_local_file)) { saved++; continue; }
+        const kind = row.status === 'failed' ? '生成失敗'
+          : has(row.error) || row.verify_issue ? '未確認'
+          : has(row.web_source_url) || has(row.web_thumb_url) ? 'Webの参照のみ'
+          : row.status === 'hold' ? '前の素材を継続'
+          : row.status === 'none' ? '素材なし'
+          : row.status === 'skipped' ? 'スキップ'
+          : row.status === 'thinned' ? '間引き'
+          : row.status === 'skipped_limit' ? '上限で除外' : '未確認';
+        groups[kind]++;
+      }
+      // Web写真も含む全体の場面数を対象にする。AIの発注数はここから判断できない。
+      if (saved >= limit) return '';
+      const reasons = Object.entries(groups).filter(([,n]) => n).map(([label,n]) => label + ' ' + n + '場面').join('、');
+      return '設定の' + limit + '枚は生成対象の上限です。全' + rows.length + '場面のうち、画像ファイルの記録があるのは' + saved + '場面です。' +
+        (reasons ? '残り' + (rows.length - saved) + '場面の内訳は、' + reasons + 'です。' : '') +
+        '候補が複数あっても1場面と数えます。';
+    }
+
+    function clearImageCount() {
+      const note = document.getElementById('imageCountNote');
+      note.hidden = true;
+      note.textContent = '';
+      return ++countRead;
+    }
+
     function updateSummary(rows) {
       const counts = StudioStatus.summary(rows, rowHasIssue);
       const {failed, attention} = counts;
@@ -830,6 +868,8 @@
         // 終わった時は、行も読み直してから数える（少し前の行のままだと、できた絵まで「要確認」に数える）
         if (state.status === 'completed' && lastJobStatus !== 'completed' && lastRows.length) await pollRows(true);
         lastJobStatus = state.status || 'unknown';
+        imageLimit = state.max_diagrams;
+        clearImageCount();
         restarting = state.status !== 'interrupted' ? '' : state.resuming_soon ? 'soon' : 'waiting';
         document.body.dataset.generating = String(['running','queued'].includes(state.status));
         els.jobMessage.textContent = state.message || '...';
@@ -881,18 +921,32 @@
     let rowsVersion = '';
     // onlyIfChanged=true（数秒ごとの自動更新）の時は、記録が同じなら表をそのままにする。戻り値は、読めたか
     async function pollRows(onlyIfChanged = false) {
+      // 生成終了後の既存の読み直しを利用。古い応答・通信失敗・作り直し中は内訳を出さない。
+      const read = clearImageCount();
+      const afterCompletion = lastJobStatus === 'completed' && !onlyIfChanged;
       try {
         const res = await fetch(`/api/rows/${JOB_ID}`, {cache: 'no-cache'});
         if (!res.ok) return false;
+        if (read < appliedRowRead) return true;
         const version = res.headers.get('ETag') || '';
-        if (onlyIfChanged && version && version === rowsVersion) return true;
+        if (onlyIfChanged && version && version === rowsVersion) {
+          appliedRowRead = read;
+          return true;
+        }
         const data = await res.json();
+        if (read < appliedRowRead) return true;
+        appliedRowRead = read;
         rowsVersion = version;
         const rows = data.rows || [];
         if (rows.length > 0) {
           lastRows = rows;
           rebuildTable(rows);
           updateSummary(rows);
+          if (afterCompletion && read === countRead && lastJobStatus === 'completed' && !redoing.size && !redoingAll) {
+            const note = document.getElementById('imageCountNote');
+            note.textContent = imageCountText(rows, imageLimit);
+            note.hidden = !note.textContent;
+          }
         }
         return true;
       } catch (e) { console.error('rows error', e); return false; }

@@ -55,6 +55,74 @@ function page({status = {status:'completed'}, rows, logs = [], body = {}}) {
 }
 const scene = (no, more = {}) => ({no, sentence:'文' + no, chapter_title:'第1章', status:'ok', filename:no + '.png', route:'diagram', engine:'ai', display:'image', ...more});
 
+test('上限300枚を完成義務にしない。265場面、画像141・前の絵27・素材なし97を重複なく説明', async () => {
+  const rows = Array.from({length:265}, (_, i) => i < 141 ? scene(i+1)
+    : scene(i+1, {filename:'', status:i < 168 ? 'hold' : 'none', display:i < 168 ? 'hold' : 'none'}));
+  const p = page({status:{status:'completed', max_diagrams:300}, rows});
+  await settle();
+  const note = p.element('imageCountNote');
+  assert.equal(note.hidden, true);  // 完了時点より前に要求した一覧は使わない
+  await p.run('lastRead(0)');
+  assert.equal(note.hidden, false);
+  assert.match(note.textContent, /300枚は生成対象の上限.*全265場面.*141場面.*残り124場面.*前の素材を継続 27場面、素材なし 97場面/);
+  assert.doesNotMatch(note.textContent, /生成失敗|不足|未確認/);
+  assert.equal(p.element('failedCount').textContent, 0);
+  assert.equal(p.element('attentionCount').textContent, 0);
+  assert.deepEqual(p.requests, []);
+  p.server.offline = true;
+  await p.run('lastRead(0)');
+  assert.equal(note.hidden, true);
+  assert.equal(note.textContent, '');
+});
+
+test('Webの出典とファイル、素材なし、失敗、未確認を分け、再読込後に直った分を更新', async () => {
+  const empty = (n, status, rest) => scene(n, {filename:'', status, ...rest});
+  const p = page({status:{status:'completed', max_diagrams:20}, rows:[
+    scene(1, {verify_issue:true}), empty(2,'ok',{route:'web_photo', web_local_file:'photo.jpg'}),
+    empty(3,'hold'), empty(4,'none'), empty(5,'skipped'), empty(6,'thinned'), empty(7,'skipped_limit'),
+    empty(8,'failed',{error:'reason'}), empty(9,'ok',{route:'web_photo', web_source_url:'https://example.org'}),
+    empty(10,'ok'), empty(11,'none',{error:'reason'}), empty(12,'ok',{filename:' '})]});
+  await settle();
+  await p.run('lastRead(0)');
+  const note = p.element('imageCountNote');
+  assert.match(note.textContent, /全12場面.*のは2場面.*残り10場面.*前の素材を継続 1場面、素材なし 1場面、スキップ 1場面、間引き 1場面、上限で除外 1場面、生成失敗 1場面、Webの参照のみ 1場面、未確認 3場面/);
+  p.server.rows[7] = scene(8);
+  await p.run('pollRows()');
+  assert.match(note.textContent, /のは3場面.*残り9場面/);
+  assert.doesNotMatch(note.textContent, /生成失敗|reason|https|jpg/);
+  p.run('redoing.add(2)');
+  await p.run('pollRows()');
+  assert.equal(note.hidden, true);
+  assert.deepEqual(p.requests, []);
+});
+
+test('図解モード・生成途中・欠損・重複・上限到達時は不足の案内を追加しない', async () => {
+  for (const [status, limit, rows, body] of [
+      ['running', 300, [scene(1)]], ['interrupted', 300, [scene(1)]], ['cancelled', 300, [scene(1)]],
+      ['completed', 300, [scene(1)], {diagramMode:'zukai'}], ['completed',300,[scene(1)], {diagramMode:'diagram'}],
+      ['completed', 1, [scene(1)]], ['completed', 300, []], ['completed', 300, [scene(1),scene(1)]],
+      ['completed', undefined, [scene(1)]], ['completed','300', [scene(1)]], ['completed', 400, [scene(1)]]]) {
+    const p = page({status:{status, max_diagrams:limit}, rows, body});
+    await settle();
+    await p.run('pollRows()');
+    assert.equal(p.element('imageCountNote').hidden, true);
+    assert.deepEqual(p.requests, []);
+  }
+});
+
+test('古い応答が遅れて到着しても、新しい一覧の画像数に戻さない', async () => {
+  const p = page({status:{status:'completed', max_diagrams:300}, rows:[scene(1), scene(2)]});
+  await settle();
+  p.run('const savedFetch=fetch;let releaseOld;fetch=()=>new Promise(r=>releaseOld=r);const oldRead=pollRows();fetch=savedFetch');
+  await p.run('pollRows()');
+  await p.run('releaseOld({ok:true,headers:{get:()=>""},json:async()=>({rows:[lastRows[0]]})});oldRead');
+  assert.match(p.element('imageCountNote').textContent, /全2場面.*のは2場面/);
+  assert.equal(p.element('totalCount').textContent, 2);
+  assert.equal(p.run('lastRows.length'), 2);
+  assert.ok(p.row(2));
+  assert.deepEqual(p.requests, []);
+});
+
 test('the way to make a run again from its settings appears only after it is over', async () => {
   for (const [status, shown] of [['queued', false], ['running', false], ['cancelling', false], ['completed', true], ['error', true], ['interrupted', true], ['cancelled', true]]) {
     const p = page({status:{status}, rows:[scene(1)]}); await settle();
