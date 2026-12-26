@@ -1,0 +1,10 @@
+<script>
+  // Cloudflare 経由の素材スタジオと試験用のローカルだけ。登録できなくても通常どおり使える。
+  if ((location.pathname === '/' || location.pathname === '/materials') &&
+      window.isSecureContext && 'serviceWorker' in navigator &&
+      ['sozai.apprendre.jp', '127.0.0.1', 'localhost'].includes(location.hostname)) {
+    navigator.serviceWorker.getRegistration('/').then(existing => {
+      if (!existing) return navigator.serviceWorker.register('/studio-entry-recovery.js', {scope: '/'});
+    }).catch(() => {});
+  }
+</script>

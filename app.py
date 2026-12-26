@@ -173,6 +173,9 @@ app.secret_key = _resolve_secret_key()
 # セッションを永続化（ブラウザを閉じても・長時間ダウンロード中でも切れない）
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=14)
 
+# 固定の入口用スクリプトだけを既存の static と同じ認証で / から配信する。
+app.add_url_rule("/studio-entry-recovery.js", endpoint="static", defaults={"filename": "studio-entry-recovery.js"})
+
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 
 # ジョブ状態（メモリ）
