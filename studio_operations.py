@@ -59,6 +59,8 @@ _RUNNING = {}       # 番号 → 種類（このプロセスで受け付けた�
 _STARTED = set()    # そのうち、動き始めたもの
 _UNSAVED = {}       # 結果の保存に失敗したもの（問い合わせにはここから返す。再起動で消える）
 _PRUNED = {"at": 0.0}
+_PRESSURE = threading.Lock()
+_LAST_ATTEMPT = {}
 
 
 def _env_int(name, default):
@@ -225,6 +227,38 @@ def _run(module, record, captured):
             _RUNNING.pop(op_id, None)
 
 
+def _recover_before_accept(module):
+    """One bounded, lossless attempt on a full disk, never under the operation lock."""
+    guard = getattr(module, "_deploy_guard", None)
+    mode = getattr(module, "_operation_read_only", None)
+
+    def blocked():
+        return guard is None or mode is None or mode() or not guard.intake_open()
+
+    # Wait outside _LOCK for a concurrent recovery, then recheck the same
+    # operation and the actual free space. Never start another scan in it.
+    if not _PRESSURE.acquire(timeout=1.8):
+        return False
+    try:
+        folder = _folder(module)
+        now = time.monotonic()
+        if blocked():
+            return False
+        if now - _LAST_ATTEMPT.get(folder, -300) < 300:
+            return True  # Ready to recheck, not evidence that space was freed.
+        _LAST_ATTEMPT[folder] = now
+        saved = operation_storage.recover_space(
+            folder, OPERATION_ID, blocked, _LOCK,
+            lambda k: k in _RUNNING or k in _UNSAVED, store.MIN_VARIANT_FREE)
+        print(f"[operation-storage] pressure_saved_bytes={saved}", flush=True)
+        return not blocked()
+    except Exception as error:
+        logging.warning("Storage recovery stopped: %s", type(error).__name__)
+        return False
+    finally:
+        _PRESSURE.release()
+
+
 def start(module, request, kind, parts):
     """受け付けて裏で動かす。戻り値は (応答の dict, 状態コード)。要求を写せない時は None（今までどおり待って返す）。"""
     op_id = request.headers.get(ID_HEADER, "")
@@ -234,18 +268,26 @@ def start(module, request, kind, parts):
     if captured is None:
         return None
     variant_request_id = request.form.get("request_id", "") if kind == "variant" else ""
-    with _LOCK:
-        if op_id in _RUNNING or op_id in _UNSAVED:
-            return _accepted(op_id, "running" if op_id in _RUNNING else "done")
-        existing = _read(module, op_id)
-        if existing:
-            return _accepted(op_id, existing.get("status") or "running")
-        if kind == "variant" and store.storage_status(module.OUTPUT_ROOT)["level"] == "full":
-            return store.CAPACITY_ERROR, 507
-        if len(_RUNNING) >= queue_limit():
-            return {"ok": False, "code": "operations_busy",
-                    "error": "時間のかかる操作が混み合っています。少し待ってから、もう一度押してください。"}, 429
-        _RUNNING[op_id] = kind
+    recovered = None
+    while True:
+        with _LOCK:
+            if op_id in _RUNNING or op_id in _UNSAVED:
+                return _accepted(op_id, "running" if op_id in _RUNNING else "done")
+            existing = _read(module, op_id)
+            if existing:
+                return _accepted(op_id, existing.get("status") or "running")
+            level = store.storage_status(module.OUTPUT_ROOT)["level"] if kind == "variant" else "ok"
+            if recovered is not None and (not recovered or level not in ("ok", "low")):
+                return store.CAPACITY_ERROR, 507
+            if level != "full":
+                if len(_RUNNING) >= queue_limit():
+                    return {"ok": False, "code": "operations_busy",
+                            "error": "時間のかかる操作が混み合っています。少し待ってから、もう一度押してください。"}, 429
+                _RUNNING[op_id] = kind
+                break
+        recovered = _recover_before_accept(module)
+        # The operation could have arrived on another thread while compacting.
+        # Re-enter the original admission path and recheck actual disk space.
     try:
         record = {"id": op_id, "kind": kind, "path": request.path, "status": "running",
                   "owner": job_recovery.runtime_owner(), "started_at": _now()}
@@ -392,6 +434,7 @@ def _prune(module, force=False):
 
 def compact_on_start(module, read_only):
     """稼働中の単一ワーカーだけで旧形式の完了記録を圧縮。起動や閲覧を待たせない。"""
+    module._operation_read_only = read_only
     def compact():
         try:
             operation_storage.compact_existing(
@@ -452,11 +495,11 @@ def register(module):
 
     @app.before_request
     def accept_studio_operation():
-        if (request.method != "POST" or request.headers.get(ASYNC_HEADER) != "1"
-                or request.environ.get(REPLAY_KEY)):
+        if request.method != "POST" or request.environ.get(REPLAY_KEY):
             return None
+        asynchronous = request.headers.get(ASYNC_HEADER) == "1"
         kind, parts = match(request.path)
-        if not kind:
+        if not kind or (not asynchronous and kind != "variant"):
             return None
         # ログインと素材画面の確認に通らない要求は受け付けない（今までどおりの 401・403 をその場で返す）
         if module.APP_PASSWORD and not session.get("authenticated"):
@@ -466,6 +509,13 @@ def register(module):
             expected = session.get("material_csrf", "")
             if not expected or not secrets.compare_digest(expected, request.headers.get("X-Material-CSRF", "")):
                 return None
+        if not asynchronous:
+            # Direct imports and reuse also need space. Keep the same request
+            # in its original route. It returns completed duplicates before
+            # its own space check. Never replace that response with a 507.
+            if store.storage_status(module.OUTPUT_ROOT)["level"] == "full":
+                _recover_before_accept(module)
+            return None
         accepted = start(module, request, kind, parts)
         return respond(*accepted) if accepted else None
 

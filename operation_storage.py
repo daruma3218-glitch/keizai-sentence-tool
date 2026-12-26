@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 import zlib
 from pathlib import Path
 
@@ -50,10 +51,10 @@ def read(raw, op_id):
     return record
 
 
-def pack(raw, record, op_id):
+def pack(raw, record, op_id, *, level=1):
     if not MIN_SIZE <= len(raw) <= MAX_SIZE or not _completed(record, op_id):
         return None
-    compressed = gzip.compress(raw, compresslevel=1, mtime=0)
+    compressed = gzip.compress(raw, compresslevel=level, mtime=0)
     header = {"format": FORMAT, "id": op_id, "kind": "variant", "status": "done",
               "data": base64.b64encode(compressed).decode("ascii")}
     packed = json.dumps(header, separators=(",", ":")).encode("ascii")
@@ -75,17 +76,25 @@ def _identity(st):
             st.st_mode, st.st_nlink, st.st_uid, st.st_gid)
 
 
-def _compact_one(path, read_only, lock, busy):
+def _compact_one(path, read_only, lock, busy, *, pressure=False):
     old = path.lstat()
     if (not stat.S_ISREG(old.st_mode) or old.st_nlink != 1
             or not MIN_SIZE <= old.st_size <= MAX_SIZE):
         return None
     raw = path.read_bytes()
     record = json.loads(raw)
-    if not isinstance(record, dict) or "format" in record:
+    if not isinstance(record, dict):
         return None
-    packed = pack(raw, record, path.stem)
-    if packed is None:
+    original = raw
+    if "format" in record:
+        if not pressure or set(record) != {"format", "id", "kind", "status", "data"}:
+            return None
+        original = _expand(record, path.stem)
+        record = json.loads(original)
+        if not isinstance(record, dict):
+            return None
+    packed = pack(original, record, path.stem, level=6 if pressure else 1)
+    if packed is None or (pressure and len(packed) + 4096 >= len(raw)):
         return None
     # Stage one file on the same disk. Nothing in output/ is opened or changed.
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
@@ -94,18 +103,51 @@ def _compact_one(path, read_only, lock, busy):
         current = temp.stat()
         if (current.st_uid, current.st_gid) != (old.st_uid, old.st_gid):
             return None
-        write_verified(temp, packed, raw, path.stem)
+        write_verified(temp, packed, original, path.stem)
         os.chmod(temp, stat.S_IMODE(old.st_mode))
         os.utime(temp, ns=(old.st_atime_ns, old.st_mtime_ns))
         # Compression and disk verification never hold the request queue lock.
+        # The deploy guard takes its own lock before checking running_count().
+        # Check it outside the queue lock. This POST is a counted write until
+        # acceptance finishes, so deployment cannot cross the final rename.
+        if pressure and read_only():
+            return None
         with lock:
-            if (busy(path.stem) or read_only() or path.parent.is_symlink()
+            if (busy(path.stem) or (not pressure and read_only()) or path.parent.is_symlink()
                     or _identity(path.lstat()) != _identity(old)):
                 return None
             os.replace(temp, path)
         return len(raw), len(packed)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def recover_space(folder, valid_id, read_only, lock, busy, required):
+    """Before any generation only. Preserve the original ID, bytes and two-day expiry.
+
+    Work is confined to existing completed receipts. Never delete or edit media,
+    submissions, pending receipts, library data, archives or project state.
+    """
+    if read_only() or folder.is_symlink() or not folder.is_dir():
+        return 0
+    start = time.monotonic()
+    counted = saved = 0
+    for pos, path in enumerate(folder.glob("*.json")):
+        if (pos >= 512 or counted >= 64 or time.monotonic() - start > 1.5
+                or read_only() or folder.is_symlink() or shutil.disk_usage(folder).free >= required):
+            break
+        if not valid_id.fullmatch(path.stem):
+            continue
+        try:
+            if not MIN_SIZE <= path.lstat().st_size <= MAX_SIZE:
+                continue
+            counted += 1
+            sizes = _compact_one(path, read_only, lock, busy, pressure=True)
+            if sizes:
+                saved += sizes[0] - sizes[1]
+        except (OSError, ValueError, zlib.error, RecursionError):
+            continue
+    return saved
 
 
 def compact_existing(folder, valid_id, read_only, lock, busy):

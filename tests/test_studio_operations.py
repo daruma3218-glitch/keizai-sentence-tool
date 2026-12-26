@@ -449,6 +449,166 @@ def compact(read_only=lambda: False):
                              ops._LOCK, lambda k: k in ops._RUNNING or k in ops._UNSAVED)
 
 
+def pressure_setup(root, monkeypatch, free, *, ready=True, read_only=False):
+    monkeypatch.setattr(appmod, "_deploy_guard", SimpleNamespace(intake_open=lambda: ready), raising=False)
+    monkeypatch.setattr(appmod, "_operation_read_only", lambda: read_only, raising=False)
+    monkeypatch.setattr(ops, "_LAST_ATTEMPT", {})
+    receipt = large_receipt()
+    receipt["result"]["body"]["rows"] *= 20
+    path = legacy_receipt(receipt)
+    raw = path.read_bytes()
+    # The synthetic disk starts at the given amount. Only a real decrease
+    # in stored receipt bytes can open the gate. No disk is actually filled.
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda p: SimpleNamespace(
+        free=free + len(raw) - path.stat().st_size, total=10_000_000_000))
+    return path, raw
+
+
+@pytest.mark.parametrize("asynchronous", [True, False])
+def test_capacity_at_65_5_mb_recovers_same_request_exactly_once(studio, monkeypatch, asynchronous):
+    client, root = studio
+    d, _, original = make_job(root)
+    monkeypatch.setenv("KEIZAI_OPENAI_API_KEY", "offline-key")
+    path, raw = pressure_setup(root, monkeypatch, 65_500_000)
+    assert store.storage_status(root)["level"] == "full"
+    mtime = path.stat().st_mtime_ns
+    calls = []
+
+    def generate(**kwargs):
+        calls.append(1)
+        assert store.storage_status(root)["level"] != "full"
+        (kwargs["output_dir"] / "two.png").write_bytes((d / "images" / "one.png").read_bytes())
+        return [{"success": True, "filename": "two.png"}]
+
+    monkeypatch.setattr(generator, "run_parallel_generation", generate)
+    body = {"request_id": "capacityrequest", "no": "1", "kind": "generate", "count": "1",
+            "revision": str(store.load_library(d)["revision"])}
+    headers = async_headers("capacity-operation-1", **{"X-Material-CSRF": "offline-token"})
+    if not asynchronous:
+        headers = {"X-Material-CSRF": "offline-token"}
+    for _ in range(2):
+        response = client.post("/api/material-jobs/sample/variant", data=body, headers=headers)
+        if asynchronous:
+            assert response.status_code == 202
+            _, state = wait(client, "capacity-operation-1")
+            assert state["result"]["status"] == 200
+        else:
+            assert response.status_code == 200
+    assert calls == [1]
+    assert storage._expand(json.loads(path.read_bytes()), path.stem) == raw
+    assert path.stat().st_mtime_ns == mtime
+    assert original in store.load_library(d)["candidates"]["1"]
+
+
+@pytest.mark.parametrize("reason", ["closed", "read_only", "busy", "unsaved", "no_space", "bad_csrf"])
+def test_pressure_never_bypasses_gates_or_sends_another_order(studio, monkeypatch, reason):
+    client, root = studio
+    d, _, _ = make_job(root)
+    path, raw = pressure_setup(root, monkeypatch, 28672 if reason == "no_space" else 65_500_000,
+                               ready=reason != "closed", read_only=reason == "read_only")
+    if reason == "busy":
+        ops._RUNNING[path.stem] = "variant"
+    if reason == "unsaved":
+        ops._UNSAVED[path.stem] = {}
+    monkeypatch.setattr(generator, "run_parallel_generation", lambda **kw: pytest.fail("no order"))
+    try:
+        response = client.post("/api/material-jobs/sample/variant",
+            data={"request_id": "blocked", "no": "1", "kind": "generate", "revision": "1"},
+            headers=async_headers("blocked-operation-1", **{"X-Material-CSRF":
+                                  "other" if reason == "bad_csrf" else "offline-token"}))
+        assert response.status_code == (403 if reason == "bad_csrf" else 507)
+        if reason != "no_space":
+            assert path.read_bytes() == raw
+        assert not store.load_library(d)["requests"]
+    finally:
+        ops._RUNNING.clear()
+        ops._UNSAVED.clear()
+
+
+def test_two_orders_recheck_space_after_one_compaction(studio, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    client, root = studio
+    make_job(root)
+    pressure_setup(root, monkeypatch, 65_500_000)
+    compact = storage.recover_space
+    observe = ops._recover_before_accept
+    inside, second = threading.Event(), threading.Event()
+    calls, started = [], []
+    def pause(*args):
+        calls.append(1)
+        inside.set()
+        assert second.wait(2)
+        return compact(*args)
+    def enter(module):
+        if inside.is_set():
+            second.set()
+        return observe(module)
+    def run(module, record, captured):
+        started.append(record["id"])
+        with ops._LOCK:
+            ops._RUNNING.pop(record["id"],None)
+    def post(number):
+        local = appmod.app.test_client()
+        with local.session_transaction() as session:
+            session["authenticated"] = True
+            session["material_csrf"] = "offline-token"
+        return local.post("/api/material-jobs/sample/variant",
+                          data={"request_id": "simultaneous"+number,"no":"1","kind":"generate"},
+                          headers=async_headers("capacity-operation-"+number, **{"X-Material-CSRF":"offline-token"}))
+    monkeypatch.setattr(storage,"recover_space",pause)
+    monkeypatch.setattr(ops,"_recover_before_accept",enter)
+    monkeypatch.setattr(ops,"_run",run)
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(post,"1")
+        assert inside.wait(2)
+        two = pool.submit(post,"2")
+        assert one.result().status_code == two.result().status_code == 202
+    settle()
+    assert calls == [1]
+    assert sorted(started) == ["capacity-operation-1","capacity-operation-2"]
+
+
+def test_pressure_stops_if_intake_closes_before_admission(studio, monkeypatch):
+    client, root = studio
+    d, _, _ = make_job(root)
+    path, raw = pressure_setup(root, monkeypatch, 65_500_000)
+    compact = storage.recover_space
+
+    def withdraw(*args):
+        saved = compact(*args)
+        appmod._deploy_guard.intake_open = lambda: False
+        return saved
+
+    monkeypatch.setattr(storage, "recover_space", withdraw)
+    monkeypatch.setattr(generator, "run_parallel_generation", lambda **kw: pytest.fail("no order"))
+    result = client.post("/api/material-jobs/sample/variant",
+                         data={"request_id": "capacityclosed", "no": "1", "kind": "generate"},
+                         headers=async_headers("capacity-operation-2", **{"X-Material-CSRF": "offline-token"}))
+    assert result.status_code == 507 and not store.load_library(d)["requests"]
+    assert store.storage_status(root)["level"] == "low"
+    assert storage._expand(json.loads(path.read_bytes()), path.stem) == raw
+
+
+def test_pressure_recompresses_large_v1_receipt_and_does_not_repeat(studio, monkeypatch):
+    _, root = studio
+    path, raw = pressure_setup(root, monkeypatch, 428 * 1024)
+    record = json.loads(raw)
+    # Make a current, already packed receipt with enough redundancy for level 6.
+    record["result"]["body"]["rows"] = [
+        {"n": i, "line": ("same " * 20) + str(i % 83)} for i in range(25000)]
+    raw = json.dumps(record).encode()
+    packed = storage.pack(raw, record, path.stem)
+    assert packed and len(packed) >= storage.MIN_SIZE
+    path.write_bytes(packed)
+    monkeypatch.setattr(storage.shutil, "disk_usage",
+                        lambda p: SimpleNamespace(free=428 * 1024, total=10_000_000_000))
+    ops._recover_before_accept(appmod)
+    assert path.stat().st_size < len(packed)
+    assert storage._expand(json.loads(path.read_bytes()), path.stem) == raw
+    monkeypatch.setattr(storage, "recover_space", lambda *args: pytest.fail("cooldown"))
+    ops._recover_before_accept(appmod)
+
+
 def test_pack_existing_preserves_bytes_mtime_status_and_expiration(studio, capsys):
     client, root = studio
     record = large_receipt()
