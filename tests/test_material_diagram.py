@@ -5,7 +5,14 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from test_channel_diagrams import set_home
 from test_materials import studio
+
+
+@pytest.fixture(autouse=True)
+def before_the_switch(monkeypatch):
+    """図解サービスを枠で表示する形。切り替えた後も、以前の回と、印を戻した時に使う。"""
+    set_home(monkeypatch, "zukai")
 
 
 def test_diagram_entry_is_scoped_and_creates_no_sentence_project(studio):
@@ -39,3 +46,19 @@ def test_requires_both_existing_access_and_known_routes(studio):
         s.clear()
     for view in ('', '/history', '/jobs/20261214_123456_ab12cd'):
         assert client.get('/materials/diagram' + view).status_code == 302
+
+
+def test_old_diagrams_still_open_after_the_switch(studio, monkeypatch):
+    """切り替えた後も、以前に図解スタジオで作った回は、同じ枠と同じリンクで開ける。おかしな番号は、入口を移した後も断る。"""
+    client, _, root = studio
+    set_home(monkeypatch, "materials")
+    before = list(root.rglob('*'))
+    for path in ('/history', '/history?card=Ab3dE6gH', '/jobs/20261214_143545_daa55e?photo=full', '?retry=20260924_120000'):
+        page = client.get('/materials/diagram' + path)
+        assert page.status_code == 200, path
+        assert 'data-src="https://zukai.apprendre.jp/materials/diagram' + path + '"' in page.text
+    for path in ('?card=not-valid', '?retry=../invalid'):
+        assert client.get('/materials/diagram' + path, follow_redirects=True).status_code in (400, 409), path
+    moved = client.get('/materials/diagram?origin=https://other.invalid&src=secret-data')
+    assert moved.status_code == 302 and moved.location == '/materials/diagram?channel=russia'
+    assert before == list(root.rglob('*'))

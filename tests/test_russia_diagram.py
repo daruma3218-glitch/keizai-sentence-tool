@@ -31,7 +31,7 @@ import russia_materials
 import subscription_runtime
 from channel_styles import resolve_style
 from image_files import STORAGE_FULL
-from test_channel_diagrams import isolate
+from test_channel_diagrams import isolate, set_home
 from test_materials import studio  # noqa: F401  土台（一時の保存先・ログイン）
 from zukai_port import picture
 
@@ -143,6 +143,7 @@ class Pictures:
 @pytest.fixture
 def russia(studio, monkeypatch):  # noqa: F811
     client, headers, root = studio
+    set_home(monkeypatch, "zukai")  # 切り替える前の形（印を戻した時も同じ）。切り替えた後は switched
     queue, ai, pictures, waits = isolate(monkeypatch), Ai(), Pictures(), []
     monkeypatch.setattr(subscription_runtime, "generate", ai)
     monkeypatch.setattr(rd, "image_client", pictures.client)
@@ -890,9 +891,22 @@ def test_a_changed_plan_is_not_drawn(russia):
 
 # ---- 入口と、始める前の守り ----
 
+def test_new_russian_diagrams_are_made_here(studio):  # noqa: F811
+    """2026-12-26 に切り替えた。設定のファイルの値そのものを見る（ほかの試験は、入・切を自分で決めて試す）。"""
+    client = studio[0]
+    assert app.get_channel("roshia")["diagram_home"] == "materials"
+    assert client.get("/version").json["material_studio"]["russia_diagrams_here"] is True
+    page = client.get("/materials/diagram", follow_redirects=True)
+    assert page.status_code == 200 and "<iframe" not in page.text and "図解の生成を開始" in page.text
+    # しばらくは並行：図解スタジオへの直接の入口を残し、1本の途中で替えないように書いておく
+    assert "図解スタジオで作りかけの動画は、続きも" in page.text
+    for url in ("/materials/diagram?channel=russia", "/materials?channel=russia", "/materials/guide?channel=russia"):
+        assert 'href="https://zukai.apprendre.jp/"' in client.get(url).text, url
+    assert "図解スタジオで作りかけの動画は" not in client.get("/materials/diagram?channel=economy").text
+
+
 def test_trial_entrance_does_not_change_what_staff_see(russia):
     client = russia.client
-    assert app.get_channel("roshia")["diagram_home"] == "zukai"  # 切り替えは、社長が決めた日に
     assert "<iframe" in client.get("/materials/diagram").text
     page = client.get("/materials/diagram?channel=russia&here=1")
     assert page.status_code == 200 and "<iframe" not in page.text and 'name="here" value="1"' in page.text
@@ -992,9 +1006,7 @@ def test_a_trial_can_go_on_to_its_next_chapter(switched):
 
 @pytest.mark.parametrize("value", ["", None, "Materials", "on", 1])
 def test_anything_but_the_exact_word_means_not_switched(russia, monkeypatch, value):
-    config = app.get_channel("roshia")
-    changed = dict(config, diagram_home=value)
-    monkeypatch.setattr(app, "get_channel", lambda name, real=app.get_channel: changed if name == "roshia" else real(name))
+    set_home(monkeypatch, value)
     assert not channel_diagrams.switched(app)
     assert "<iframe" in russia.client.get("/materials/diagram").text
     assert russia.client.get("/version").json["material_studio"]["russia_diagrams_here"] is False
@@ -1002,9 +1014,7 @@ def test_anything_but_the_exact_word_means_not_switched(russia, monkeypatch, val
 
 @pytest.fixture
 def switched(russia, monkeypatch):
-    config = dict(app.get_channel("roshia"), diagram_home="materials")
-    monkeypatch.setattr(app, "get_channel", lambda name, real=app.get_channel: config if name == "roshia" else real(name))
-    russia.config = config
+    russia.config = set_home(monkeypatch, "materials")
     return russia
 
 

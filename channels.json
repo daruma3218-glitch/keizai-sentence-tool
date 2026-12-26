@@ -93,8 +93,8 @@
       "id": "roshia",
       "name": "ロシア解体新書",
       "api_env_prefix": "ROSHIA",
-      "_diagram_home": "標準の図解モードを新しく作る場所。zukai＝図解スタジオ、materials＝素材スタジオ（同じ選び方・描き方＝russia_diagram.py）。切り替える前も、/materials/diagram?channel=russia&here=1 から素材スタジオで試せる",
-      "diagram_home": "zukai",
+      "_diagram_home": "標準の図解モードを新しく作る場所。zukai＝図解スタジオ、materials＝素材スタジオ（同じ選び方・描き方＝russia_diagram.py）。2026-12-26 に materials へ切り替えた（社長）。戻す時は zukai にするだけ。図解スタジオも、しばらく単体で使える",
+      "diagram_home": "materials",
       "defaults": {
         "provider": "nanobanana",
         "openai_quality": "medium",

@@ -56,8 +56,16 @@ def test_home_and_setup(studio, channel, monkeypatch):
     assert not list((root / "output").iterdir())
 
 
+def set_home(monkeypatch, value):
+    """ロシアの標準の図解を作る場所を、この試験の間だけ決める（"zukai"＝図解スタジオ・"materials"＝素材スタジオ）。"""
+    config = dict(app.get_channel("roshia"), diagram_home=value)
+    monkeypatch.setattr(app, "get_channel", lambda name, real=app.get_channel: config if name == "roshia" else real(name))
+    return config
+
+
 def test_wrong_channel_style_and_credentials_never_fall_back(studio, monkeypatch):
     client, headers, root = studio
+    set_home(monkeypatch, "zukai")  # 切の時は、ロシアの標準の図解を素材スタジオで作らせない
     queue = isolate(monkeypatch)
     monkeypatch.delenv("CHINA_OPENAI_API_KEY")
     monkeypatch.setenv("OPENAI_API_KEY", "fake-common")

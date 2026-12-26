@@ -12,6 +12,7 @@
     {% else %}<a class="button" href="/materials/diagram/history?{{ query }}">過去の図解を編集</a>{% endif %}
   </header>
   {% if not history_only %}
+  {% if engine and not trial and not project %}<p class="hint">図解スタジオで作りかけの動画は、続きも<a href="https://zukai.apprendre.jp/" target="_blank" rel="noopener">図解スタジオ ↗</a>で作ってください。図解スタジオも、しばらくは今までどおり使えます。</p>{% endif %}
   <form id="diagram-form" class="panel" enctype="multipart/form-data" data-limit="{{ maximum }}" onsubmit="return false">
     <input type="hidden" name="studio_mode" value="diagram">
     <input type="hidden" name="channel_id" value="{{ ch.source_id }}">
