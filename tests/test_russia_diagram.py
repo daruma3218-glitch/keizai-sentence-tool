@@ -761,7 +761,12 @@ def test_a_restart_while_drawing_the_rest_never_unfinishes_the_run(switched, mon
     if case == "goes on":
         assert done == [(d.name, "resumed")] and saved(d, "job.json")["status"] == "queued"
         russia.work()
-        assert whole(d, 4) and "続きを自動で始めました" in russia.notices[0][1]
+        assert whole(d, 4) and not russia.notices
+        assert "続きを自動で始めました" in (d / "logs.json").read_text(encoding="utf-8")
+        before = (d / "job.json").read_bytes(), len(russia.pictures.calls)
+        assert restart_followup.follow_up(app, sleep=lambda seconds: None) == []
+        assert before == ((d / "job.json").read_bytes(), len(russia.pictures.calls))
+        assert not russia.notices and not russia.queue
         return
     message = whole(d, 2)
     if case == "told to stop":

@@ -126,6 +126,8 @@ def test_no_blind_repetition_or_publishing_foreign_copy(studio, monkeypatch, mod
                                              (28 * 1024, "upload", 1)])
 def test_tiny_space_try_small_first_and_check_all_bytes(studio, monkeypatch, free, kind, scratch):
     # Enough completed receipts is a condition, not an assertion about the original incidents.
+    # Separate the byte budget from the real build host's CPU speed. Deadline is tested below.
+    monkeypatch.setattr(storage, "time", SimpleNamespace(monotonic=lambda: 0))
     client, root = studio
     d, _, original = make_job(root)
     choose(d, original)
@@ -186,6 +188,33 @@ def test_tiny_space_try_small_first_and_check_all_bytes(studio, monkeypatch, fre
         if path.stem in order:
             raw = storage._expand(json.loads(raw), path.stem)
         assert hashlib.sha256(raw).digest() == fingerprint
+
+
+@pytest.mark.parametrize("expired", [True, False])
+def test_full_disk_deadline_stops_before_next_file(studio, monkeypatch, expired):
+    _, root = studio
+    files = [legacy_receipt(large_receipt(f"deadline-receipt-{i}")) for i in range(2)]
+    originals = {p: p.read_bytes() for p in files}
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda p: SimpleNamespace(free=28 * 1024))
+    processed = []
+    compact = storage._compact_one
+
+    def record(path, *args, **kwargs):
+        result = compact(path, *args, **kwargs)
+        assert result
+        processed.append(path)
+        return result
+
+    monkeypatch.setattr(storage, "_compact_one", record)
+    monkeypatch.setattr(storage, "time", SimpleNamespace(monotonic=lambda: 1.6 if expired and processed else 0))
+    assert storage.recover_space(files[0].parent, ops.OPERATION_ID, lambda: False, ops._LOCK,
+                                 lambda k: False, store.MIN_VARIANT_FREE) > 0
+    assert len(processed) == (1 if expired else 2)
+    for path in files:
+        raw = path.read_bytes()
+        if path in processed:
+            raw = storage._expand(json.loads(raw), path.stem)
+        assert raw == originals[path]
 
 
 def test_automatic_resume_recovers_space_and_does_not_notify_on_success(isolated, monkeypatch):

@@ -13,7 +13,7 @@ TESTS = ["production_history", "material_vault", "material_space", "migration_en
          # Cloudflare の証明を毎回要求し、旧入口・旧セッションの迂回を拒否
          "cloudflare_access",
          # 2026-10-14 時間のかかる4つの操作を「受け付け → 問い合わせ」で（新しい入口は応答を約100秒しか待たない）
-         "studio_operations",
+         "studio_operations", "entry_recovery", "pressure_resume", "resume_coverage",
          # 2026-10-14 地名が出るだけで地図にしない（図解スタジオと同じ判断）
          "map_fit",
          # 2026-10-14 章の先頭・素材なしの後で、存在しない画像を継続しない
