@@ -178,3 +178,30 @@ test('前回の画像の指示は、押した時だけ入れる。まとめて�
   assert.equal(diagram({answers: []}).lastHint.hidden, true);
   assert.match(read('templates/upload.html'), /'sozai\.lastInstructions\.v1\.'/);
 });
+
+test('生成設定へ移った直後の同じ位置への連打で、生成や設定変更をしない', () => {
+  const source = read('templates/upload.html');
+  const move = source.match(/    const checkOptions = [\s\S]*?options\.scrollIntoView\([^\n]+\r?\n    \}\);/)[0];
+  const doc = new EventTarget();
+  let jump, release, moved = 0;
+  doc.getElementById = id => id === 'checkOptions'
+    ? {addEventListener(type, fn) { assert.equal(type, 'click'); jump = fn; }}
+    : {focus() {}, scrollIntoView() { moved++; }};
+  vm.runInNewContext(move, {document: doc, AbortController, setTimeout(fn) { release = fn; }});
+  const point = {detail:1, clientX:276, clientY:580, button:0};
+  const allowed = (type, opts = {}) => doc.dispatchEvent(Object.assign(new Event(type, {cancelable:true}), point, opts));
+  jump(point);
+  assert.equal(moved, 1);
+  for (const type of ['pointerdown','mousedown','click','dblclick']) {
+    assert.equal(allowed(type, {clientX:278, clientY:582}), false);
+  }
+  release();
+  assert.equal(allowed('click'), true);
+  for (const change of [{detail:0}, {clientX:120}, {button:2}]) {
+    jump(point);
+    assert.equal(allowed('click', change), true);
+    assert.equal(allowed('click'), true);
+  }
+  jump({detail:0});
+  assert.equal(allowed('click'), true);
+});
