@@ -648,6 +648,14 @@ def test_a_scene_made_by_hand_is_not_bought_again(russia, monkeypatch):
     assert [len(store.load_library(d)["candidates"][no]) for no in "12"] == [1, 1]
 
 
+def wait_until(ready, seconds=10):
+    """別の流れが付ける記録を待つ。混んだ機械でも、順番の前後で落ちないように。"""
+    end = time.monotonic() + seconds
+    while not ready():
+        assert time.monotonic() < end, "記録が付かないまま時間切れ"
+        time.sleep(0.01)
+
+
 def test_the_second_design_is_drawn_after_the_server_stopped_between_the_two(russia, monkeypatch):
     """2案とも描けなかった場面を描き直す途中で落ちた時。素材選びが取り込んだ1案目を「人が作った物」と見て、2案目を飛ばしていた。"""
     import deploy_guard
@@ -659,6 +667,7 @@ def test_the_second_design_is_drawn_after_the_server_stopped_between_the_two(rus
 
     def stop_before_the_second(call):
         if russia.pictures.calls:
+            wait_until(lambda: store.source_rows(d)[0].get("diagram_variants"))  # 1案目の記録は、描く流れとは別に付く
             assert russia.post(d, "sync").status_code == 200  # 作っている途中に開いた素材選び
             raise KeyboardInterrupt
     russia.pictures.before = stop_before_the_second
