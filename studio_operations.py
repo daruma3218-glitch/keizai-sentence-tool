@@ -251,6 +251,8 @@ def start(module, request, kind, parts):
                   "owner": job_recovery.runtime_owner(), "started_at": _now()}
         if kind != "scene_fix":
             record["job_id"] = parts[0]
+        else:
+            record["channel_id"] = request.form.get("channel_id", "")[:40]  # 結果を見てよい人を確かめるため
         if kind == "regenerate":
             record["no"] = int(parts[1])
         if kind == "variant" and store.ID.fullmatch(variant_request_id):
@@ -332,6 +334,14 @@ def _interrupt_if_abandoned(module, op_id):
             logging.error("Could not save an interrupted studio operation")
     _cleanup(module, record)
     return record
+
+
+def record(module, op_id):
+    """控えてある記録。受け付けた直後でまだ無い時は None。"""
+    with _LOCK:
+        found = _UNSAVED.get(op_id)
+    found = _read(module, op_id) if found is None else found
+    return found if isinstance(found, dict) else None
 
 
 def status(module, op_id):

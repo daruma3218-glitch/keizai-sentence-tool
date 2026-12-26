@@ -1,6 +1,7 @@
 """Read-only index of studio projects and pre-existing sentence jobs."""
 from datetime import datetime, timedelta, timezone
 
+import channel_access
 import channel_diagrams
 import material_store as store
 import production_history
@@ -98,6 +99,8 @@ def index(module, channel_id, trials=False):
             continue
         if not (state or manifest or context):
             issues.add(str(folder))
+            continue
+        if not channel_access.may_job(module, folder.name):  # 記録のチャンネルが食い違う回
             continue
         library_path = folder / "material_library.json"
         library = _read(library_path, issues)

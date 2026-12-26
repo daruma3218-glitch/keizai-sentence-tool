@@ -7,6 +7,8 @@
   let previous = JSON.parse(document.getElementById('queue-initial').textContent);
   let timer, inFlight = false, signedOut = false, wasActive = null;
   const link = job => '/progress/' + encodeURIComponent(job.id);
+  // 受け持ちの外の回は、題を伏せて順番だけを見せる。開けないので、リンクにしない
+  const href = job => job.locked ? '' : ' href="' + link(job) + '"';
   const meta = job => [job.channel, job.creator ? '依頼者（入力名）：' + job.creator : '', job.started ? job.started + ' 受付（日本時間）' : ''].filter(Boolean).map(esc).join(' · ');
   // 「途中で止まったままの回」：もう作らない回は、この画面（ブラウザー）の一覧から外せる
   const HIDDEN = 'studio-stopped-hidden';
@@ -56,13 +58,13 @@
     document.getElementById('queue-other').textContent = '素材の手直し・追加：' + (board.other_operations || 0) + ' 件処理中（一括生成とは別）';
     const running = board.running;
     const percent = Math.min(100, Math.max(0, Number(running?.percent) || 0));
-    content.innerHTML = (running ? '<a class="queue-running" data-tone="working" href="' + link(running) + '"><div class="queue-job-title">' +
+    content.innerHTML = (running ? '<a class="queue-running" data-tone="working"' + href(running) + '><div class="queue-job-title">' +
       status.html('running') + '<strong>' + esc(running.title) + '</strong><span class="hint">' + meta(running) + '</span></div>' +
-      '<div class="queue-progress"><strong>' + percent + '%</strong><div class="queue-track"><span style="width:' + percent + '%"></span></div><span>詳しい進捗 →</span></div>' +
+      '<div class="queue-progress"><strong>' + percent + '%</strong><div class="queue-track"><span style="width:' + percent + '%"></span></div>' + (running.locked ? '' : '<span>詳しい進捗 →</span>') + '</div>' +
       (running.message ? '<p class="queue-message">' + esc(running.message) + '</p>' : '') + '</a>' :
       '<p class="queue-empty">' + (board.waiting.length ? '順番に開始する準備をしています。' : '現在、原稿からの一括生成はありません。') + '</p>') +
       (board.waiting.length ? '<div class="queue-list-heading"><strong>順番待ち ' + board.waiting.length + ' 件</strong><span class="hint">次に始まる順</span></div><ol class="queue-waiting">' + board.waiting.map((job, index) =>
-        '<li data-tone="queued"><span class="queue-position">' + (index + 1) + '</span><a href="' + link(job) + '"><strong>' + esc(job.title) + '</strong><span>' + meta(job) + '</span></a>' + status.html('queued', index === 0 ? '次に開始' : '順番待ち') + '</li>'
+        '<li data-tone="queued"><span class="queue-position">' + (index + 1) + '</span><a' + href(job) + '><strong>' + esc(job.title) + '</strong><span>' + meta(job) + '</span></a>' + status.html('queued', index === 0 ? '次に開始' : '順番待ち') + '</li>'
       ).join('') + '</ol>' : '');
   }
   async function finished(job) {
@@ -89,7 +91,7 @@
       const board = response.body;
       if (!Array.isArray(board.waiting) || !Object.hasOwn(board, 'running')) throw new Error('状況を確認できません。最後の表示を保持しています。');
       render(board);
-      if (previous.running && previous.running.id !== board.running?.id && !board.waiting.some(job => job.id === previous.running.id)) await finished(previous.running);
+      if (previous.running && !previous.running.locked && previous.running.id !== board.running?.id && !board.waiting.some(job => job.id === previous.running.id)) await finished(previous.running);
       previous = board;
       freshness.textContent = new Date().toLocaleTimeString('ja-JP', {hour12:false}) + ' 更新 · 5秒ごとに更新';
       freshness.removeAttribute('data-tone');

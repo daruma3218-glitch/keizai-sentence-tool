@@ -54,7 +54,7 @@
     <div class="diagram-count"><label for="diagram-count">図にする箇所</label><input type="number" id="diagram-count" name="target_count" min="1" max="{{ maximum }}" value="{{ before.places or initial }}" required> か所以内</div>
     <div class="diagram-check"><strong id="estimate" aria-live="polite"></strong>
       <p class="hint">画像AIの生成には利用料がかかります。実データの地図は1案で、画像生成料はかかりません。候補を含めてこの回は最大{{ maximum }}枚です。</p>
-      {% if engine and (board.running or board.waiting) %}<p class="info" role="status">{% if board.running %}いま「{{ board.running.title }}」（{{ board.running.channel }}）を作っています。{% endif %}開始を押すと順番待ちに入り、前の{{ (1 if board.running else 0) + board.waiting|length }}件が終わりしだい、自動で始まります。</p>{% endif %}
+      {% if engine and (board.running or board.waiting) %}<p class="info" role="status">{% if board.running %}いま{% if board.running.locked %}{{ board.running.title }}{% else %}「{{ board.running.title }}」（{{ board.running.channel }}）{% endif %}を作っています。{% endif %}開始を押すと順番待ちに入り、前の{{ (1 if board.running else 0) + board.waiting|length }}件が終わりしだい、自動で始まります。</p>{% endif %}
       <p id="diagram-error" class="info" role="alert" hidden></p>
       <button class="button dark wide" type="submit" {% if unavailable or not board.accepting %}disabled{% endif %}>図解の生成を開始</button>
       {% if not board.accepting %}<p class="hint">サーバー更新後に再読み込みしてください。</p>{% endif %}

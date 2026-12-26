@@ -74,10 +74,10 @@ def test_queue_is_released_if_display_of_next_job_fails(isolated, monkeypatch):
 
 def test_done_message_counts_flagged_images_and_mentions_next_job():
     state = {"status": "completed", "title": "ステルス値上げ", "creator": "新居",
-             "generated": 38, "total_sentences": 45}
+             "generated": 38, "total_sentences": 45, "channel_id": "keizai"}
     rows = [{"verify_issue": True}, {"verify_issue": False}, {"verify_issue": True}]
     body = appmod._job_done_message("20260928_100000", state, rows,
-                                    {"title": "ルノアール", "creator": "安福"})
+                                    {"title": "ルノアール", "creator": "安福", "channel": appmod.get_channel("keizai")["name"]})
     assert "「ステルス値上げ」ができました（新居さん）" in body
     assert "画像 38 枚（全 45 文）・要確認⚠ 2 枚" in body
     assert "/progress/20260928_100000" in body

@@ -261,8 +261,9 @@ def start(module, read_only):
     return thread
 
 
-def stopped_jobs(module, clock=time.time):
-    """ホームに出す「途中で止まったままの回」（新しい順）。人が止めた回・完成した回・直しただけの回は入らない。"""
+def stopped_jobs(module, clock=time.time, visible=lambda job_id: True):
+    """ホームに出す「途中で止まったままの回」（新しい順）。人が止めた回・完成した回・直しただけの回は入らない。
+    visible は、開いている人に見せてよい回か（5件に絞る前に確かめる）。"""
     with _cache_lock:
         key = str(module.OUTPUT_DIR)
         if _cache["key"] != key or not 0 <= clock() - _cache["at"] < STOPPED_CACHE:
@@ -281,4 +282,4 @@ def stopped_jobs(module, clock=time.time):
             _cache.update(at=clock(), key=key, rows=rows)
         rows = list(_cache["rows"])
     # 控えを作った後に再開・削除された回は出さない
-    return [row for row in rows if module._get_job_state(row["id"]).get("status") in STOPPED][:5]
+    return [row for row in rows if module._get_job_state(row["id"]).get("status") in STOPPED and visible(row["id"])][:5]

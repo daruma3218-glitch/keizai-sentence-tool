@@ -67,12 +67,12 @@
         <div id="generationBoard" class="mb-5 p-4 bg-blue-50 border border-blue-200 rounded-xl text-sm">
           {% if board.running %}
           <p class="font-semibold text-blue-900">
-            いま作成中：<a class="underline" href="/progress/{{ board.running.id }}">「{{ board.running.title }}」</a>
-            （{{ board.running.channel }}{% if board.running.creator %}・{{ board.running.creator }}さん{% endif %}・{{ board.running.percent }}%・{{ board.running.started }}開始）
+            いま作成中：{% if board.running.locked %}{{ board.running.title }}{% else %}<a class="underline" href="/progress/{{ board.running.id }}">「{{ board.running.title }}」</a>{% endif %}
+            （{% if not board.running.locked %}{{ board.running.channel }}{% if board.running.creator %}・{{ board.running.creator }}さん{% endif %}・{% endif %}{{ board.running.percent }}%・{{ board.running.started }}開始）
           </p>
           {% endif %}
           {% for w in board.waiting %}
-          <p class="text-blue-800 mt-1">順番待ち {{ loop.index }}：「{{ w.title }}」（{{ w.channel }}{% if w.creator %}・{{ w.creator }}さん{% endif %}）</p>
+          <p class="text-blue-800 mt-1">順番待ち {{ loop.index }}：{% if w.locked %}{{ w.title }}{% else %}「{{ w.title }}」（{{ w.channel }}{% if w.creator %}・{{ w.creator }}さん{% endif %}）{% endif %}</p>
           {% endfor %}
           <p class="text-xs text-blue-700 mt-2">生成は1回ずつ順番に進みます。いま作ると順番待ちに入り、前の回が終わりしだい自動で始まります（1枚の作り直しは待たずにできます）。</p>
         </div>

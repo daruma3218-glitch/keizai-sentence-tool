@@ -1,0 +1,10 @@
+{% extends "material_base.html" %}
+{% block title %}開けないページ｜素材スタジオ{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>このページは開けません</h1>
+  <p style="margin:10px 0 18px">素材スタジオで使えるのは「{{ names }}」です。</p>
+  <p><a class="button dark" href="/materials?channel={{ home }}">{{ names }}を開く</a></p>
+  <p class="hint" style="margin-bottom:0">ほかのチャンネルも使う必要がある時は、管理者にお知らせください。</p>
+</section>
+{% endblock %}

@@ -21,6 +21,7 @@ from PIL import Image, ImageOps
 import material_autoreview
 import material_citations
 import material_store as store
+import channel_access
 import cloudflare_access
 import trello_source as trello_source_reader
 import material_comments
@@ -194,7 +195,9 @@ def register(module):
         guard = getattr(module, "_deploy_guard", None)
         with store.LOCK:
             count = image_activity["count"]
-        return {**module.generation_board(), "stopped": restart_followup.stopped_jobs(module),
+        stopped = [dict(row, message=channel_access.plain(row.get("message", "")))
+                   for row in restart_followup.stopped_jobs(module, visible=lambda job_id: channel_access.may_job(module, job_id))]
+        return {**module.generation_board(), "stopped": stopped,
                 "other_operations": count, "storage": store.storage_status(module.OUTPUT_ROOT),
                 "accepting": guard.intake_open() if guard else True}
 
@@ -230,6 +233,8 @@ def register(module):
     def channels():
         result = []
         for ch in store.CHANNELS.values():
+            if not channel_access.may(ch["id"]):
+                continue
             config = profile(ch["id"])
             keys = module.resolve_channel_keys(config)
             result.append({**ch, "ready": bool(keys["openai"] or keys["gemini"]),
@@ -352,7 +357,7 @@ def register(module):
         progress = []
         for job_id in p["jobs"]:
             d = module._safe_job_dir(job_id)
-            if d and d.is_dir() and not production_history.retired(d):
+            if d and d.is_dir() and not production_history.retired(d) and channel_access.may_job(module, job_id):
                 h = store.handoff(d, verify=False)
                 progress.append({k: h[k] for k in ("context", "status", "ready_for_editing",
                                                   "material_revision", "source_job_status", "missing", "cost")})

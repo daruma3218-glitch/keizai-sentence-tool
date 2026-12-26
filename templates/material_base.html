@@ -15,7 +15,7 @@
 </head>
 <body>
   <a class="skip-link" href="#studio-main">本文へ移動</a>
-  <header class="studio-header"><a class="brand" href="/materials"><img src="/static/brand/favicon.svg?v=20261016" width="36" height="36" alt="" style="flex-shrink:0">素材スタジオ</a><span class="header-note">原稿から、使う素材まで。</span><nav class="header-links" aria-label="共通メニュー">{% include '_hub_link.html' %}<a class="quiet-link" href="/settings/api-usage">利用状況</a><a class="quiet-link" href="/">従来の制作画面・履歴</a><a class="quiet-link" href="/logout">ログアウト</a></nav></header>
+  <header class="studio-header"><a class="brand" href="/materials"><img src="/static/brand/favicon.svg?v=20261016" width="36" height="36" alt="" style="flex-shrink:0">素材スタジオ</a><span class="header-note">原稿から、使う素材まで。</span><nav class="header-links" aria-label="共通メニュー">{% include '_hub_link.html' %}{% if own_channels() is none %}<a class="quiet-link" href="/settings/api-usage">利用状況</a>{% endif %}<a class="quiet-link" href="/">従来の制作画面・履歴</a><a class="quiet-link" href="/logout">ログアウト</a></nav></header>
   {% set capacity = board.storage if board is defined else storage %}
   {% if capacity is defined %}
   <div id="storage-notice" role="status" aria-live="polite" data-level="{{ capacity.level }}"{% if not capacity.message %} hidden{% endif %}>{{ capacity.message }}</div>

@@ -40,6 +40,7 @@ from utils import decode_text, load_env, load_json, SNAPSHOT_IO_LOCK
 from safe_paths import job_directory, contained_path
 from safe_images import open_image
 from PIL import __version__ as PILLOW_VERSION
+import channel_access
 import cloudflare_access
 import image_errors
 import material_store
@@ -200,6 +201,15 @@ def accept_cloudflare_access():
 
 
 @app.before_request
+def keep_to_own_channels():
+    """受け持ちのチャンネルだけに絞られた人を、ほかのチャンネルの画面・絵・操作に入れない（2026-12-26）。"""
+    return channel_access.guard(sys.modules[__name__])
+
+
+app.jinja_env.globals["own_channels"] = channel_access.own
+
+
+@app.before_request
 def validate_job_path():
     job_id = (request.view_args or {}).get("job_id")
     if job_id is not None and _safe_job_dir(job_id) is None:
@@ -229,7 +239,8 @@ def login_required(f):
 
 
 import production_history
-production_history.install(app, login_required, lambda: OUTPUT_DIR, diagram=False)
+production_history.install(app, login_required, lambda: OUTPUT_DIR, diagram=False,
+                           visible=lambda job_id: channel_access.may_job(sys.modules[__name__], job_id))
 
 
 @app.route("/settings/api-usage")
@@ -331,6 +342,8 @@ def version():
         "output_storage_mode": OUTPUT_STORAGE_MODE,
         # 画像の保存先の空き。数字だけ（いっぱいになって止まる前に気づくため）
         "image_storage": material_store.storage_space(OUTPUT_ROOT),
+        # 受け持ちのチャンネルだけに絞っている人の数（読めない時は None）。だれかは返さない（2026-12-26）
+        "channel_limited_people": channel_access.count(OUTPUT_ROOT),
         # 完了の知らせ（Chatwork）を送れる状態か。真偽値だけ・鍵の値は返さない（2026-11-20）
         "job_notice_ready": bool(_notice_token()),
         "output_is_persistent": OUTPUT_IS_PERSISTENT,
@@ -488,10 +501,14 @@ def generation_board() -> dict:
         st = _get_job_state(job_id) if job_id else {}
         channel = get_channel(st.get("channel_id", "")) if st else {}
         trial = channel_diagrams.trial(st)  # 試しの回の題と名前は、ほかの人の画面にも知らせにも出さない
+        if st and not channel_access.may(st.get("channel_id", "")):
+            # 順番が分かるように、件数と進み具合だけを見せる
+            return {"id": job_id, "title": channel_access.OTHER, "locked": True, "trial": True, "creator": "", "channel": "", "message": "",
+                    "percent": st.get("percent", 0), "started": _job_started_jst(job_id), "status": st.get("status", "unknown")}
         return {"id": job_id, "title": "試しの回" if trial else _shown_title(st, "（題を分析中）"), "trial": trial,
                 "creator": "" if trial else st.get("creator", ""), "channel": channel.get("name", ""),
                 "percent": st.get("percent", 0), "started": _job_started_jst(job_id),
-                "status": st.get("status", "unknown"), "message": st.get("message", "")}
+                "status": st.get("status", "unknown"), "message": channel_access.plain(st.get("message", ""))}
     return {"running": brief(running) if running else None, "waiting": [brief(j) for j in waiting]}
 
 
@@ -635,7 +652,9 @@ def _job_done_message(job_id: str, state: dict, rows: list, next_job: Optional[d
     else:
         body = (f"[info][title]🤖 素材スタジオ：「{title}」が途中で止まりました{creator}[/title]"
                 f"{str(state.get('message') or '')[:200]}\n画面の「残りの生成を再開」から続きを作れます。\n{url}")
-    if next_job and not next_job.get("trial"):
+    if next_job and not next_job.get("trial") and next_job.get("channel") != get_channel(state.get("channel_id", "")).get("name"):
+        body += "\n続けて、順番待ちの次の回を始めます。"  # ほかのチャンネルの部屋に、題と名前を出さない
+    elif next_job and not next_job.get("trial"):
         who = f"（{next_job['creator']}さん）" if next_job.get("creator") else ""
         body += f"\n続けて順番待ちの「{next_job['title']}」{who}を始めます。"
     return body + "[/info]"
@@ -886,7 +905,8 @@ def index():
             if manifest.get("tool") == "scene_fix" or d.name.startswith("scene_fix_"):
                 continue
             ch_id = manifest.get("channel_id", job_state.get("channel_id", ""))
-            if selected_channel and ch_id != selected_channel or channel_diagrams.trial(job_state):
+            if (selected_channel and ch_id != selected_channel or channel_diagrams.trial(job_state)
+                    or not channel_access.may_job(sys.modules[__name__], d.name)):
                 continue
             past_jobs.append({
                 "id": d.name,
@@ -901,7 +921,7 @@ def index():
                              and job_state.get("status") in {"error", "failed", "interrupted", "cancelled"},
             })
     # 各チャンネルのキー設定状況（UI 表示用）
-    channels = load_channels()
+    channels = [c for c in load_channels() if channel_access.may(c["id"])]
     for c in channels:
         if selected_project and c["id"] == selected_channel:
             c["defaults"] = selected_project["profile"]
@@ -1099,7 +1119,7 @@ def _scene_fix_character_ref(defaults: dict, route: str) -> Optional[str]:
 @app.route("/scene-fix")
 @login_required
 def scene_fix_page():
-    channels = load_channels()
+    channels = [c for c in load_channels() if channel_access.may(c["id"])]
     selected_channel = request.args.get("channel_id", "")
     if selected_channel and not any(c.get("id") == selected_channel for c in channels):
         return "チャンネルが見つかりません", 400
@@ -1555,6 +1575,8 @@ def start_job():
         if known and not (OUTPUT_DIR / known).is_dir():
             _STARTED.pop(key, None)  # 始めた後に消した回。もう無い回を開かず、新しく始める
             known = ""
+        if known and not channel_access.may_job(sys.modules[__name__], known):
+            return jsonify(error="画面を読み込み直してから、もう一度押してください。"), 409
         if known:
             return jsonify(job_id=known, redirect=f"/progress/{known}", repeated=True)
         if key in _STARTED:
@@ -2139,6 +2161,8 @@ def api_status(job_id):
         return jsonify({"status": "not_found"}), 404
     from image_memory import effective_concurrency
     response = dict(state)
+    if "message" in response:
+        response["message"] = channel_access.plain(response["message"])
     if state.get("concurrency"):
         response["effective_concurrency"] = effective_concurrency(state["concurrency"], state.get("provider", "gpt-image"))
     if state.get("status") == "interrupted":
@@ -2309,7 +2333,9 @@ def serve_thumb(job_id, filename):
             tmp.replace(dst)
     except Exception:
         return send_from_directory(str(images_dir), src.name)  # 縮小に失敗しても原寸で見せる
-    return send_file(str(dst), mimetype="image/jpeg", max_age=300)
+    response = send_file(str(dst), mimetype="image/jpeg", max_age=300)
+    response.cache_control.public, response.cache_control.private = None, True  # 途中の Cloudflare に控えさせない（見てよい人を毎回確かめる）
+    return response
 
 
 @app.route("/compare")
@@ -2345,7 +2371,8 @@ def compare_jobs():
                 continue
             m = load_json(d / "manifest.json", {})
             s = load_json(d / "job.json", {})
-            if not m and not s or channel_diagrams.trial(s) or channel_diagrams.trial(m):
+            if (not m and not s or channel_diagrams.trial(s) or channel_diagrams.trial(m)
+                    or not channel_access.may_job(sys.modules[__name__], d.name)):
                 continue
             recent.append({"id": d.name, "title": m.get("title") or s.get("title") or d.name,
                            "channel": m.get("channel_id") or s.get("channel_id") or ""})
@@ -3384,6 +3411,9 @@ def serve_results(job_id, filename):
     path = contained_path(result_dir, filename) if result_dir else None
     if path is None or not path.is_file():
         return "結果が見つかりません", 404
+    inside = path.resolve().relative_to(result_dir.resolve()).as_posix()
+    if channel_access.own() is not None and not (inside in {"result.html", "sources.html"} or inside.startswith("images/")):
+        return "結果が見つかりません", 404  # 記録の中には、順番待ちの時に作っていたほかの回の題が残ることがある
     return send_from_directory(str(result_dir), filename)
 
 

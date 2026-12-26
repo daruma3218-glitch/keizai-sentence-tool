@@ -558,7 +558,7 @@ def details(d, diagram):
     return groups
 
 
-def install(app, login_required, output_dir, *, diagram):
+def install(app, login_required, output_dir, *, diagram, visible=lambda job_id: True):
     from flask import abort, jsonify, redirect, render_template, request, session
 
     @app.before_request
@@ -584,7 +584,7 @@ def install(app, login_required, output_dir, *, diagram):
         entries, skipped = [], 0
         for d in folders(output_dir()):
             try:
-                if not on_trial(d):
+                if visible(d.name) and not on_trial(d):
                     entries.append(header(d, diagram))
             except (TypeError, ValueError, AttributeError, OSError):
                 skipped += 1
