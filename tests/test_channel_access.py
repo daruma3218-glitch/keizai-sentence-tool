@@ -86,6 +86,18 @@ def paths(job_id, project_id):
                 yield path, method
 
 
+@pytest.mark.parametrize("who", [EDITOR, STAFF])
+def test_help_opens_a_fixed_tutorial_without_a_job_or_channel(studio, who):
+    for path in ("/materials?channel=russia", "/materials/jobs/" + OURS):
+        response = studio(path, who=who)
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        link = re.search(r'<a class="studio-howto"[^>]+>.*?</a>', html, re.S)
+        assert link and "使い方" in link[0]
+        assert 'href="https://keizai-sentence-tool-kouta.onrender.com/howto"' in link[0]
+        assert 'target="_blank"' in link[0] and 'rel="noopener noreferrer"' in link[0]
+
+
 def test_every_numbered_entry_of_another_channel_is_refused(studio):
     checked = list(paths(THEIRS, studio.theirs))
     assert len(checked) > 45

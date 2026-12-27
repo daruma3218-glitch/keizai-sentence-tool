@@ -3,7 +3,8 @@
 スタッフ用URLは `https://sozai.apprendre.jp/materials`（素材スタジオ）。Renderの表示・通知名は `sozai-studio`（2026-10-14変更・旧 `sentence-studio`）。サーバーの契約アカウント名に依存しない入口を使用する。
 
 - 対象サービスIDは `srv-daq9ags9v7es73catk50`。名称変更でサービスを新設・停止していない。
-- `sentence.apprendre.jp` とonrender.comの旧画面は新URLへ転送する（2026-10-19）。旧パスワードの送信・旧セッションだけのAPI利用は401。すべての画面・APIでCloudflareの署名・発行元・宛先・期限を毎回検証する。
+- `sentence.apprendre.jp` とonrender.comの旧画面は新URLへ転送する（2026-10-19）。旧パスワードの送信・旧セッションだけのAPI利用は401。すべての制作画面・APIでCloudflareの署名・発行元・宛先・期限を毎回検証する。
+- 画像担当向け教材の共有先は `https://keizai-sentence-tool-kouta.onrender.com/howto`。`material_tutorial.FILES` に列挙した固定ページ・表示部品・動画・PDF・練習版の GET/HEAD のみログイン不要。URLを転送された人も見られるため、架空の例と公開を確認した素材だけを置く。制作画面・会員情報・APIとは接続しない。操作の変更時は動画の時刻、PDFのページ、練習の開始位置、共有済みの `#append` などのリンクを合わせて確認する。
 - 機械の稼働版確認は `https://keizai-sentence-tool-kouta.onrender.com/version`。新しい人向けURLはCloudflare Accessの認証があるため、匿名の監視には使わない。
 - Renderの既定ホスト自体は無効化しない。GET/HEADの`/version`と署名必須の更新制御`/_ops/deploy/drain`を維持する。本番判定はRender標準の`RENDER_SERVICE_ID`で、AUD設定漏れも拒否する。
 - リポジトリ名、Renderの内部ホスト名・`RENDER_SERVICE_NAME`、`/version` の `service`、書き出しの `source_tool=sentence` は既存連携の識別子として保持する。現在の画面名・通知名とは区別する。

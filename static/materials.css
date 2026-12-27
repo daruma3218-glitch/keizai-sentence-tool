@@ -425,3 +425,12 @@ body:has(dialog[open]){overflow:hidden}
 #export-numbers label{display:inline;margin-right:9px;font-weight:700}
 #export-numbers input{width:8em;font-size:16px}
 #export-numbers .hint{margin-top:8px}
+/* Keep Help next to the brand even when the navigation wraps. */
+.studio-header .studio-howto{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:5px 13px;border-radius:9px;border:1px solid #a5cfc5;color:#096557;background:#eef8f4;font-size:14px;font-weight:700;flex:none;white-space:nowrap}
+.studio-howto span{display:inline-grid;place-items:center;border:1.6px solid currentColor;border-radius:50%;width:18px;height:18px;font:700 13px/1 Arial,sans-serif}
+.studio-header .studio-howto:hover{background:#dbf1e9;border-color:#41897b}
+.studio-header .studio-howto:focus-visible{outline:3px solid #075ebb;outline-offset:3px}
+@media(max-width:1150px){.studio-header .header-note{display:none}}
+@media(max-width:950px){.studio-header{gap:14px;height:auto;min-height:76px;padding-block:10px}.studio-header .header-links{gap:6px 13px;align-items:center}}
+@media(max-width:650px){.studio-header .studio-howto{margin-left:auto;min-height:42px;padding:5px 10px}}
+@media(max-width:365px){.studio-header{padding-inline:12px;column-gap:7px}.studio-header .studio-howto{padding:5px 8px;font-size:13px}.studio-header .brand{font-size:15px;gap:6px}}

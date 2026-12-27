@@ -31,7 +31,7 @@ OTHER = "ほかのチャンネルの回"
 RECORDS = ("material_context.json", "job.json", "manifest.json")
 
 # だれの物でもない入口（部品・診断・ログイン）
-ALWAYS = {"static", "version", "google_privacy", "login", "logout"}
+ALWAYS = {"static", "version", "google_privacy", "material_tutorial", "login", "logout"}
 # 番号の付かない入口のうち、絞られた人も使うもの。一覧は、それぞれの画面で受け持ちの分だけにする
 OPEN = {"index", "start_job", "scene_fix_page", "api_scene_fix", "compare_jobs", "history_index",
         "materials.home", "materials.diagram", "materials.guide", "materials.generation_board",

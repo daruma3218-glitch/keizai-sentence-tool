@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="description" content="画像の候補を受け取ったら。修正・取り込み・採用・出典・編集指示を動画と実際の画面で確認できます。">
+  <title>素材スタジオの使い方｜画像担当の基本操作</title>
+  <link rel="canonical" href="https://keizai-sentence-tool-kouta.onrender.com/howto">
+  <link rel="stylesheet" href="/howto/guide.css">
+  <script src="/howto/guide.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="width bar">
+      <a class="brand" href="/howto">素材スタジオ<span>使い方</span></a>
+      <button type="button" class="outline copy" id="copy-all" hidden>URLをコピー</button>
+    </div>
+  </header>
+  <main class="width">
+    <div class="intro">
+      <div class="head"><h1>画像担当の基本操作</h1><a href="#topics" id="jump" hidden>操作を選ぶ ↓</a></div>
+      <div class="resources">
+        <a class="outline" href="/howto/manual.pdf" target="_blank" rel="noopener noreferrer">PDFマニュアル <span aria-hidden="true">↗</span></a>
+        <a class="primary" href="/howto/practice" target="_blank" rel="noopener noreferrer">押して練習 <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+    <div class="layout">
+      <section id="movie" aria-label="基本操作の動画">
+        <div class="video" id="frame">
+          <video id="player" src="/howto/video.mp4#t=0.01" controls muted playsinline preload="metadata" aria-label="画像担当の基本操作、画面字幕付き、無音、2分54秒">
+            <a href="/howto/video.mp4">動画を開く</a>
+          </video>
+          <div class="controls" id="controls" hidden>
+            <button type="button" id="play">▶ 全編再生</button>
+            <input type="range" aria-label="再生位置（秒）" min="0" max="174" value="0" step="0.5" id="scrub">
+            <span class="clock"><span id="elapsed">00:00</span> / 02:54</span>
+            <button type="button" id="full">全画面</button>
+          </div>
+        </div>
+        <div class="below">
+          <span><span id="play-mode">全編</span>　字幕付き・無音</span>
+          <a href="/howto/video.mp4" download="素材スタジオ_基本操作ガイド.mp4">動画を保存 ↓</a>
+        </div>
+        <p id="video-error" role="alert" hidden>動画を読み込めませんでした。<a href="/howto/video.mp4">動画を直接開く</a></p>
+      </section>
+      <nav aria-label="操作から探す" id="topics" hidden>
+        <div class="chapter-head"><h2>操作から探す</h2><button type="button" id="all">▶ 最初から</button></div>
+        <div class="choices">
+          <button type="button" data-key="open" data-time="0" data-page="1" data-title="候補が届いたら" data-tip="「センテンスごと」で原稿と絵を確認。使うなら「この候補を採用」、直すなら「この画像を直す」を押します。">候補を確認</button>
+          <button type="button" data-key="edit" data-time="19" data-page="2" data-title="手入力で直す" data-tip="対象の絵の下で「この画像を直す」。残す部分と変える部分を書き、料金を確認して「手直し案を作る」を押します。">指示して直す</button>
+          <button type="button" data-key="comment" data-time="29.5" data-page="2" data-title="コメントを指示に入れる" data-tip="「この画像を直す」で候補とコメントを確認し、「指示に入れる」。手入力した文の末尾に追加されます。">コメントを使う</button>
+          <button type="button" data-key="import" data-time="45" data-page="3" data-title="Web写真・個別生成画像" data-tip="候補の列を右端まで送り「画像を取り込む」へ。「そのまま取り込む」で候補に加えてから、使う画像を採用します。">画像を取り込む</button>
+          <button type="button" data-key="combine" data-time="67.5" data-page="4" data-title="2つの画像を1枚に合成" data-tip="土台の「この画像を直す」から「組み合わせる画像（任意）」を選びます。追加する画像の位置と大きさを書きます。">組み合わせる</button>
+          <button type="button" data-key="select" data-time="89" data-page="5" data-title="使う候補を決める" data-tip="使う絵の下で「この候補を採用」を押し、「採用中」を確認。もう一度押すと採用が外れます。">1枚目を採用</button>
+          <button type="button" data-key="append" data-time="93.5" data-page="5" data-title="1枚目を残して2枚目を使う" data-tip="次の絵の下で、小さい方の「2枚目として追加」を押します。2枚目の指示欄に、絵を切り替える合図を書きます。">2枚目を追加</button>
+          <button type="button" data-key="credit" data-time="105.5" data-page="6" data-title="Web写真は手で入力" data-tip="採用した写真の下にある「編集への指示・出典URL」に、必要なクレジットと写真の掲載ページのURLを入れます。">Web写真の出典</button>
+          <button type="button" data-key="cite" data-time="112" data-page="6" data-title="データはボタンで追加" data-tip="「出典を入れる」で原稿と合う資料を選び、「編集指示に足す」を押します。「出典」と「概要欄」の2行を確認します。">データの出典</button>
+          <button type="button" data-key="hold" data-time="132" data-page="7" data-title="前の絵を見せ続ける" data-tip="原稿の下の「表示」で「前の素材を継続」を選びます。章の先頭や「素材なし」の直後は、使う画像を採用します。">前の素材を継続</button>
+          <button type="button" data-key="none" data-time="138" data-page="7" data-title="画像を表示しない" data-tip="前の絵はここで終わります。「採用画像なしの編集指示」に、必要なテロップや動画のファイル名を書きます。">素材なし</button>
+          <button type="button" data-key="finish" data-time="153.5" data-page="8" data-title="担当者に戻す前に" data-tip="「未採用」「要修正」「未対応コメント」をそれぞれ確認。指示の保存と出典を見直し、迷う点は場面番号を添えて伝えます。">保存・最終確認</button>
+        </div>
+      </nav>
+      <section id="step" aria-labelledby="title" hidden>
+        <div class="current"><time id="stamp">00:00</time><h2 id="title">候補が届いたら</h2></div>
+        <p id="tip"></p>
+        <div class="actions">
+          <a id="page" href="/howto/manual.pdf#page=1" target="_blank" rel="noopener noreferrer">PDF 1ページ ↗</a>
+          <a id="practice" href="/howto/practice#open" target="_blank" rel="noopener noreferrer">ここを練習 ↗</a>
+          <button type="button" id="copy-step" class="copy">手順のURLをコピー</button>
+        </div>
+      </section>
+    </div>
+    <div role="status" id="result" hidden></div>
+    <div id="fallback" hidden>
+      <label for="address">このURLをコピーしてください</label>
+      <input id="address" type="text" readonly><button type="button" id="dismiss">閉じる</button>
+    </div>
+    <footer>
+      <span>練習版では画像の生成や保存は行いません。</span>
+      <span>動画・PDF・練習はログイン不要です。</span>
+    </footer>
+  </main>
+</body>
+</html>

@@ -39,6 +39,45 @@ def client(monkeypatch):
     return appmod.app.test_client()
 
 
+@pytest.mark.parametrize("path, mime", [
+    ("/howto", "text/html"), ("/howto/", "text/html"),
+    ("/howto/guide.css", "text/css"), ("/howto/guide.js", "text/javascript"),
+    ("/howto/video.mp4", "video/mp4"), ("/howto/manual.pdf", "application/pdf"),
+    ("/howto/practice", "text/html"),
+])
+def test_tutorial_is_read_only_and_has_no_session(client, path, mime):
+    with client.head(path, base_url=ORIGIN) as response:
+        assert response.status_code == 200
+        assert response.mimetype == mime
+        assert response.content_length > 0
+        assert "noindex" in response.headers["X-Robots-Tag"]
+        assert response.headers["Referrer-Policy"] == "no-referrer"
+        assert "Set-Cookie" not in response.headers
+    assert client.post(path, base_url=ORIGIN).status_code == 401
+
+
+def test_tutorial_reading_never_grants_studio_access(client):
+    with client.get("/howto?channel=sample", base_url=ORIGIN) as response:
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        assert 'href="' + ORIGIN + '/howto"' in html
+        assert "channel=sample" not in html
+        assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+        assert "Set-Cookie" not in response.headers
+    for path in ("/materials", "/materials/guide", "/howto/other"):
+        assert client.get(path, base_url=ORIGIN).headers["Location"] == CANONICAL + path
+        assert client.get(path, base_url=CANONICAL).status_code == 401
+    assert client.get("/api/key-attribution", base_url=ORIGIN).status_code == 401
+
+
+@pytest.mark.parametrize("name, signature", [("manual.pdf", b"%PDF"), ("video.mp4", b"ftyp")])
+def test_lesson_can_seek_without_fetching_entire_file(client, name, signature):
+    with client.get("/howto/" + name, base_url=ORIGIN, headers={"Range": "bytes=0-15"}) as response:
+        assert response.status_code == 206
+        assert response.headers["Content-Range"].startswith("bytes 0-15/")
+        assert len(response.data) == 16 and signature in response.data
+
+
 def test_valid_proof_is_required_on_each_request(client):
     headers = {ca.HEADER: token()}
     assert client.get("/", base_url=CANONICAL, headers=headers).status_code == 200
