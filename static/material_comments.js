@@ -62,7 +62,7 @@
       (active ? button(resolved ? 'open' : 'resolved', c.id, resolved ? 'もう一度開く' : '対応済みにする') : '') + '</div></article>';
   }
 
-  function mount({base, sceneCandidates, assetUrl, loadCards, switchImage, onChange}) {
+  function mount({base, sceneCandidates, isHidden, assetUrl, loadCards, switchImage, onChange}) {
     const $ = id => document.getElementById(id), esc = Studio.escape;
     const state = {revision:-1, items:new Map()};
     let groups = group(state.items), selected = '', scene = '', mode = 'new', target = '', mainDraft = '';
@@ -87,6 +87,7 @@
           groups = group(state.items);
           onChange(); renderList(); renderVariant();
         }
+        return true;
       } catch (error) {
         loadError = 'コメントの読み込みに失敗しました。' + error.message;
         $('comment-summary').textContent = loadError;
@@ -247,9 +248,15 @@
       }
       if (action === 'withdraw' && !window.confirm('このコメントを取り消しますか？ 本文は「取り消されたコメント」に変わります。')) return;
       const path = base + '/comments/' + encodeURIComponent(id);
+      const thread = groups.threads.get(id);
+      const expected = thread && isHidden(thread.root.candidate_id)
+        ? Math.max(thread.root.revision, ...thread.replies.map(r => r.revision)) : undefined;
       perform(async () => {
         if (action === 'withdraw') await write(path, {action});
-        else await write(path + '/status', {status:action});
+        else if (expected !== undefined) {
+          try { await write(path + '/status', {status:action, expected_revision:expected}); }
+          catch (error) { await refresh(); throw error; }
+        } else await write(path + '/status', {status:action});
         if (target === id) resumeMainDraft(mainDraft);
         status(action === 'withdraw' ? '取り消しました。' : action === 'resolved' ? '対応済みにしました。' : 'もう一度開きました。'); await refresh();
       });
@@ -259,10 +266,11 @@
         fetchName().catch(error => status(error.message));
         watch(document, refresh, window);
       },
-      selectImage,
+      selectImage, refresh,
       variant(no) { variantScene = no; $('variant-comment-status').textContent = ''; renderVariant(); },
       get openScenes() { return groups.openScenes; },
       hasOpen(id) { return (groups.byImage.get(id) || []).some(t => t.active && t.root.status === 'open'); },
+      openCount(id) { return (groups.byImage.get(id) || []).filter(t => t.active && t.root.status === 'open').length; },
       get total() { return groups.open; },
       get summary() { return loadError || (state.revision < 0 ? 'コメントを読み込んでいます…' : '未対応コメント ' + groups.open + ' 件'); },
       label(id) {

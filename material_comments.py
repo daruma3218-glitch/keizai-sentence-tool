@@ -148,6 +148,11 @@ def change(job_dir, root, actor, body, comment_id=None, *, status=False):
             value = body.get("status")
             if row["parent_id"] or value not in ("open", "resolved"):
                 raise ValueError("対応状態は親コメントで選んでください")
+            if "expected_revision" in body:
+                expected = body["expected_revision"]
+                latest = max(r["revision"] for r in comments if r["id"] == comment_id or r["parent_id"] == comment_id)
+                if type(expected) is not int or expected != latest:
+                    raise ValueError("この指摘に更新があります。最新の内容を確認してから操作してください")
             if row["status"] != value:
                 stamp = store.now()
                 row.update(status=value, status_by=name, status_at=stamp,

@@ -133,6 +133,34 @@ def test_discussion_lifecycle_and_privacy(studio):
     assert before == (d / "material_library.json").read_bytes()
 
 
+def test_hidden_comment_status_checks_only_the_selected_thread(studio):
+    d, call, (shown, hidden) = studio
+    lib = store.load_library(d)
+    lib["selections"]["1"] = shown
+    lib["hidden_candidates"][hidden] = True
+    store.commit_library(d, lib, "fixture")
+    before = (d / "material_library.json").read_bytes()
+    url = BASE + "/comments"
+    first = call(url, operation(no=1, candidate_id=hidden, body="単位")).json
+    status = url + "/" + first["id"] + "/status"
+    reply = call(url, operation(no=1, candidate_id=hidden, parent_id=first["id"], body="追記"), "artist").json
+    other = call(url, operation(no=1, candidate_id=hidden, body="年号")).json
+    snapshot = call(url).json
+    for revision in (first["revision"], True, None, str(reply["revision"])):
+        assert call(status, operation(status="resolved", expected_revision=revision)).status_code == 409
+    assert call(url).json == snapshot
+    # 別の指摘の更新は妨げず、同じ依頼の再送も1回だけ反映する。
+    resolve = operation(status="resolved", expected_revision=reply["revision"])
+    closed = call(status, resolve).json
+    assert call(status, resolve).json == closed
+    rows = {r["id"]:r for r in call(url).json["comments"]}
+    assert rows[first["id"]]["status"] == "resolved" and rows[other["id"]]["status"] == "open"
+    assert call(status, operation(status="open", expected_revision=closed["revision"]), "artist").status_code == 200
+    assert call(status, operation(status="resolved", expected_revision=reply["revision"])).status_code == 409
+    assert comments.counts(d) == {"open":2, "resolved":0}
+    assert (d / "material_library.json").read_bytes() == before
+
+
 @pytest.mark.parametrize("endpoint", [PEOPLE, BASE+"/comments", BASE+"/comments/id", BASE+"/comments/id/status"])
 def test_new_writes_require_login_csrf_and_same_origin(studio, endpoint):
     _, call, _ = studio

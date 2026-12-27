@@ -448,14 +448,106 @@
       '文字を直した画像を候補に足しました。元の画像も残っています。' + (adopted ? '採用は保存待ちです。つながりしだい自動で保存します。' : ''));
     return true;
   }
+  // 非表示の指摘を開く間だけ、その画像をコメント画面に渡す。一覧・採用・チームの候補は変えない。
+  const hiddenLink = $('hidden-comment-link'), choices = $('choose-hidden-comment');
+  const pendingNotice = $('hidden-comment-update');
+  let commentFocus = null, checkingComments = false;
+  function reviewCandidates(no) {
+    if (commentFocus && String(commentFocus.row.no) === String(no)) {
+      return MaterialView.candidates(data.library, no, true).filter(c => c.id === commentFocus.id);
+    }
+    return sceneCandidates(no);
+  }
+  function pendingImages() {
+    const hidden = [];
+    let outside = 0, count = 0;
+    if (data && comments.total && Object.keys(data.library.hidden_candidates || {}).length) {
+      const lib = data.library, view = currentView();
+      for (const row of data.rows) {
+        const open = comments.openScenes.get(String(row.no));
+        if (!open) continue;
+        const excluded = !MaterialView.matches(row, lib, view);
+        if (excluded) outside += open;
+        MaterialView.candidates(lib, row.no, true).forEach(({id}, index) => {
+          if (!lib.hidden_candidates?.[id]) return;
+          const n = comments.openCount(id);
+          if (n) hidden.push({row, id, index:index + 1, count:n, excluded});
+          count += n;
+        });
+      }
+    }
+    return {hidden, count, outside};
+  }
+  function syncPending() {
+    const {hidden, count, outside} = pendingImages();
+    const multiple = hidden.length > 1;
+    $('hidden-feedback').hidden = !count;
+    if (!multiple) choices.hidden = true;
+    if (!count) { choices.textContent = ''; hiddenLink.dataset.targetCandidate = ''; return; }
+    $('hidden-comment-counts').textContent = '通常 ' + (comments.total - count) + '件 ・ 非表示 ' + count + '件';
+    $('hidden-comment-outside').textContent = outside ? '全体のうち絞り込み外 ' + outside + '件' : '';
+    hiddenLink.textContent = multiple ? '非表示の画像を選ぶ（' + hidden.length + '枚）' : '非表示の指摘を開く';
+    hiddenLink.dataset.targetCandidate = multiple ? '' : hidden[0].id;
+    if (multiple) {
+      hiddenLink.setAttribute('aria-controls', choices.id);
+      hiddenLink.setAttribute('aria-expanded', String(!choices.hidden));
+    } else {
+      hiddenLink.removeAttribute('aria-controls');
+      hiddenLink.removeAttribute('aria-expanded');
+    }
+    const active = document.activeElement?.dataset?.targetCandidate;
+    choices.textContent = '';
+    if (choices.hidden) return;
+    for (const item of hidden) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'button';
+      button.dataset.targetCandidate = item.id;
+      button.textContent = '場面' + item.row.no + '・候補' + item.index + '（' + item.count + '件）' +
+        (item.excluded ? ' 絞り込み外' : '');
+      button.addEventListener('click', () => openPending(item.id));
+      choices.append(button);
+      if (active === item.id) button.focus({preventScroll:true});
+    }
+  }
+  async function openPending(id) {
+    if (busy || checkingComments || $('preview-dialog').open) return;
+    checkingComments = true;
+    pendingNotice.textContent = '最新の状態を確認中…';
+    try {
+      // クリック時だけ再確認する。ほかの人が対応済みにしたり候補に戻した場合、別の画像に進めない。
+      const [latest, current] = await Promise.all([readLatest(), comments.refresh()]);
+      if (!current) throw new Error();
+      pendingNotice.textContent = '';
+      if (busy || document.querySelector('dialog[open]')) return;
+      if (latest.library.revision > data.library.revision) applyPayload(latest, true);
+      const item = pendingImages().hidden.find(c => c.id === id);
+      if (!item) {
+        pendingNotice.textContent = '状況が変わりました。現在の候補と指摘の件数を確認してください。';
+        return;
+      }
+      commentFocus = item;
+      openReview(item.row.no, item.id, 'comments', [item.row]);
+    } catch (_) {
+      commentFocus = null;
+      pendingNotice.textContent = '最新の状態を確認できません。少し待って、もう一度開いてください。';
+    } finally { checkingComments = false; }
+  }
+  hiddenLink.addEventListener('click', () => {
+    if (busy || checkingComments) return;
+    if (hiddenLink.dataset.targetCandidate) openPending(hiddenLink.dataset.targetCandidate);
+    else { choices.hidden = !choices.hidden; syncPending(); }
+  });
   const comments = MaterialComments.mount({
-    base, sceneCandidates, assetUrl:cardSrc, loadCards,
+    base, sceneCandidates:reviewCandidates, assetUrl:cardSrc, loadCards,
+    isHidden:id => commentFocus?.id === id || !!data?.library.hidden_candidates?.[id],
     switchImage:id => { reviewCandidate = id; renderReview(); $('comment-history-bar').focus(); },
     onChange() {
       $('comment-summary').textContent = comments.summary === '未対応コメント 0 件' ? '' : comments.summary;
       if (!data) return;
       updateEditLink();
       if (filter === 'comments') { draw(); return; }
+      syncPending();
       document.querySelector('[data-filter="comments"]').textContent = '未対応コメント ' + comments.openScenes.size;
       document.querySelectorAll('.scene').forEach(scene => {
         const count = comments.openScenes.get(scene.dataset.no);
@@ -483,6 +575,7 @@
     busy = value;
     updateEditLink();
     $('comment-review-start').disabled = value || !firstCommentRow;
+    hiddenLink.disabled = value;
     document.querySelectorAll('#rows button, #scene-jump button, #before-jump, #review-sequence button, #refresh, #undo, #variant-submit, #review-adopt, #review-adopt-next, #review-skip, #review-next, #review-use-reference, #review-candidate-id, #review-reference-id, #review-visibility, #show-hidden-candidates, #review-show-hidden, #review-scene-none').forEach(button => { button.disabled = value || button.dataset.visibilityLocked === 'true'; });
     $('review-next').disabled = value || !reviewTarget;
     if ($('preview-dialog').open) reviewButtons();
@@ -594,6 +687,7 @@
     const view = currentView();
     const visible = rows.filter(row => MaterialView.matches(row, lib, view));
     firstCommentRow = visible.find(row => sceneCandidates(row.no).length);
+    syncPending();
     reviewTarget = MaterialView.reviewStart(rows, lib, view);
     const actions = {pending:'次の未採用へ', selected:'採用済みを見る', flagged:'要修正を見る',
       comments:'コメントを確認', empty:'場面を確認', issue:'要確認の場面へ', all:'順に確認する'};
@@ -1098,7 +1192,7 @@
     if (composingNote) { redrawAfterComposition = true; return; }
     const row = data.rows.find(row => String(row.no) === reviewNo);
     if (!row) return;
-    const candidates = sceneCandidates(reviewNo), chosen = data.library.selections[reviewNo];
+    const candidates = reviewCandidates(reviewNo), chosen = data.library.selections[reviewNo];
     const ids = MaterialView.selectedIds(data.library, reviewNo);
     if (!candidates.some(c => c.id === reviewCandidate)) reviewCandidate = candidates.find(c => c.id === chosen)?.id ||
       candidates.filter(c => c.request_id).at(-1)?.id || candidates[0]?.id || '';  // 採用がまだなら、直した最新の案から（一覧の左端と同じ。request_id は、後から足した案だけにある）
@@ -1181,7 +1275,7 @@
     const sceneOp = sceneOperation(reviewNo);
     sceneTools.querySelectorAll('button').forEach(button => { button.disabled = busy || (!!sceneOp && sceneOp.state !== 'failed'); });
     $('review-adopt').hidden = $('review-adopt-next').hidden = !focused || isHidden;
-    $('review-visibility').hidden = !focused;
+    $('review-visibility').hidden = !focused || !!commentFocus;
     if (regionEditor) {
       $('review-mark').hidden = !focused || isHidden;
       const op = sceneOperation(reviewNo);
@@ -1215,6 +1309,12 @@
       $('preview-dialog').dataset.mode === 'comments' ? '未採用の候補' : '';
     fillReview($('review-check'), focused, reviewNo);
     comments.selectImage(reviewNo, reviewCandidate);
+    $('hidden-thread-note').hidden = !reading || !commentFocus || !isHidden || adopted;
+    if (reading && commentFocus) {
+      $('review-location').textContent += ' · 候補 ' + commentFocus.index;
+      $('review-title').textContent = isHidden && !adopted ? '非表示の画像' :
+        adopted ? '採用中の画像' : '候補に戻った画像';
+    }
     const next = nextReview();
     $('review-skip').hidden = !next;
     $('review-skip').textContent = batchReview || !reviewStatus && ['all','pending'].includes(filter) ?
@@ -1399,6 +1499,8 @@
     if (dismiss) reviewDialog.close();
   });
   reviewDialog.addEventListener('close', () => {
+    const fromHidden = commentFocus;
+    commentFocus = null;
     pressedBackdrop = false;
     dialogScenes = null;
     batchReview = false;
@@ -1410,6 +1512,13 @@
         target.scrollIntoView({block:'center', behavior:'instant'});
         return;
       }
+    }
+    if (fromHidden) {
+      const buttons = [...choices.querySelectorAll('button')];
+      const focus = buttons.find(button => button.dataset.targetCandidate === fromHidden.id) || buttons[0];
+      const fallback = $('comment-review-start').disabled ? document.querySelector('[data-filter="comments"]') : $('comment-review-start');
+      (focus || ($('hidden-feedback').hidden ? fallback : hiddenLink)).focus({preventScroll:true});
+      return;
     }
     const scene = [...document.querySelectorAll('.scene')].find(el => el.dataset.no === reviewNo);
     const trigger = reviewDialog.dataset.mode === 'comments' && reviewTrigger?.isConnected && reviewTrigger;

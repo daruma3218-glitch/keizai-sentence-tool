@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='material_citations.css', v='20261222') }}">
 {% if region_edit_enabled %}<link rel="stylesheet" href="{{ url_for('static', filename='material_regions.css', v='20261124') }}">{% endif %}
 <link rel="stylesheet" href="{{ url_for('static', filename='material_batch.css', v='20261223') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='material_library_focus.css', v='20261227a') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='material_library_focus.css', v='20261227b') }}">
 {% endblock %}
 {% block content %}
 <section class="library-heading">
@@ -52,7 +52,16 @@
 <div class="library-review-tools">
 <section class="image-review-entry" aria-label="画像のコメント">
   <span class="review-mark" aria-hidden="true"></span>
-  <div class="comment-tally"><p id="comment-summary" role="status">コメントを読み込んでいます…</p></div>
+  <div class="comment-tally">
+    <p id="comment-summary" role="status">コメントを読み込んでいます…</p>
+    <div id="hidden-feedback" hidden>
+      <p id="hidden-comment-counts"></p>
+      <p id="hidden-comment-outside"></p>
+      <button type="button" id="hidden-comment-link" class="button">非表示の指摘を開く</button>
+      <div id="choose-hidden-comment" role="group" aria-label="未対応の指摘がある非表示の画像" hidden></div>
+    </div>
+    <p id="hidden-comment-update" role="status"></p>
+  </div>
   <button id="comment-review-start" type="button" class="button" title="画像を順に見てコメントする" disabled>コメント</button>
 </section>
 <details class="review-export-details"><summary>確認用の一覧 <span>シート・CSV</span></summary>{% include '_material_review_export.html' %}</details>
@@ -218,6 +227,7 @@
           <p id="comment-status" class="hint" role="status"></p>
         </div>
         <div id="comment-history-bar" tabindex="-1" hidden><span id="comment-count"></span><label class="comment-toggle" hidden><input id="comment-show-resolved" type="checkbox">対応済みも表示</label></div>
+        <p id="hidden-thread-note" class="hint" hidden>未採用の画像です。内容を確認した指摘だけ対応済みにしてください。</p>
         <div id="comment-list"></div>
         <div id="comment-others"></div>
       </section>
@@ -280,12 +290,12 @@
 {% block scripts %}
 <script>window.materialJobId = {{ job_id | tojson }}; window.materialChannelId = {{ channel.id | tojson }}; window.materialByZukai = {{ (not auto_review) | tojson }};</script>
 <script src="{{ url_for('static', filename='material_view.js', v='20261226') }}"></script>
-<script src="{{ url_for('static', filename='material_comments.js', v='20261222c') }}"></script>
+<script src="{{ url_for('static', filename='material_comments.js', v='20261227b') }}"></script>
 {% if region_edit_enabled %}<script src="{{ url_for('static', filename='material_regions.js', v='20261223') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='material_photo.js', v='20261222c') }}"></script>
 <script src="{{ url_for('static', filename='material_text.js', v='20261222') }}"></script>
 <script src="{{ url_for('static', filename='material_citations.js', v='20261225') }}"></script>
 <script src="{{ url_for('static', filename='material_waiting.js', v='20261224') }}"></script>
-<script src="{{ url_for('static', filename='material_library.js', v='20261227a') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261227b') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

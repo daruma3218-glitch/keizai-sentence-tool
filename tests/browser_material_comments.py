@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from werkzeug.serving import make_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import offline  # noqa: F401  本物の AI と Chatwork を止める
+import material_comments as comments
 import material_store as store
 
 
@@ -276,6 +278,78 @@ def exercise(browser, origin, width, output):
         ctx_a.close()
 
 
+def exercise_hidden(browser, origin, root, width):
+    job = f"hidden{width}"
+    seed(root, job)
+    d = root / "output" / job
+    lib = store.load_library(d)
+    original, alternate = lib["candidates"]["1"]
+    second = lib["candidates"]["2"][0]
+    del lib["selections"]["2"]
+    lib["hidden_candidates"].update({alternate["id"]:True, second["id"]:True})
+    store.commit_library(d, lib, "hidden-fixture")
+    before = (d / "material_library.json").read_bytes()
+
+    def post(no, image, message):
+        return comments.change(d, d.parent, comments.LOCAL, dict(request_id=uuid.uuid4().hex,
+                               no=no, candidate_id=image["id"], body=message))["id"]
+
+    post(1, original, "通常の指摘")
+    target = post(1, alternate, "単位を確認")
+    post(2, second, "年号を確認")
+    ctx = browser.new_context(viewport={"width":width, "height":844}, service_workers="block",
+                              extra_http_headers={"X-Synthetic-User":f"reader{width}"})
+    writes = []
+
+    def intercept(route):
+        req = route.request
+        if not req.url.startswith(origin + "/"):
+            return route.abort()
+        if req.method != "GET":
+            writes.append(urlsplit(req.url).path)
+            if not req.url.endswith("/sync"):
+                return route.abort()
+        return route.continue_()
+
+    ctx.route("**/*", intercept)
+    try:
+        page = ctx.new_page()
+        page.goto(f"{origin}/materials/jobs/{job}")
+        q = page.locator
+        link = q("#hidden-comment-link")
+        expect(link).to_have_text("非表示の画像を選ぶ（2枚）")
+        q("#library-search summary").click()
+        q("#search").fill("価格")
+        link.click()
+        choice = q("#choose-hidden-comment button").first
+        expect(choice).to_contain_text("場面1・候補2（1件） 絞り込み外")
+        choice.click()
+        expect(q("#review-candidate-id")).to_have_value(alternate["id"])
+        expect(q(".comment-thread")).to_contain_text("単位を確認")
+        expect(q("#review-visibility")).not_to_be_visible()
+        expect(q("#review-adopt")).not_to_be_visible()
+        page.keyboard.press("Escape")
+        expect(choice).to_be_focused()
+        # 別担当が先に閉じた場合、残った1枚へ勝手に進まない。
+        comments.change(d, d.parent, comments.LOCAL, dict(request_id=uuid.uuid4().hex, status="resolved"),
+                        target, status=True)
+        choice.click()
+        expect(q("#hidden-comment-update")).to_contain_text("状況が変わりました")
+        expect(q("#preview-dialog")).not_to_be_visible()
+        expect(link).to_have_text("非表示の指摘を開く")
+        link.click()
+        expect(q(".comment-thread")).to_contain_text("年号を確認")
+        page.keyboard.press("Escape")
+        expect(link).to_be_focused()
+        expect(q("#search")).to_have_value("価格")
+        expect(q("#show-hidden-candidates")).not_to_be_checked()
+        assert all(path.endswith("/sync") for path in writes)
+        assert (d / "material_library.json").read_bytes() == before
+        assert comments.counts(d) == {"open":2, "resolved":1}
+    finally:
+        ctx.close()
+
+
 def main(output):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="studio-comment-browser-") as tmp:
@@ -299,6 +373,7 @@ def main(output):
                         browser = playwright.chromium.launch(channel="chrome", headless=True, args=["--disable-background-networking"])
                         try:
                             for width in [390, 1366]:
+                                exercise_hidden(browser, f"http://127.0.0.1:{server.server_port}", root, width)
                                 exercise(browser, f"http://127.0.0.1:{server.server_port}", width, output)
                         finally:
                             browser.close()

@@ -50,7 +50,14 @@
 .library-review-tools .image-review-entry { flex:0 1 auto; }
 .library-review-tools details:not([open]) { width:auto; }
 .library-review-tools details > summary span { display:inline; }
-.image-review-entry:has(#comment-summary:empty) :is(.review-mark, .comment-tally) { display:none; }
+.image-review-entry:has(#comment-summary:empty):has(#hidden-comment-update:empty) :is(.review-mark, .comment-tally) { display:none; }
+#hidden-feedback, #hidden-comment-update { font-size:13px; line-height:1.5; }
+#hidden-comment-update:not(:empty) { color:#834810; max-width:30em; }
+#hidden-feedback .button { margin:4px 0 0; padding:6px 10px; font-size:13px; min-height:40px; color:#07554a; white-space:normal; }
+#choose-hidden-comment { max-height:15rem; overflow:auto; }
+#choose-hidden-comment .button { display:block; width:100%; text-align:left; }
+#hidden-thread-note { padding:8px 10px; background:#fff6e4; color:#724315; border-radius:8px; }
+#preview-dialog:has(#hidden-thread-note:not([hidden])) .comment-navigation { display:none; }
 .library-review-tools #comment-review-start { color:#06574f; }
 .selection-toolbar #review-next:disabled { background:#ecf3f1; border-color:#d1e0dc; box-shadow:none; color:#51665f; }
 .selection-toolbar #review-next:disabled::before { display:none; }
