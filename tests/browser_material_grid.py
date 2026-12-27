@@ -226,7 +226,7 @@ def exercise_grid(browser, origin, root, width):
         assert saved.value.failure() is None
         expect(prepare).to_be_visible()
         expect(prepare).to_be_focused()
-        expect(prepare).to_have_attribute("href", "https://henshu.apprendre.jp/prepare/")
+        expect(prepare).to_have_attribute("href", "https://hub.apprendre.jp/prepare/?from=studio")
         expect(prepare).to_have_attribute("rel", "noopener noreferrer")
         expect(page.locator("#download.dark")).to_have_count(0)
         expect(page.locator("#next-action")).to_be_hidden()
