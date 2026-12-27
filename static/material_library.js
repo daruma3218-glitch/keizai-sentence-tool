@@ -179,7 +179,8 @@
       // Failure to persist a final status can leave the revision unchanged.
       data.library.requests = next.library.requests;
       data.failures = next.failures; data.status = next.status; data.resumable = next.resumable; data.undrawn = next.undrawn;
-      updateOperations(); return;
+      data.export = next.export;
+      updateEditLink(); updateOperations(); return;
     }
     const anchor = background && [...document.querySelectorAll('.scene')].find(el => el.getBoundingClientRect().bottom > 0);
     const position = anchor ? {no:anchor.dataset.no, offset:anchor.getBoundingClientRect().top, y:window.scrollY} : null;
@@ -453,6 +454,7 @@
     onChange() {
       $('comment-summary').textContent = comments.summary === '未対応コメント 0 件' ? '' : comments.summary;
       if (!data) return;
+      updateEditLink();
       if (filter === 'comments') { draw(); return; }
       document.querySelector('[data-filter="comments"]').textContent = '未対応コメント ' + comments.openScenes.size;
       document.querySelectorAll('.scene').forEach(scene => {
@@ -464,8 +466,22 @@
       });
     }
   });
+  // このタブから書き出した全編のZIPだけを案内する。リンクには案件情報を渡さない。
+  let readyExport = null, selectionFinished = false;
+  function updateEditLink() {
+    const receipt = data?.export?.last;
+    if (readyExport && (!selectionFinished || data.status !== 'completed' || data.export?.changed !== false ||
+        receipt?.selection_hash !== readyExport.hash || receipt?.revision !== readyExport.revision ||
+        data.library.revision !== readyExport.revision || comments.openScenes.size ||
+        noteDrafts.size || keptNotes.all().length || keptChanges.all().length)) readyExport = null;
+    const show = !!readyExport && !busy;
+    $('prepare-edit').hidden = !show;
+    $('next-action').hidden = show;
+    $('download').classList.toggle('dark', selectionFinished && !show);
+  }
   function setBusy(value) {
     busy = value;
+    updateEditLink();
     $('comment-review-start').disabled = value || !firstCommentRow;
     document.querySelectorAll('#rows button, #scene-jump button, #before-jump, #review-sequence button, #refresh, #undo, #variant-submit, #review-adopt, #review-adopt-next, #review-skip, #review-next, #review-use-reference, #review-candidate-id, #review-reference-id, #review-visibility, #show-hidden-candidates, #review-show-hidden, #review-scene-none').forEach(button => { button.disabled = value || button.dataset.visibilityLocked === 'true'; });
     $('review-next').disabled = value || !reviewTarget;
@@ -547,7 +563,7 @@
       element.classList.toggle('is-done', index < current);
     });
     const finished = !choosing && data.status === 'completed';
-    $('download').classList.toggle('dark', finished);
+    selectionFinished = finished;
     $('download').textContent = finished ? 'ZIPを保存' : '途中版ZIP';
     const interrupted = ['error','failed','interrupted','cancelled'].includes(data.status);
     $('inspect-progress').hidden = !interrupted;
@@ -741,7 +757,7 @@
   function heldChanged() {
     heldScenes = new Map();
     for (const change of keptChanges.all()) if (heldScenes.get(change.no) !== 'waiting') heldScenes.set(change.no, change.problem ? 'stuck' : 'waiting');
-    drawUnsaved(); showTrouble(); updateOperations();
+    updateEditLink(); drawUnsaved(); showTrouble(); updateOperations();
   }
   const sendChange = (lib, {no, action, candidate_id, note, replace_id}) => Studio.api(base + '/selection', {method:'POST',
     timeout:AUTO_LIMIT, body:JSON.stringify({revision:lib.revision, selection_revision:lib.selection_revision, no, action, candidate_id, note, replace_id})});
@@ -1632,6 +1648,7 @@
     // 書き始めた時に欄に出ていた文も一緒に送る（裏で読み直した最新ではない）。その間にほかの人が書き換えていたら、上書きせずに両方を見せる
     if (!noteBase.has(id)) noteBase.set(id, field.dataset.base ?? storedNote(no, id));
     noteDrafts.set(id, field.value); noteScenes.set(id, no);
+    updateEditLink();
     for (const other of noteFields(id)) if (other !== field) other.value = field.value;  // 一覧と拡大画面で、文が食い違わないように
     if (keptNotes.get(id)) keepNote(id);  // 保存待ちの間に書き足した分も、端末に残す
     if (noteConflicts.has(id)) { drawUnsaved(); return; }  // どちらを残すか選ぶまでは送らない
@@ -1975,12 +1992,20 @@
       const url = URL.createObjectURL(await response.blob());
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = table?.archive_name || 'materials_' + window.materialJobId + '.zip';
       document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-      applyPayload(await Studio.api(base)); Studio.notice('採用素材を書き出しました。');
+      applyPayload(await Studio.api(base));
+      if (!table && exportPlan.ready_for_editing && exportPlan.review_comments.open === 0 && exportPlan.selection_hash) {
+        readyExport = {hash:exportPlan.selection_hash, revision:exportPlan.material_revision};
+      }
+      Studio.notice('採用素材を書き出しました。');
     } catch (error) { Studio.notice(error.message, true); }
-    finally { setBusy(false); }
+    finally {
+      setBusy(false);
+      if (readyExport && document.activeElement === $('download')) $('prepare-edit').focus({preventScroll:true});
+    }
   }
   $('download').addEventListener('click', async event => {
     event.preventDefault(); if (busy) return;
+    readyExport = null;
     setBusy(true);
     try {
       await flushChanges();

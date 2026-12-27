@@ -3,7 +3,7 @@
 - 「グリッド」で大きな絵と原稿が並び、絵を押すと「大きく比較・採用」が開いて前後の場面へ移れる
 - 採用中の画像がグリッドの絵になる。切り替えはこのブラウザに残り、「センテンスごと」に戻せる
 - 章の札で章を切り替え、一覧の下の「次の章」で次の章へ進める
-外へは送らない（同じ住所の GET と採用の保存だけを通す）。
+外へは送らない（同じ住所の画面、採用の保存、合成データのZIP書き出しだけを通す）。
 """
 from urllib.parse import urlsplit
 
@@ -46,7 +46,7 @@ def exercise_grid(browser, origin, root, width):
 
     def local_only(route):
         parsed = urlsplit(route.request.url)
-        if parsed.netloc == urlsplit(origin).netloc and (route.request.method == "GET" or parsed.path.endswith(("/sync", "/selection", "/variant"))):
+        if parsed.netloc == urlsplit(origin).netloc and (route.request.method == "GET" or parsed.path.endswith(("/sync", "/selection", "/variant", "/export"))):
             return route.continue_()
         if parsed.netloc == urlsplit(origin).netloc:
             errors.append(parsed.path)  # 同じサーバーへの想定外の送信（生成・保存）は誤り
@@ -219,6 +219,27 @@ def exercise_grid(browser, origin, root, width):
         expect(page.locator("#download")).to_have_text("ZIPを保存")
         expect(page.locator("#review-next.dark")).to_have_count(0)
         assert len(store.load_library(last)["selections"]) == 6
+        prepare = page.locator("#prepare-edit")
+        expect(prepare).to_be_hidden()
+        with page.expect_download() as saved:
+            page.keyboard.press("Enter")
+        assert saved.value.failure() is None
+        expect(prepare).to_be_visible()
+        expect(prepare).to_be_focused()
+        expect(prepare).to_have_attribute("href", "https://henshu.apprendre.jp/prepare/")
+        expect(prepare).to_have_attribute("rel", "noopener noreferrer")
+        expect(page.locator("#download.dark")).to_have_count(0)
+        expect(page.locator("#next-action")).to_be_hidden()
+        assert prepare.evaluate("a => a.getBoundingClientRect().right <= innerWidth")
+        page.locator("#undo").click()
+        expect(page.locator("#download")).to_have_text("途中版ZIP")
+        expect(prepare).to_be_hidden()
+        with page.expect_download() as draft:
+            page.locator("#download").click()
+            page.locator("#export-confirm").click()
+        assert draft.value.failure() is None
+        expect(page.locator("#refresh")).to_be_enabled()
+        expect(prepare).to_be_hidden()
         assert not errors, errors
         print(f"Chrome {width}px: grid, keys, saved layout, chapter scope and final ZIP focus passed", flush=True)
     finally:

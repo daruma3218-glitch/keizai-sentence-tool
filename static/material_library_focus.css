@@ -12,6 +12,8 @@
 .job-history a { display:block; white-space:nowrap; padding:10px; font-size:13px; }
 .job-history a:hover, .job-history a:focus-visible { background:#ecf6f2; }
 .selection-toolbar .summary-bar { padding:6px 12px; }
+.selection-toolbar #prepare-edit { display:flex; width:fit-content; margin-top:5px; min-height:42px; }
+.selection-toolbar #prepare-edit[hidden], .selection-toolbar #next-action[hidden] { display:none; }
 .selection-toolbar #next-action:empty, .selection-toolbar #clear-view[hidden],
 .selection-toolbar #visible-count:empty, .selection-toolbar [data-filter][hidden] { display:none; }
 .selection-toolbar .adoption-progress { margin-bottom:6px; }
