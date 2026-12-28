@@ -1,5 +1,6 @@
 """Offline round trip, including the actual staff HTTP handler."""
 import base64
+import gzip
 import json
 import os
 from pathlib import Path
@@ -177,6 +178,137 @@ def test_reconstructed_is_explicit(setup):
     v.backfill(gate)
     ref, = list(v.ready.glob("*/*.json"))
     assert vault.read(ref)["origin"] == "reconstructed"
+
+
+def held_export(setup, monkeypatch, name=".jabcdefgh"):
+    client, headers, v, gate, d, *_ = setup
+    path = d/name
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"partial bytes must survive")
+    hand = store.handoff(d)
+    result = client.post(f"/api/material-jobs/{JOB}/export",
+                         json={"revision": hand["material_revision"], "selection_hash": hand["selection_hash"]},
+                         headers=headers)
+    assert result.status_code == 200 and result.data.startswith(b"PK")
+    result.close()
+    assert JOB in v.retry and not list(v.pending.iterdir())
+    # Accommodate filesystems with coarse timestamp granularity.
+    last = d/"material_last_export.json"
+    later = time.time_ns() + 2_000_000_000
+    os.utime(last, ns=(later, later))
+    v.backfill(gate)
+    assert not list(v.pending.iterdir())  # still fresh
+    monkeypatch.setattr(vault.time, "time_ns", lambda: later + vault.QUIET_NS + 1)
+    return path
+
+
+def test_recover_old_scratch_when_idle_and_queue_until_space_returns(setup, monkeypatch, capsys):
+    client, headers, v, gate, d, old, objects, sign = setup
+    path = held_export(setup, monkeypatch)
+    with pytest.raises(peer.Hold, match="changing"):
+        list(vault.files(d))
+    before = {p: store.digest(p) for p in d.rglob("*") if p.is_file()}
+    v.backfill(gate, only={JOB})
+    folder, = v.pending.iterdir()
+    doc = json.loads(gzip.decompress((folder/"receipt.gz").read_bytes()))
+    assert doc["origin"] == "reconstructed" and not doc["local_only"] and not doc.get("sources")
+    assert vault.read(folder/"local_ok")["zip_sha"] == doc["zip_sha"]
+    assert not list(v.ready.iterdir()) and not list(v.state.glob("recover-*"))
+    for source, sha in before.items():
+        assert store.digest(source) == sha == store.digest(folder/sha)
+        assert not (folder/sha).samefile(source)
+    assert "job/" + path.name in doc["files"]
+    assert path.name not in capsys.readouterr().out
+    v.backfill(gate)
+    assert list(v.pending.iterdir()) == [folder]
+    saved = gate.space
+    gate.space = lambda: {"available": 0}
+    with pytest.raises(peer.Hold, match="reserve"):
+        v.transfer(gate, folder)
+    gate.space = saved
+    v.transfer(gate, folder)
+    ref, = v.ready.glob("*/*.json")
+    restored = vault.fetch(gate, vault.read(ref)["oid"])
+    assert restored["files"] == doc["files"] and restored["zip_sha"] == doc["zip_sha"]
+    assert path.exists() and old.exists()
+    with pytest.raises(peer.Hold, match="changing"):
+        list(vault.files(d))
+
+
+@pytest.mark.parametrize("name", ["unrecognized.tmp", ".unknown/data.bin", ".unknown/.jabcdefgh", ".unknown"])
+def test_unrecognized_names_stay_on_original_disk_even_if_peer_has_space(setup, monkeypatch, name):
+    client, headers, v, gate, d, old, objects, sign = setup
+    path = held_export(setup, monkeypatch, name)
+    before = dict(objects)
+    v.backfill(gate)
+    folder, = v.pending.iterdir()
+    with pytest.raises(peer.Hold, match="local_only"):
+        v.transfer(gate, folder)
+    assert before == objects and not list(v.ready.iterdir())
+    assert (folder/"local_ok").exists() and (folder/store.digest(path)).read_bytes() == path.read_bytes()
+    path.write_bytes(b"later version")
+    vault.LocalSnapshot(folder).verify()
+    assert path.read_bytes() == b"later version"
+
+
+def test_verified_recovery_survives_failed_refresh_until_a_new_one_is_verified(setup, monkeypatch):
+    client, headers, v, gate, d, old, objects, sign = setup
+    held_export(setup, monkeypatch, ".unknown")
+    v.backfill(gate)
+    first, = v.pending.iterdir()
+    last = d/"material_last_export.json"
+    saved = vault.read(last)
+    newer = vault.datetime.fromisoformat(saved["exported_at"]) + vault.timedelta(seconds=3)
+    store.save(last, dict(saved, exported_at=newer.isoformat()))
+    os.utime(last, ns=(time.time_ns(), time.time_ns()))
+    with monkeypatch.context() as limited:
+        limited.setattr(vault.shutil, "disk_usage", lambda _: SimpleNamespace(free=12))
+        v.backfill(gate)
+    assert list(v.pending.iterdir()) == [first] and (first/"local_ok").exists()
+    v.backfill(gate)
+    second, = v.pending.iterdir()
+    assert first != second and (second/"local_ok").exists()
+    assert json.loads(gzip.decompress((second/"receipt.gz").read_bytes()))["when"] == newer.isoformat()
+
+
+def test_new_file_after_last_export_is_not_an_abandoned_write(setup, monkeypatch):
+    client, headers, v, gate, d, *_ = setup
+    path = held_export(setup, monkeypatch)
+    after = (d/"material_last_export.json").stat().st_mtime_ns + 1_000_000_000
+    os.utime(path, ns=(after, after))
+    monkeypatch.setattr(vault.time, "time_ns", lambda: after + vault.QUIET_NS + 1)
+    with pytest.raises(peer.Hold, match="later_edit"):
+        vault.held_files(d)
+    v.backfill(gate)
+    assert path.exists() and not list(v.pending.iterdir())
+
+
+@pytest.mark.parametrize("failure", ["revision", "selection", "busy", "space", "scratch", "added", "corrupt"])
+def test_do_not_publish_incomplete_recovery(setup, monkeypatch, failure):
+    client, headers, v, gate, d, old, objects, sign = setup
+    path = held_export(setup, monkeypatch)
+    if failure in ("revision", "selection"):
+        last = vault.read(d/"material_last_export.json")
+        last["revision" if failure == "revision" else "selection_hash"] = "different"
+        store.save(d/"material_last_export.json", last)
+    elif failure == "busy":
+        v.module._deploy_guard._busy = lambda: True
+    elif failure == "space":
+        monkeypatch.setattr(vault.shutil, "disk_usage", lambda _: SimpleNamespace(free=vault.RECOVERY_RESERVE))
+    else:
+        verify = vault.LocalSnapshot.verify
+        def interrupt(self, **kwargs):
+            if failure == "corrupt":
+                (self.folder/store.digest(old)).write_bytes(b"broken")
+            verify(self, **kwargs)
+            if failure == "scratch":
+                path.write_bytes(b"still writing")
+            elif failure == "added":
+                (d/"new.txt").write_bytes(b"changed")
+        monkeypatch.setattr(vault.LocalSnapshot, "verify", interrupt)
+    v.backfill(gate)
+    assert not list(v.pending.iterdir()) and not list(v.ready.iterdir())
+    assert not list(v.state.glob("recover-*")) and path.exists() and old.exists()
 
 
 def test_refuse_public_route(monkeypatch):

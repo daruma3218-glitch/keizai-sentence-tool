@@ -32,6 +32,8 @@ LOCK = threading.RLock()
 WAKE = threading.Event()
 LIMIT = 2_000_000_000
 LOCAL_BUFFER = 128_000_000
+RECOVERY_RESERVE = 2_000_000_000
+QUIET_NS = 15 * 60 * 1_000_000_000
 current = None
 JST = timezone(timedelta(hours=9))
 
@@ -138,16 +140,65 @@ def walk(folder):
             yield path
 
 
-def files(d):
+def unfinished(name):
+    return any(part.startswith(".") for part in Path(name).parts) or name.endswith(".tmp")
+
+
+def work_stamp(path):
+    s = regular(path)
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+def held_files(d):
+    """An old scratch name is not proof of an active writer. Never remove it.
+
+    Only the isolated backup may keep these files. The staff export, release
+    and retirement checks still reject every unfinished name.
+    """
+    import job_recovery
+    exported = regular(d/"material_last_export.json").st_mtime_ns
+    cutoff = time.time_ns() - QUIET_NS
+    keep = {}
+    kinds = {}
+    areas = set()
+    for path in walk(d):
+        name = relative(path.relative_to(d).as_posix())
+        if name.startswith("thumbs/") or not unfinished(name):
+            continue
+        info = work_stamp(path)
+        parts = Path(name).parts
+        areas.add("root" if len(parts) == 1 else parts[0] if parts[0] in
+                  {"images", "material_assets", "material_operations", "images_recovery_originals"} else "other")
+        hidden_parent = any(p.startswith(".") for p in parts[:-1])
+        known = not hidden_parent and job_recovery._LEFT.fullmatch(path.name)
+        kind = ("scratch" if known else "temporary" if name.endswith(".tmp") else
+                "hidden_dir" if hidden_parent else "hidden")
+        kinds[kind] = kinds.get(kind, 0) + 1
+        keep[name] = info
+    require(keep and len(keep) < 16000, "changed")
+    quiet = all(max(s[3:]) < cutoff for s in keep.values())
+    prior = all(max(s[3:]) < exported for s in keep.values())
+    print(f"[material-vault] guarded={tag(d.name)} quiet={int(quiet)} prior={int(prior)} "
+          f"area={','.join(sorted(areas))} " +
+          " ".join(f"{k}={v}" for k, v in sorted(kinds.items())), flush=True)
+    require(prior, "later_edit")
+    require(quiet, "changing")
+    return keep, set(kinds) != {"scratch"}
+
+
+def files(d, *, keep=None):
+    seen = set()
     for path in walk(d):
         name = relative(path.relative_to(d).as_posix())
         # Only generated display cache is excluded. All editing state and
         # uploads, including unselected candidates, are part of the backup.
         if name.startswith("thumbs/"):
             continue
-        require(not any(part.startswith(".") for part in Path(name).parts)
-                and not name.endswith(".tmp"), "changing")
+        if unfinished(name):
+            require(keep and keep.get(name) == work_stamp(path), "changing")
+            seen.add(name)
         yield "job/" + name, path
+    require(not keep or seen == keep.keys(), "changed")
     ctx = store.read(d/"material_context.json")
     require(ctx["job_id"] == d.name)
     project = store.project_file(d.parent.parent, ctx["project_id"])
@@ -163,19 +214,19 @@ def stamp(p):
 
 
 @memory_watch.phase("vault.snapshot")
-def freeze(d, folder, data, zip_path):
+def freeze(d, folder, data, zip_path, *, keep=None):
     require(JOB.fullmatch(d.name) and data["context"]["job_id"] == d.name, "job")
     blobs = blob_table(d)
     require(all(regular(d/n).st_size > 0 for n in blobs))
     links = {h: d/name for name, h in blobs.items()}
-    listings = {name: stamp(p) for name, p in files(d)}
+    listings = {name: stamp(p) for name, p in files(d, keep=keep)}
     require(len(listings) < 16000, "file_limit")
     manifest = {"job": d.name, "revision": data["material_revision"], "selection": data["selection_hash"],
                 "when": data["exported_at"], "files": {}, **zip_map(zip_path, data)}
     folder.mkdir(mode=0o700)
     total = 0
     copied = 0
-    for name, path in files(d):
+    for name, path in files(d, keep=keep):
         old = listings[name]
         # 候補の絵（material_assets/<印>）は、名前が中身の印で書き換わらない。ここでは読み直さず、倉庫へ送る時（send）に
         # 1枚ずつ照合する。ここは全員の採用・メモを待たせる鍵の中なので、同じ絵を何度も読まない（2026-12-23）
@@ -188,7 +239,12 @@ def freeze(d, folder, data, zip_path):
             continue
         total += old[2]
         require(total <= LIMIT, "case_limit")
-        if sha in links:
+        if keep:
+            # Recovery runs outside the staff lock. Make a complete copy on the
+            # existing disk, with no live inodes or deferred source paths.
+            require(shutil.disk_usage(folder).free > old[2] + LOCAL_BUFFER + RECOVERY_RESERVE, "staging_space")
+            shutil.copyfile(path, dest)
+        elif sha in links:
             os.link(links[sha], dest)
         else:
             # Large originals can be streamed from the live file if the disk is
@@ -201,8 +257,9 @@ def freeze(d, folder, data, zip_path):
             require(shutil.disk_usage(folder).free > old[2] + LOCAL_BUFFER, "staging_space")
             shutil.copyfile(path, dest)
             copied += old[2]
-        require(regular(dest).st_size == old[2] and (sha in links or store.digest(dest) == sha), "changed")
-    require({name: stamp(p) for name, p in files(d)} == listings, "changed")
+        require(regular(dest).st_size == old[2] and
+                ((not keep and sha in links) or store.digest(dest) == sha), "changed")
+    require({name: stamp(p) for name, p in files(d, keep=keep)} == listings, "changed")
     require(all(x.get("sha") is None or (folder/x["sha"]).is_file() for x in manifest["zip"]))
     return manifest
 
@@ -348,7 +405,7 @@ class LocalSnapshot:
             source.seek(offset)
             return source.read(CHUNK)
 
-    def verify(self):
+    def verify(self, *, announce=True):
         folder = self.folder
         doc = json.loads(gzip.decompress((folder/"receipt.gz").read_bytes()))
         require(not doc.get("sources"), "live_references")
@@ -358,8 +415,9 @@ class LocalSnapshot:
             d, _ = rebuild(doc, Path(tmp), self)
             edit_probe(d)
         save(folder/"local_ok", encode(dict(when=int(time.time()), zip_sha=doc["zip_sha"])))
-        print(f"[material-vault] locally_verified={tag(doc['job'])} source={doc['origin']} "
-              f"files={len(doc['files'])}", flush=True)
+        if announce:
+            print(f"[material-vault] locally_verified={tag(doc['job'])} source={doc['origin']} "
+                  f"files={len(doc['files'])}", flush=True)
 
 
 class Vault:
@@ -378,6 +436,7 @@ class Vault:
         self.sending = ""  # いま送っている控え。新しい控えができても、これは消さない
         self.pending_lock = threading.Lock()
         self.backfilled = False
+        self.retry = set()
         self.last_count = None
         self.last_history_summary = None
 
@@ -500,6 +559,7 @@ class Vault:
         doc = json.loads(gzip.decompress(receipt.read_bytes()))
         job = doc["job"]
         require(JOB.fullmatch(job) and folder.name.startswith(job+"-"))
+        require(not doc.get("local_only"), "local_only")
         ref = self.ready / job / (folder.name + ".json")
         cache = self.state/"objects.json"
         objects = read(cache) if cache.exists() else {}
@@ -548,8 +608,82 @@ class Vault:
 
 
 
+    def earlier_recovery(self, d, last):
+        """A second staff export can supersede a verified, unsent reconstruction.
+        An old queue entry, an original ZIP or a transfer in progress is protected.
+        """
+        previous = list(self.pending.glob(d.name+"-*"))
+        if not previous:
+            return None
+        require(len(previous) == 1, "pending")
+        folder = previous[0]
+        receipt = folder/"receipt.gz"
+        require(not folder.is_symlink() and folder.name != self.sending and not (folder/"oid").exists()
+                and (folder/"local_ok").is_file() and regular(receipt).st_size < CHUNK, "pending")
+        old = json.loads(gzip.decompress(receipt.read_bytes()))
+        require(old["job"] == d.name and old["origin"] == "reconstructed" and "local_only" in old
+                and old["zip_sha"] == read(folder/"local_ok")["zip_sha"]
+                and datetime.fromisoformat(old["when"]) < datetime.fromisoformat(last["exported_at"]), "pending")
+        return folder
+
+    def recover_export(self, d, last, keep, local_only):
+        """Publish only after a full disposable restore. Never alter the live tree."""
+        import material_routes
+
+        def idle():
+            guard = self.module._deploy_guard
+            require(not self.read_only() and not (self.state/"stop").exists()
+                    and guard.intake_open() and not guard._busy() and not history.retired(d)
+                    and not any(k[0] == d.name for k in material_routes.ACTIVE), "busy")
+
+        def check_export():
+            require(read(d/"material_last_export.json") == last, "changed")
+            hand = store.handoff(d, verify=False)
+            require(last["revision"] == hand["material_revision"] and
+                    last["selection_hash"] == hand["selection_hash"], "later_edit")
+            hand["exported_at"] = last["exported_at"]
+            return hand
+
+        require(d.parent == self.root/"output" and keep and JOB.fullmatch(d.name), "job")
+        idle()
+        previous = self.earlier_recovery(d, last)
+        before = {name: work_stamp(p) for name, p in files(d, keep=keep)}
+        require(len(before) < 16000, "file_limit")
+        hand = check_export()
+        require(shutil.disk_usage(self.state).free > RECOVERY_RESERVE + LOCAL_BUFFER, "staging_space")
+        # Nothing in this temporary tree is visible to transfer or cleanup.
+        with tempfile.TemporaryDirectory(dir=self.state, prefix="recover-") as tmp:
+            staged = Path(tmp)/"snapshot"
+            with tempfile.TemporaryDirectory() as scratch:
+                path = Path(scratch)/"backfill.zip"
+                material_routes.write_export(d, hand, path, True)
+                idle()
+                doc = freeze(d, staged, hand, path, keep=keep)
+            doc.update(version=1, origin="reconstructed", local_only=local_only)
+            packed = gzip.compress(encode(doc), mtime=0)
+            require(len(packed) < CHUNK, "receipt_size")
+            save(staged/"receipt.gz", packed)
+            idle()
+            LocalSnapshot(staged).verify(announce=False)
+            dest = self.pending / (d.name + "-" + uuid.uuid4().hex)
+            idle()
+            with store.LOCK:
+                check_export()
+                require(before == {n: work_stamp(p) for n, p in files(d, keep=keep)}, "changed")
+                require(self.earlier_recovery(d, last) == previous and not (self.ready/d.name).exists()
+                        and not (self.cold/(d.name+".json")).exists(), "newer")
+                require(not self.read_only() and not (self.state/"stop").exists(), "busy")
+                staged.rename(dest)
+                if previous:
+                    self.drop_older(d.name, dest)
+        print(f"[material-vault] locally_verified={tag(d.name)} source=reconstructed "
+              f"files={len(before)} kept={len(keep)} local_only={int(local_only)} "
+              f"unique={sum({h: n for h, n, _ in doc['files'].values()}.values())}", flush=True)
+        if not local_only:
+            WAKE.set()
+
     @memory_watch.phase("vault.backfill")
-    def backfill(self, gate):
+    def backfill(self, gate, only=None):
         """Rebuild a previous export only if revision and selection still agree.
         These are clearly tagged reconstructions, never claimed as original downloads.
         """
@@ -557,18 +691,39 @@ class Vault:
         records = []
         for path in (self.root/"output").glob("*/material_last_export.json"):
             d = path.parent
+            if only is not None and d.name not in only:
+                continue
             if (not JOB.fullmatch(d.name) or d.is_symlink() or history.retired(d) or (self.ready/d.name).exists()
-                    or any(self.pending.glob(d.name+"-*")) or (self.cold/(d.name+".json")).exists()):
+                    or (self.cold/(d.name+".json")).exists()):
                 continue
             try:
-                amount = sum(regular(p).st_size for _, p in files(d))
-                records.append((amount, d))
+                waiting = any(self.pending.glob(d.name+"-*"))
+                if waiting:
+                    self.earlier_recovery(d, read(path))
+                keep, local_only = None, False
+                try:
+                    amount = sum(regular(p).st_size for _, p in files(d))
+                    if waiting:
+                        continue
+                except Hold as exc:
+                    if str(exc) != "changing":
+                        raise
+                    keep, local_only = held_files(d)
+                    amount = sum(regular(p).st_size for _, p in files(d, keep=keep))
+                records.append((amount, d, keep, local_only))
             except Exception as exc:
+                if isinstance(exc, Hold) and str(exc) == "pending":
+                    continue
                 log_error("inventory", exc, d.name)
-        for amount, d in sorted(records):
+                if isinstance(exc, Hold) and str(exc) in ("changing", "changed"):
+                    self.retry_export(d.name)
+        for amount, d, keep, local_only in sorted(records):
             try:
                 require(not self.read_only() and not self.module._deploy_guard._busy(), "busy")
                 last = read(d/"material_last_export.json")
+                if keep:
+                    self.recover_export(d, last, keep, local_only)
+                    continue
                 with store.LOCK:
                     hand = store.handoff(d)
                     require(last["revision"] == hand["material_revision"] and
@@ -587,7 +742,13 @@ class Vault:
                         self.transfer(gate, folder)
             except Exception as exc:
                 log_error("prior_export", exc, d.name)
+                if isinstance(exc, Hold) and str(exc) in ("busy", "changing", "changed"):
+                    self.retry_export(d.name)
                 self.audit(key="prior-"+tag(d.name), result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
+
+    def retry_export(self, job):
+        with LOCK:
+            self.retry.add(job)
 
     @memory_watch.phase("vault.transfer")
     def transfer(self, gate, folder):
@@ -858,13 +1019,17 @@ class Vault:
                             log_error("send", exc, folder.name[:22])
                             self.audit(key="queue-"+tag(folder.name), result=str(exc) if isinstance(exc, Hold)
                                        else type(exc).__name__)
-                    if (not self.backfilled and getattr(self.module, "_space_checked", True)
+                    if ((not self.backfilled or self.retry) and getattr(self.module, "_space_checked", True)
                             and not self.module._deploy_guard._busy()):
+                        with LOCK:
+                            only = self.retry if self.backfilled else None
+                            self.retry = set()
                         print("[material-vault] prior_exports=checking", flush=True)
-                        self.backfill(gate)
+                        self.backfill(gate, only)
                         self.backfilled = True
                         print(f"[material-vault] prior_exports=done free={shutil.disk_usage(self.state).free} "
                               f"pending={len(list(self.pending.glob('*/receipt.gz')))} "
+                              f"local_ok={len(list(self.pending.glob('*/local_ok')))} "
                               f"verified={len(list(self.ready.glob('*/*.json')))}", flush=True)
                     if gate is None:
                         WAKE.wait(900)
@@ -923,6 +1088,8 @@ def capture_export(d, data, path, record):
             current.enqueue(d, data, path, "staff" if record else "legacy")
         except Exception as exc:
             log_error("snapshot", exc, d.name)
+            if record and isinstance(exc, Hold) and str(exc) == "changing":
+                current.retry_export(d.name)
 
 
 def before_job(job):
