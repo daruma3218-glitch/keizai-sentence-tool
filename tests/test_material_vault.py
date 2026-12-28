@@ -170,6 +170,125 @@ def test_corrupt_and_busy_then_after_30_days_and_reopen(setup):
     assert old.exists()
 
 
+@pytest.mark.parametrize("target", ["local", "remote", "backfill"])
+def test_verification_uses_only_the_vault_volume_and_preserves_sources(setup, monkeypatch, target):
+    client, headers, v, gate, d, old, objects, sign = setup
+    if target == "backfill":
+        held_export(setup, monkeypatch, ".unknown")
+    else:
+        folder, _ = submit(setup)
+    before = (old.read_bytes(), store.load_library(d))
+    restored = []
+    probe = vault.edit_probe
+
+    def observe(copy):
+        # Only the probe runs in a private, empty tree on the persistent volume.
+        scratch = copy.parent.parent
+        assert scratch.parent == v.state and scratch.name.startswith("verify-")
+        assert copy != d and (scratch / ("materials_" + JOB + ".zip")).is_file()
+        restored.append(scratch)
+        probe(copy)
+
+    monkeypatch.setattr(vault, "edit_probe", observe)
+    if target == "backfill":
+        v.backfill(gate)
+    elif target == "local":
+        with pytest.raises(peer.Hold):
+            v.transfer(None, folder)
+        assert (folder/"local_ok").exists()
+    else:
+        v.send(gate, folder)
+        assert list(v.ready.glob("*/*.json"))
+    assert len(restored) == 1 and not restored[0].exists()
+    assert (old.read_bytes(), store.load_library(d)) == before
+
+
+@pytest.mark.parametrize("reason", ["space", "busy", "probe", "space_after_copy"])
+def test_verification_holds_before_publication_without_touching_existing_material(setup, monkeypatch, reason):
+    client, headers, v, gate, d, old, objects, sign = setup
+    folder, _ = submit(setup)
+    other = v.state/"verify-unrelated"
+    other.mkdir()
+    (other/"keep").write_bytes(b"untouched")
+    before = (old.read_bytes(), store.load_library(d))
+    checker = vault.LocalSnapshot(folder)
+    with monkeypatch.context() as change:
+        if reason == "space":
+            # Enough for small test files but not for the protected capacity as well.
+            change.setattr(vault.shutil, "disk_usage", lambda _: SimpleNamespace(
+                free=vault.RECOVERY_RESERVE + vault.LOCAL_BUFFER + 1))
+            change.setattr(checker, "get", lambda part: pytest.fail("must check free space before restore"))
+        if reason == "probe":
+            def broken_probe(copy):
+                raise OSError("simulated edit failure")
+            change.setattr(vault, "edit_probe", broken_probe)
+        if reason == "space_after_copy":
+            actual_get = checker.get
+            def fill(part):
+                change.setattr(vault.shutil,"disk_usage",lambda _: SimpleNamespace(free=1))
+                return actual_get(part)
+            change.setattr(checker,"get",fill)
+        if reason == "busy":
+            change.setattr(vault,"VERIFY_LOCK",threading.Lock())
+            vault.VERIFY_LOCK.acquire()
+        with pytest.raises((peer.Hold, OSError)):
+            checker.verify(scratch=v.state)
+    assert not (folder/"local_ok").exists() and (folder/"receipt.gz").is_file()
+    assert not list(v.ready.glob("*/*.json")) and list(v.state.glob("verify-*")) == [other]
+    assert (other/"keep").read_bytes() == b"untouched"
+    assert (old.read_bytes(),store.load_library(d)) == before
+    checker.verify(scratch=v.state)
+    assert (folder/"local_ok").exists() and list(v.state.glob("verify-*")) == [other]
+
+
+def test_pre_retire_verification_also_stays_on_volume(setup, monkeypatch):
+    client, headers, v, gate, d, old, objects, sign = setup
+    ref = aged(setup)
+    probe = vault.edit_probe
+    checks = []
+
+    def observe(copy):
+        assert copy.parent.parent.parent == v.state
+        checks.append(copy)
+        probe(copy)
+
+    monkeypatch.setattr(vault, "edit_probe", observe)
+    with monkeypatch.context() as limited:
+        limited.setattr(vault.shutil, "disk_usage", lambda _: SimpleNamespace(free=vault.RECOVERY_RESERVE))
+        with pytest.raises(peer.Hold, match="restore_space"):
+            v.retire(gate, sign(), ref)
+        assert old.is_file() and not checks
+    v.retire(gate, sign(), ref)
+    assert len(checks) == 1 and not checks[0].exists()
+
+
+def test_leftovers_and_space_warn_without_touching_earlier_copies(setup, monkeypatch, capsys):
+    client, headers, v, gate, d, old, objects, sign = setup
+    folder, _ = submit(setup)
+    checker = vault.LocalSnapshot(folder)
+    with monkeypatch.context() as just_enough:
+        just_enough.setattr(vault.shutil,"disk_usage",lambda _: SimpleNamespace(
+            free=vault.LOCAL_BUFFER + vault.RECOVERY_RESERVE + 250_000_000))
+        checker.verify()  # Even if omitted, a running service uses its vault volume.
+    assert "verify_warning left=0" in capsys.readouterr().out
+    for i in range(2):
+        other = v.state/f"verify-interrupted-{i}"
+        other.mkdir()
+        (other/"keep").write_bytes(b"unchanged")
+    ready = (folder/"local_ok").read_bytes()
+    with pytest.raises(peer.Hold, match="verify_leftovers"):
+        checker.verify(scratch=v.state)
+    assert "verify_warning left=2" in capsys.readouterr().out
+    assert (folder/"local_ok").read_bytes() == ready
+    assert [(p/"keep").read_bytes() for p in v.state.glob("verify-*")] == [b"unchanged"]*2
+
+
+def test_restore_estimate_charges_every_duplicate_and_zip_entry():
+    doc = {"files": {"job/a":["s",900_000_000,0],"job/b":["s",900_000_000,0]},
+           "zip":[{"sha":"s"},{"raw":"YWJj"}]}
+    assert vault.restore_bytes(doc) >= 2_700_000_003
+
+
 def test_reconstructed_is_explicit(setup):
     client, headers, v, gate, d, old, objects, sign = setup
     hand = store.handoff(d)

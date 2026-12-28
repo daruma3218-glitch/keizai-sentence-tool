@@ -29,6 +29,7 @@ from material_peer import CHUNK, HEX, Client, Hold, digest, require
 
 JOB = re.compile(r"[0-9]{8}_[0-9]{6}_[a-z0-9]{6}")
 LOCK = threading.RLock()
+VERIFY_LOCK = threading.Lock()
 WAKE = threading.Event()
 LIMIT = 2_000_000_000
 LOCAL_BUFFER = 128_000_000
@@ -276,16 +277,21 @@ def validate_tree(d, doc, *, edited=False):
     return hand
 
 
+def restore_bytes(doc):
+    # Count duplicate paths and the rebuilt ZIP as well as unique payloads.
+    files = doc["files"].values()
+    sizes = {f[0]: f[1] for f in files}
+    zip_size = sum(sizes[t["sha"]] if "sha" in t else len(t["raw"]) for t in doc["zip"])
+    return sum(f[1] for f in files) + zip_size
+
+
 @memory_watch.phase("vault.rebuild")
-def rebuild(doc, root, gate):
+def rebuild(doc, root, gate, *, reserve=0):
     # Restore to a separate empty directory; never extract untrusted ZIP paths.
     job = doc["job"]
     require(JOB.fullmatch(job) and not any(root.iterdir()))
     d = root/"output"/job
-    sizes = {f[0]: f[1] for f in doc["files"].values()}
-    zip_size = sum(sizes[t["sha"]] if "sha" in t else len(t["raw"]) for t in doc["zip"])
-    require(shutil.disk_usage(root).free > sum(f[1] for f in doc["files"].values()) +
-            zip_size + LOCAL_BUFFER, "restore_space")
+    require(shutil.disk_usage(root).free > restore_bytes(doc) + reserve + LOCAL_BUFFER, "restore_space")
     cache = {}
     for name, (sha, size, ns) in doc["files"].items():
         require(HEX.fullmatch(sha))
@@ -379,14 +385,35 @@ def fetch(gate, oid):
     return doc
 
 
-def check_restore(gate, oid, job):
+def verify_copy(doc, gate, scratch):
+    # The service's /tmp has a separate quota which disk_usage cannot see.
+    # Only the disposable verification tree belongs here, never a live job.
+    require(scratch.is_dir() and not scratch.is_symlink(), "restore_space")
+    require(VERIFY_LOCK.acquire(blocking=False), "busy")
+    try:
+        # A forced restart may have interrupted the context manager. Count
+        # leftover private trees only. Never delete or reuse an earlier tree.
+        left = sum(p.name.startswith("verify-") for p in scratch.iterdir())
+        free = shutil.disk_usage(scratch).free
+        need = restore_bytes(doc) + RECOVERY_RESERVE + LOCAL_BUFFER
+        if left or free < need + 1_000_000_000:
+            print(f"[material-vault] verify_warning left={left} free={free} need={need}", flush=True)
+        require(left < 2, "verify_leftovers")
+        require(free > need, "restore_space")
+        with tempfile.TemporaryDirectory(prefix="verify-", dir=scratch) as tmp:
+            root = Path(tmp)
+            d, hand = rebuild(doc, root, gate, reserve=RECOVERY_RESERVE)
+            require(shutil.disk_usage(root).free > RECOVERY_RESERVE + LOCAL_BUFFER, "restore_space")
+            edit_probe(d)
+        return hand
+    finally:
+        VERIFY_LOCK.release()
+
+
+def check_restore(gate, oid, job, *, scratch):
     doc = fetch(gate, oid)
     require(doc["job"] == job)
-    # Gunicorn's ephemeral scratch space is separate from /data.
-    with tempfile.TemporaryDirectory(prefix="restore-material-") as tmp:
-        d, hand = rebuild(doc, Path(tmp), gate)
-        edit_probe(d)
-    return doc, hand
+    return doc, verify_copy(doc, gate, scratch)
 
 
 class LocalSnapshot:
@@ -405,15 +432,21 @@ class LocalSnapshot:
             source.seek(offset)
             return source.read(CHUNK)
 
-    def verify(self, *, announce=True):
+    def verify(self, *, announce=True, scratch=None):
         folder = self.folder
         doc = json.loads(gzip.decompress((folder/"receipt.gz").read_bytes()))
         require(not doc.get("sources"), "live_references")
         doc["objects"] = {sha: [(sha, i) for i in range(0, n, CHUNK)]
                           for sha, n, _ in doc["files"].values()}
-        with tempfile.TemporaryDirectory(prefix="restore-queued-") as tmp:
-            d, _ = rebuild(doc, Path(tmp), self)
-            edit_probe(d)
+        if scratch is None and current is not None:
+            scratch = current.state
+        if scratch is None:
+            # Standalone checks on a PC still use its short, private temp path.
+            with tempfile.TemporaryDirectory(prefix="restore-queued-") as tmp:
+                d, _ = rebuild(doc, Path(tmp), self)
+                edit_probe(d)
+        else:
+            verify_copy(doc, self, scratch)
         save(folder/"local_ok", encode(dict(when=int(time.time()), zip_sha=doc["zip_sha"])))
         if announce:
             print(f"[material-vault] locally_verified={tag(doc['job'])} source={doc['origin']} "
@@ -596,7 +629,7 @@ class Vault:
             oid = gate.put(gzip.compress(encode(doc), mtime=0))
             save(folder/"oid", encode(oid))
         oid = read(folder/"oid")
-        restored, hand = check_restore(gate, oid, job)
+        restored, hand = check_restore(gate, oid, job, scratch=self.state)
         require(restored["files"] == doc["files"] and restored["zip_sha"] == doc["zip_sha"])
         require(not self.read_only())
         save(ref, encode(dict(oid=oid, when=doc["when"], selection=doc["selection"], revision=doc["revision"],
@@ -664,7 +697,7 @@ class Vault:
             require(len(packed) < CHUNK, "receipt_size")
             save(staged/"receipt.gz", packed)
             idle()
-            LocalSnapshot(staged).verify(announce=False)
+            LocalSnapshot(staged).verify(announce=False, scratch=self.state)
             dest = self.pending / (d.name + "-" + uuid.uuid4().hex)
             idle()
             with store.LOCK:
@@ -767,7 +800,7 @@ class Vault:
             self.send(gate, folder)
         except Exception:
             if not (folder/"local_ok").exists() and (folder/"receipt.gz").is_file():
-                LocalSnapshot(folder).verify()
+                LocalSnapshot(folder).verify(scratch=self.state)
             raise
 
     def accept(self, packet):
@@ -805,7 +838,7 @@ class Vault:
         require(doc["job"] == job and receipt["zip_sha"] == doc["zip_sha"])
         self.eligible(job, doc, proof)
         # Re-read every encrypted object AFTER the full public interval.
-        checked, hand = check_restore(gate, receipt["oid"], job)
+        checked, hand = check_restore(gate, receipt["oid"], job, scratch=self.state)
         require(doc == checked and matches(hand, proof))
         selected = {v["asset"]["filename"] for row in hand["rows"]
                     for v in store.row_images(row) if v.get("asset")}
