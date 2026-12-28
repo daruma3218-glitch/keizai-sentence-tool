@@ -674,7 +674,7 @@
     const remaining = unresolved.length;
     const pending = required.length - adopted;
     const flags = rows.filter(row => lib.flags[String(row.no)]).length;
-    $('organize-flags').hidden = !flags && !data.has_export_notes && !data.flag_history;
+    $('organize-flags').hidden = !window.MaterialFlagReview || (!flags && !data.has_export_notes && !data.flag_history);
     $('organize-flags-here').hidden = filter !== 'flagged' || $('organize-flags').hidden;
     const choosing = remaining > 0 || !rows.length;
     ['generation','selection','export'].forEach((step, index) => {
@@ -1924,7 +1924,7 @@
       (waiting ? 'つながってから、もう一度書き出してください。' : '画面の下の「保存できなかった変更」で、保存するかやめるかを選んでください。'));
   }
   window.flushMaterialEditNotes = flushChanges;
-  window.MaterialFlagReview.mount({
+  window.MaterialFlagReview?.mount({
     base, flush:flushChanges, setBusy, busy:() => busy, src:id => cardSrc({id}),
     refresh:async () => applyPayload(await readLatest())
   });

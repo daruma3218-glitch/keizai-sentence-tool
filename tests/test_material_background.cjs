@@ -75,6 +75,7 @@ function fixture(saved = [], prepare = () => {}, reopened = null) {
       }},
     StudioOperation:{resume:(id, options) => new Promise((resolve,reject) => resumes.push({id,options,resolve,reject}))}
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/material_flag_review.js'),'utf8'),context);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/material_library.js'),'utf8'),context);
   async function submit(no) {
     await element('rows').events.click({target:element(no + '-generate')});
