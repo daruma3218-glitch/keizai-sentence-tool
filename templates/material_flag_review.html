@@ -1,0 +1,28 @@
+<dialog id="flag-review" aria-labelledby="fr-title">
+  <header class="dialog-heading">
+    <h2 id="fr-title">要修正をまとめて確認</h2>
+    <button class="icon-button" type="button" id="fr-close" aria-label="閉じる">×</button>
+  </header>
+  <div class="fr-tools">
+    <button type="button" id="fr-active" aria-pressed="true">要修正</button>
+    <button type="button" id="fr-history" aria-pressed="false">解除履歴</button>
+    <button type="button" id="fr-refresh">再読み込み</button>
+  </div>
+  <p id="fr-guide" class="hint"></p>
+  <p id="fr-status" role="status"></p>
+  <div id="fr-scroll" tabindex="0" aria-label="対象の場面">
+    <div id="fr-list"></div>
+  </div>
+  <div id="fr-page" class="fr-tools" hidden>
+    <button type="button" id="fr-prev">前へ</button>
+    <span id="fr-counter"></span>
+    <button type="button" id="fr-next">次へ</button>
+  </div>
+  <footer>
+    <p id="fr-selected" aria-live="polite"></p>
+    <div class="actions">
+      <button id="fr-back" type="button" class="button">戻る</button>
+      <button id="fr-apply" type="button" class="button dark" disabled>選んだ場面を確認</button>
+    </div>
+  </footer>
+</dialog>

@@ -7,6 +7,7 @@
 {% if region_edit_enabled %}<link rel="stylesheet" href="{{ url_for('static', filename='material_regions.css', v='20261124') }}">{% endif %}
 <link rel="stylesheet" href="{{ url_for('static', filename='material_batch.css', v='20261223') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='material_library_focus.css', v='20261227b') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='material_flag_review.css', v='20261228') }}">
 {% endblock %}
 {% block content %}
 <section class="library-heading">
@@ -31,6 +32,8 @@
       <div class="search-fields">
         <label class="review-filter" for="review-status-filter">状態（G列）<select id="review-status-filter"><option value="">すべて</option></select></label>
         <select id="chapter-filter" aria-label="章"><option value="">すべての章</option></select><input id="search" type="search" placeholder="原稿から検索" aria-label="原稿から検索">
+        <button type="button" class="button compact" id="organize-flags" hidden>要修正をまとめて確認</button>
+        <label class="review-filter" for="view-option" id="view-option-label" hidden>追加の絞り込み<select id="view-option"><option value="">指定なし</option></select></label>
       </div>
     </details>
   </div>
@@ -46,6 +49,7 @@
     <button id="check-none-candidates" type="button" hidden></button>
     <button id="clear-view" class="text-button" type="button" hidden>絞り込み解除</button><button id="restore-view" class="text-button" type="button" hidden>前回の位置へ</button><span class="layout-switch" role="group" aria-label="一覧の表示"><button type="button" data-layout="list" aria-pressed="true">センテンスごと</button><button type="button" data-layout="grid" aria-pressed="false">グリッド</button></span><button class="text-button" id="undo" title="直前の採用・非表示操作を戻す" aria-label="直前の採用・非表示操作を戻す">↶ 元に戻す</button>
   </div>
+  <button type="button" id="organize-flags-here" class="text-button" hidden>要修正をまとめて確認</button>
   <label id="hidden-candidates-control" class="hidden-candidates-control" hidden><input id="show-hidden-candidates" type="checkbox">非表示の候補も表示 <span id="hidden-candidates-count"></span></label>
 </div>
 <p id="undrawn" class="operation-status" data-tone="attention" hidden><span></span> <a href="/progress/{{ job_id }}">足りない絵だけを描く画面へ →</a></p>
@@ -289,13 +293,15 @@
 {% endblock %}
 {% block scripts %}
 <script>window.materialJobId = {{ job_id | tojson }}; window.materialChannelId = {{ channel.id | tojson }}; window.materialByZukai = {{ (not auto_review) | tojson }};</script>
-<script src="{{ url_for('static', filename='material_view.js', v='20261226') }}"></script>
+<script src="{{ url_for('static', filename='material_view.js', v='20261228b') }}"></script>
 <script src="{{ url_for('static', filename='material_comments.js', v='20261227b') }}"></script>
 {% if region_edit_enabled %}<script src="{{ url_for('static', filename='material_regions.js', v='20261223') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='material_photo.js', v='20261222c') }}"></script>
 <script src="{{ url_for('static', filename='material_text.js', v='20261222') }}"></script>
 <script src="{{ url_for('static', filename='material_citations.js', v='20261225') }}"></script>
 <script src="{{ url_for('static', filename='material_waiting.js', v='20261224') }}"></script>
-<script src="{{ url_for('static', filename='material_library.js', v='20261227b') }}"></script>
+{% include "material_flag_review.html" %}
+<script src="{{ url_for('static', filename='material_flag_review.js', v='20261228') }}"></script>
+<script src="{{ url_for('static', filename='material_library.js', v='20261228') }}"></script>
 <script src="{{ url_for('static', filename='material_sheet_export.js', v='20261124seq') }}"></script>
 {% endblock %}

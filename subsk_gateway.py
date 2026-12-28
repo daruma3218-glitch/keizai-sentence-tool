@@ -81,6 +81,12 @@ def _worker_alive() -> bool:
             return False
         hb = json.loads(body.decode("utf-8"))
         age = time.time() - float(hb.get("ts", 0))
+        if 0 <= age <= HEARTBEAT_FRESH_SEC and hb.get("material_views"):
+            try:
+                import material_views
+                material_views.offer(hb["material_views"])
+            except Exception:
+                pass  # A display option must never change generation availability.
         if 0 <= age <= HEARTBEAT_FRESH_SEC and hb.get("material_archive"):
             try:
                 import material_archive

@@ -1,0 +1,14 @@
+{
+  "has_hidden": ["非表示の候補あり", {"hidden":1}],
+  "many_candidates": ["候補が複数", {"visible":2}],
+  "open_selected": ["採用済みで未対応あり", {"selected":1,"pending":1}],
+  "many_open": ["未対応が2件以上", {"pending":2}],
+  "flagged_selected": ["採用済みで要修正", {"selected":1,"flagged":1}],
+  "many_selected": ["2枚以上採用", {"picks":2}],
+  "hold_rows": ["前の素材を継続", {"hold":1}],
+  "none_rows": ["素材なし", {"none":1}],
+  "many_hidden": ["非表示の候補が2枚以上", {"hidden":2}],
+  "open_flagged": ["要修正で未対応あり", {"flagged":1,"pending":1}],
+  "open_hidden": ["非表示の候補と未対応あり", {"hidden":1,"pending":1}],
+  "selected_hidden": ["採用済みで非表示の候補あり", {"selected":1,"hidden":1}]
+}

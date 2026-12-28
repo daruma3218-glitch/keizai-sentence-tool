@@ -46,6 +46,7 @@ import material_tutorial
 import memory_watch
 import image_errors
 import material_store
+import material_views
 import scene_plan
 import channel_diagrams
 from russia_materials import BLACK_BACKGROUND_MESSAGE
@@ -327,6 +328,8 @@ def version():
         "production_history": {"policy": production_history.PURPOSE, "published_days": 30,
                                "include_adopted": True, "keep_instructions": True},
         "service": "keizai-sentence-tool",
+        "material_views": material_views.status(),
+        "material_flag_review": {"select": True, "history": True, "restore": True},
         "openai_image_models": [m for m, _ in OPENAI_IMAGE_MODEL_CHOICES],
         "default_openai_image_model": default_model,
         "russia_realphoto_frame": "16:9",

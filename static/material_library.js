@@ -175,7 +175,8 @@
   function applyPayload(next, background = false) {
     if (data && next.library.revision < data.library.revision) return;
     Studio.showStorage(next.storage);
-    if (background && data && next.library.revision === data.library.revision) {
+    const resetView = updateOptions(next.view_options);
+    if (background && data && next.library.revision === data.library.revision && !resetView) {
       // Failure to persist a final status can leave the revision unchanged.
       data.library.requests = next.library.requests;
       data.failures = next.failures; data.status = next.status; data.resumable = next.resumable; data.undrawn = next.undrawn;
@@ -315,7 +316,31 @@
     const at = dialogScenes.findIndex(row => String(row.no) === reviewNo);
     return [...dialogScenes.slice(at + 1), ...dialogScenes.slice(0, Math.max(0, at))].find(row => !data.library.selections[String(row.no)] && open(row)) || null;
   }
-  const currentView = () => ({filter, reviewStatus, chapter:$('chapter-filter').value, query:$('search').value.trim(), openScenes:comments.openScenes});
+  // Extra filters are optional, local to this tab and never restored from saved settings.
+  let options = new Map(), optionTimer, optionVersion = 0;
+  function updateOptions(packet) {
+    if (packet?.issued && packet.issued < optionVersion) return false;
+    const now = Date.now(), select = $('view-option');
+    const selected = select.value;
+    const live = packet?.until * 1000 > now && Array.isArray(packet?.choices) && packet.choices.length;
+    clearTimeout(optionTimer);
+    if (!live && !options.size) return false;
+    optionVersion = Math.max(optionVersion, packet?.issued || 0);
+    options = new Map((live ? packet.choices : []).map(item => [item.id, item]));
+    select.replaceChildren(new Option('指定なし',''), ...Array.from(options.values(), item => new Option(item.label,item.id)));
+    $('view-option-label').hidden = !options.size;
+    if (live) optionTimer = setTimeout(() => {
+      if (updateOptions(null) && data) draw();
+    }, packet.until * 1000 - now + 50);
+    if (selected && !options.has(selected)) {
+      Studio.notice('追加の絞り込みを終了しました。他の検索条件はそのままです。');
+      return true;
+    }
+    select.value = selected;
+    return false;
+  }
+  const currentView = () => ({filter, reviewStatus, chapter:$('chapter-filter').value, query:$('search').value.trim(),
+    openScenes:comments.openScenes, extra:options.get($('view-option').value)});
   function drawReviewFilter(rows) {
     // Count scenes across the whole job, even when a chapter or text search hides some of them.
     const target = MaterialView.noneWithCandidates;
@@ -547,6 +572,7 @@
       if (!data) return;
       updateEditLink();
       if (filter === 'comments') { draw(); return; }
+      if (currentView().extra?.terms.pending) { draw(); return; }
       syncPending();
       document.querySelector('[data-filter="comments"]').textContent = '未対応コメント ' + comments.openScenes.size;
       document.querySelectorAll('.scene').forEach(scene => {
@@ -648,6 +674,8 @@
     const remaining = unresolved.length;
     const pending = required.length - adopted;
     const flags = rows.filter(row => lib.flags[String(row.no)]).length;
+    $('organize-flags').hidden = !flags && !data.has_export_notes && !data.flag_history;
+    $('organize-flags-here').hidden = filter !== 'flagged' || $('organize-flags').hidden;
     const choosing = remaining > 0 || !rows.length;
     ['generation','selection','export'].forEach((step, index) => {
       const element = $('library-step-' + step);
@@ -692,7 +720,7 @@
     const actions = {pending:'次の未採用へ', selected:'採用済みを見る', flagged:'要修正を見る',
       comments:'コメントを確認', empty:'場面を確認', issue:'要確認の場面へ', all:'順に確認する'};
     $('review-next').textContent = reviewTarget ? actions[reviewTarget.kind] : '該当なし';
-    const fields = [reviewStatus, view.chapter, view.query].filter(Boolean).length;
+    const fields = [reviewStatus, view.chapter, view.query, view.extra].filter(Boolean).length;
     const filtered = fields > 0 || filter !== 'all';
     $('clear-view').hidden = !filtered;
     // 絞り込んだ範囲が終わっても、別の章や検索外の場面へ勝手に移動しない。
@@ -703,7 +731,7 @@
     if (outside && !interrupted && data.status === 'completed') {
       $('next-action').textContent = '表示範囲外に要確認 ' + remaining + ' 場面';
     }
-    $('search-count').textContent = fields ? ' (' + fields + ')' : '';
+    $('search-count').textContent = view.extra ? '　' + view.extra.label + '　' + visible.length + '件' : fields ? ' (' + fields + ')' : '';
     if (initialView && fields) $('library-search').open = true;
     if (reviewStatus === MaterialView.noneWithCandidates && data.status === 'completed') {
       $('next-action').textContent = '画像を使わない場面は「素材なし」のままでOKです。';
@@ -1896,6 +1924,10 @@
       (waiting ? 'つながってから、もう一度書き出してください。' : '画面の下の「保存できなかった変更」で、保存するかやめるかを選んでください。'));
   }
   window.flushMaterialEditNotes = flushChanges;
+  window.MaterialFlagReview.mount({
+    base, flush:flushChanges, setBusy, busy:() => busy, src:id => cardSrc({id}),
+    refresh:async () => applyPayload(await readLatest())
+  });
   function markNote(id, state) {
     const before = noteTrouble.get(id);
     if (['waiting','error','conflict'].includes(state)) noteTrouble.set(id, state); else noteTrouble.delete(id);
@@ -1968,6 +2000,7 @@
   }));
   $('search').addEventListener('input', () => { draw(); savePosition(); });
   $('chapter-filter').addEventListener('change', () => { draw(); savePosition(); });
+  $('view-option').addEventListener('change', () => draw());
   $('review-status-filter').addEventListener('change', event => {
     reviewStatus = event.target.value;
     draw(); savePosition();
@@ -1999,6 +2032,7 @@
     if (button && !busy) showChapter(button.dataset.chapter);
   });
   function showAllChapters(status) {
+    $('view-option').value = '';
     filter = 'all'; reviewStatus = status; $('search').value = ''; $('chapter-filter').value = '';
     if (status) $('library-search').open = true;
     draw(); savePosition();
@@ -2010,6 +2044,7 @@
   $('check-none-candidates').addEventListener('click', () => showAllChapters(MaterialView.noneWithCandidates));
   function restoreView(view) {
     if (!view || busy || composingNote) return;
+    $('view-option').value = '';
     filter = view.filter; reviewStatus = view.reviewStatus;
     $('search').value = view.query; $('chapter-filter').value = view.chapter;
     if (reviewStatus || view.query || view.chapter) $('library-search').open = true;

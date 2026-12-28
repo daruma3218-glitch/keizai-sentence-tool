@@ -1,0 +1,35 @@
+#flag-review { width:min(880px,94vw); padding:20px; color:#19334a; max-height:94dvh; }
+#flag-review[open] { display:flex; flex-direction:column; gap:10px; }
+#flag-review [hidden] { display:none!important; }
+#flag-review h2,#flag-review p { margin:0; overflow-wrap:anywhere; }
+#flag-review .fr-tools, #flag-review footer { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+#flag-review footer { border-top:1px solid #c5d5dd; padding-top:10px; justify-content:space-between; }
+#flag-review .fr-tools button { color:#23465b; border:1px solid #b8cdda; background:white; font:inherit; border-radius:7px; min-height:36px; padding:6px 12px; cursor:pointer; }
+#flag-review .fr-tools [aria-pressed=true] { background:#174763; color:white; }
+#flag-review button:disabled { opacity:.55; cursor:default; }
+#fr-refresh { margin-left:auto; }
+#fr-guide { line-height:1.6; font-size:14px; }
+#fr-status:not(:empty) { background:#e8f6f1; padding:8px; font-weight:bold; }
+#fr-status[data-error=yes]:not(:empty) { background:#fff1df; color:#7e3c12; }
+#fr-scroll { flex:1 1 auto; min-height:84px; max-height:52dvh; overflow:auto; overscroll-behavior:contain; }
+#fr-list { display:grid; gap:8px; }
+#fr-list .fr-card { padding:12px; display:grid; gap:7px; border:1px solid #c4d6df; border-radius:10px; background:white; font-size:14px; }
+#fr-list .fr-card:has(input:checked) { border-color:#0a796e; background:#eef9f6; }
+#fr-list label { display:flex; gap:10px; align-items:center; cursor:pointer; font-weight:700; font-size:16px; }
+#fr-list input { width:20px; height:20px; margin:0; flex:none; accent-color:#097066; }
+#fr-list p { line-height:1.6; white-space:pre-wrap; }
+#fr-list .fr-note { border-left:3px solid #d49244; padding-left:9px; color:#754010; background:#fff8ec; }
+#fr-list .fr-reason { color:#8d3d10; font-weight:bold; }
+#fr-list .fr-images { display:flex; gap:6px; overflow-x:auto; }
+#fr-list img { width:144px; object-fit:contain; height:86px; background:#f0f4f7; border-radius:5px; }
+#fr-page { justify-content:center; font-size:14px; }
+#fr-selected { font-weight:bold; }
+@media(max-width:570px) {
+  #flag-review { padding:12px; width:98vw; }
+  #flag-review h2 { font-size:17px; }
+  #flag-review .fr-tools button { padding:4px 8px; font-size:13px; }
+  #flag-review[open] { gap:7px; }
+  #flag-review footer .actions { width:100%; justify-content:flex-end; }
+  #fr-selected { font-size:14px; }
+  #flag-review .dialog-heading { margin:0; }
+}

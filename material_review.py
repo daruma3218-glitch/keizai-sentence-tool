@@ -104,6 +104,7 @@ def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all")
         discussions = export_lines(d, comments, library)
         sources = store.source_rows(d)
         rows, previous, chapter = [], None, None
+        source_notes = store.source_notes(sources, library)
         for scene in review_scenes(sources, library):
             row, mode, ids, scene_note = scene.row, scene.mode, scene.ids, scene.note
             no = str(row["no"])
@@ -135,7 +136,7 @@ def review_rows(job_dir, origin="https://sozai.apprendre.jp", *, comments="all")
                     previous = None
                 else:
                     previous = (path, image_url, source, credit, checksum, route) if path else None
-                note = library["flags"].get(no) or row.get("verify_reason") or row.get("error", "")
+                note = library["flags"].get(no) or source_notes.get(no, ("", ""))[1]
                 # Pending previews keep their candidate notes unless the scene has its own directions.
                 edit_note = scene_note or (library["edit_notes"].get(candidate["id"], "") if candidate and mode == "image" else "")
                 number = store.image_number(row["no"], index)

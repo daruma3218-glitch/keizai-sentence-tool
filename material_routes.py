@@ -25,6 +25,7 @@ import channel_access
 import cloudflare_access
 import trello_source as trello_source_reader
 import material_comments
+import material_flag_review
 import material_history
 import production_history
 import restart_followup
@@ -35,6 +36,7 @@ import material_photo
 import material_text
 import material_web_photo
 import material_review
+import material_views
 import material_regions
 import russia_diagram
 import russia_materials
@@ -406,20 +408,25 @@ def register(module):
         receipt = store.read(d / "material_last_export.json")
         # 下で候補に「何回直したか」を足す前に比べる（足した後に比べると、直した絵を採用した回はいつも「変更あり」になる）
         changed = bool(receipt and receipt.get("selection_hash") != store.selection_hash(d, lib))
+        sources = store.source_rows(d)
         rows = [dict(scene.row, review_status=scene.status)
-                for scene in material_review.review_scenes(store.source_rows(d), lib)]
+                for scene in material_review.review_scenes(sources, lib)]
+        export_notes = any(note for _, note in store.source_notes(sources, lib).values())
         failures = last_failures(lib)
+        flag_history = any(entry.get("action") == material_flag_review.CLEAR for entry in lib["history"])
         for no, items in lib["candidates"].items():
             for item in items:
                 if item.get("parent_id") and (steps := store.edit_steps(lib, no, item)) and steps[1]:
                     item["edit_steps"] = len(steps[1])  # 「最初の版から直す」を出せる候補（何回直したか）
         # Do not duplicate prompts in every response and temporary operation receipt.
         # 操作の履歴も画面は使わない（千回ほど操作した回で数百KB）。どちらも保存した記録には残る
-        for unused in ("production_instructions", "history"):
+        for unused in ("production_instructions", "history", "reviewed_export_notes"):
             lib.pop(unused, None)
         state = store.read(d / "job.json", {}) or {}
         status = state.get("status", "unknown")
         return {"library": lib, "rows": rows, "storage": store.storage_status(d), "failures": failures,
+                "flag_history": flag_history, "has_export_notes": export_notes,
+                "view_options": material_views.options(),
                 "context": store.read(d / "material_context.json"),
                 "export": {"last": receipt, "changed": changed},
                 "status": status, "undrawn": undrawn(state),
@@ -551,6 +558,14 @@ def register(module):
         response = jsonify(value)
         response.headers["Cache-Control"] = "private, no-store"
         return response
+
+    @bp.route("/api/material-jobs/<job_id>/flag-review", methods=["GET", "POST"])
+    @module.login_required
+    def review_flags(job_id):
+        d, actor = job(job_id), comment_actor()
+        if request.method == "POST":
+            material_flag_review.apply(d, actor, comment_body())
+        return private_response(material_flag_review.preview(d, actor))
 
     @bp.route("/api/me/display-name", methods=["GET", "POST"])
     @module.login_required

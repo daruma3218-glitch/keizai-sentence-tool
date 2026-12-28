@@ -59,9 +59,23 @@
   }
   // 絵がまだ1枚も無い場面（前の素材を続ける場面は除く）。「素材なし」の場面には後から絵を足すことが多いので、それも入れる
   const noImage = (row, lib) => mode(row, lib) !== 'hold' && !(lib.candidates[String(row.no)] || []).length;
+  // These are data-only comparisons. Neither a label nor a predicate is executable code.
+  function extraMatches(row, lib, view) {
+    if (!view.extra) return true;
+    const no = String(row.no), display = mode(row, lib);
+    const visible = candidates(lib, no).length;
+    const fields = {visible, hidden:(lib.candidates[no] || []).length - visible,
+      selected:Number(display === 'image' && !!lib.selections[no]),
+      pending:view.openScenes?.get(no) || 0, flagged:Number(!!lib.flags[no]),
+      picks:display === 'image' ? selectedIds(lib,no).length : 0,
+      hold:Number(display === 'hold'), none:Number(display === 'none')};
+    const terms = Object.entries(view.extra.terms || {});
+    return terms.length > 0 && terms.length <= 2 && terms.every(([field,n]) =>
+      Object.hasOwn(fields,field) && (n === 1 || n === 2) && fields[field] >= n);
+  }
   function matches(row, lib, view) {
     const no = String(row.no);
-    return (!view.chapter || chapter(row) === view.chapter) &&
+    return extraMatches(row, lib, view) && (!view.chapter || chapter(row) === view.chapter) &&
       (!view.reviewStatus || row.review_status === view.reviewStatus) &&
       (!view.query || normalize(view.query).trim().split(/\s+/).every(word => normalize(row.sentence).includes(word))) &&
       (view.filter === 'all' || view.filter === 'pending' && mode(row, lib) === 'image' && !lib.selections[no] ||

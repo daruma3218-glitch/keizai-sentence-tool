@@ -748,15 +748,44 @@ def selected_edit_note(lib, no, display="image"):
     return lib.get("scene_edit_notes", {}).get(str(no), "")
 
 
+def source_notes(rows, lib):
+    """CSV fallback notes. A person's acknowledgement only covers the exact source and chosen content."""
+    acknowledged = lib.get("reviewed_export_notes", {})
+    result = {}
+    previous = chapter = None
+    for row in rows:
+        no = str(row["no"])
+        if chapter != row.get("chapter_index", 0):
+            previous = None
+        chapter = row.get("chapter_index", 0)
+        mode = display_mode(row, lib)
+        assets = [(cid, lib.get("edit_notes", {}).get(cid, "")) for cid in selected_ids(lib, no)]
+        # Candidate IDs are bound to immutable snapshots. Include the chain for continued images.
+        facts = [no, chapter, row.get("sentence"), mode, assets, selected_edit_note(lib, no, mode),
+                 previous if mode == "hold" else None, row.get("verify_reason"), row.get("verify_status"),
+                 row.get("verify_issue"), row.get("error"), row.get("status"), row.get("regen_finished_at")]
+        key = hashlib.sha256(json.dumps(facts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        previous = None if mode == "none" else key
+        note = row.get("verify_reason") or row.get("error") or ""
+        if note:
+            result[no] = (key, "" if acknowledged.get(no) == key and not row.get("error") else note)
+    return result
+
+
 def selection_hash(job_dir, lib=None):
     """Stable export identity, excluding unused candidates and operation history."""
     lib = lib if lib is not None else load_library(job_dir)
     row_keys = ("no", "chapter_index", "block_index", "sentence", "display", "route", "est_start")
     selected = {no: candidate(lib, no, cid) for no, cid in lib["selections"].items()}
     rows = source_rows(job_dir)
+    reviewed = lib.get("reviewed_export_notes")
+    if reviewed:
+        notes = source_notes(rows, lib)
     contents = {"rows": [{k: row.get(k) for k in row_keys} for row in rows],
                 "selections": selected, "display": lib["display"], "flags": lib["flags"],
                 "source_job_status": (read(Path(job_dir) / "job.json", {}) or {}).get("status", "unknown")}
+    if reviewed:
+        contents["reviewed_export_notes"] = {k: [key, notes.get(k)] for k, key in reviewed.items()}
     notes = {str(row["no"]): note for row in rows
              if (note := selected_edit_note(lib, row["no"], display_mode(row, lib)))}
     if notes:
