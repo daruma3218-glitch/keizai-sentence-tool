@@ -33,6 +33,7 @@ from pathlib import Path
 import job_recovery
 import material_store as store
 import operation_storage
+import memory_watch
 
 ASYNC_HEADER = "X-Studio-Async"
 ID_HEADER = "X-Studio-Operation"
@@ -207,7 +208,8 @@ def _run(module, record, captured):
             _STARTED.add(op_id)
         started = time.monotonic()
         try:
-            result = _replay(module, op_id, captured)
+            with memory_watch.phase("operation"):
+                result = _replay(module, op_id, captured)
         finally:
             with _SLOT:
                 _STARTED.discard(op_id)
@@ -453,6 +455,7 @@ def _prune(module, force=False):
 def compact_on_start(module, read_only):
     """稼働中の単一ワーカーだけで旧形式の完了記録を圧縮。起動や閲覧を待たせない。"""
     module._operation_read_only = read_only
+    @memory_watch.phase("storage.scan")
     def compact():
         try:
             operation_storage.compact_existing(

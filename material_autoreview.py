@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import material_store as store
+import memory_watch
 import variant_review
 
 FILE = "material_reviews.json"
@@ -131,6 +132,7 @@ def _judge(d, candidate, source, scene, instruction):
         source_path=store.safe_path(d, source["filename"]) if source else None, job_id=d.name)
 
 
+@memory_watch.phase("review")
 def _run(d, no, candidate, source, scene, instruction, redraw, wanted, prepare):
     current, added = candidate["id"], None
     try:

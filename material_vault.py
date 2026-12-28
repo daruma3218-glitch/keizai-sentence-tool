@@ -21,6 +21,7 @@ import uuid
 import zipfile
 
 import material_comments
+import memory_watch
 import production_history as history
 import material_store as store
 import material_archive as archive
@@ -161,6 +162,7 @@ def stamp(p):
     return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
 
 
+@memory_watch.phase("vault.snapshot")
 def freeze(d, folder, data, zip_path):
     require(JOB.fullmatch(d.name) and data["context"]["job_id"] == d.name, "job")
     blobs = blob_table(d)
@@ -217,6 +219,7 @@ def validate_tree(d, doc, *, edited=False):
     return hand
 
 
+@memory_watch.phase("vault.rebuild")
 def rebuild(doc, root, gate):
     # Restore to a separate empty directory; never extract untrusted ZIP paths.
     job = doc["job"]
@@ -414,6 +417,7 @@ class Vault:
                   f"retired={done} already={previous_jobs} no_media={empty} held={held}", flush=True)
             self.last_history_summary = summary
 
+    @memory_watch.phase("vault.daily", detail=False)
     def daily(self, space, now):
         if not getattr(self.module, "_space_checked", True):
             return
@@ -544,6 +548,7 @@ class Vault:
 
 
 
+    @memory_watch.phase("vault.backfill")
     def backfill(self, gate):
         """Rebuild a previous export only if revision and selection still agree.
         These are clearly tagged reconstructions, never claimed as original downloads.
@@ -584,6 +589,7 @@ class Vault:
                 log_error("prior_export", exc, d.name)
                 self.audit(key="prior-"+tag(d.name), result=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
 
+    @memory_watch.phase("vault.transfer")
     def transfer(self, gate, folder):
         with self.pending_lock:
             if not (folder/"receipt.gz").is_file():
@@ -791,6 +797,7 @@ class Vault:
                 finally:
                     store.LOCK.release()
 
+    @memory_watch.phase("vault.publication", detail=False)
     def process(self, gate, packet):
         p = publication(packet, time.time())
         if p["purpose"] in (history.PURPOSE, history.LINK_ONLY):

@@ -43,6 +43,7 @@ from PIL import __version__ as PILLOW_VERSION
 import channel_access
 import cloudflare_access
 import material_tutorial
+import memory_watch
 import image_errors
 import material_store
 import scene_plan
@@ -169,6 +170,7 @@ def _resolve_secret_key() -> str:
 
 
 app = Flask(__name__)
+memory_watch.attach(app)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20MB
 app.secret_key = _resolve_secret_key()
 # セッションを永続化（ブラウザを閉じても・長時間ダウンロード中でも切れない）
@@ -720,6 +722,7 @@ def _set_job_card(job_id: str) -> None:
         print(f"[card] 案件のカードを付けられませんでした（処理は続けます）: {type(exc).__name__}", flush=True)
 
 
+@memory_watch.phase("generation")
 def _run_pipeline_body(job_id: str, manuscript_text: str, user_instructions: str,
                          concurrency: int, provider: str, openai_quality: str,
                          skip_decorative: bool, style_preset: str,
@@ -3487,20 +3490,30 @@ def _write_rows_csv_to_zip(zf: zipfile.ZipFile, rows: list, arcname: str):
 
 
 def _send_temp_zip(tmp_path: str, download_name: str):
-    resp = send_file(
-        tmp_path,
-        mimetype="application/zip",
-        as_attachment=True,
-        download_name=download_name,
-    )
+    # send_file normally passes the open file straight through WSGI, skipping
+    # Response.close and its callbacks. Keep streaming, but close the response
+    # on both a full download and a disconnected client before removing the ZIP.
+    transfer = None
 
-    @resp.call_on_close
-    def _cleanup():
+    def cleanup():
         try:
             os.remove(tmp_path)
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError:
+            logging.warning("Temporary ZIP cleanup failed")
+        finally:
+            memory_watch.end(transfer)
 
+    try:
+        resp = send_file(tmp_path, mimetype="application/zip",
+                         as_attachment=True, download_name=download_name)
+    except BaseException:
+        cleanup()
+        raise
+    transfer = memory_watch.begin("zip.send", size=resp.content_length)
+    resp.direct_passthrough = False
+    resp.call_on_close(cleanup)
     return resp
 
 

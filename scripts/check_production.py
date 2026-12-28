@@ -17,7 +17,7 @@ TESTS = ["production_history", "material_vault", "material_space", "migration_en
          # 2026-10-14 地名が出るだけで地図にしない（図解スタジオと同じ判断）
          "map_fit",
          # 2026-10-14 章の先頭・素材なしの後で、存在しない画像を継続しない
-         "allocator", "non_image_rows", "image_memory", "image_transport", "image_files",
+         "allocator", "non_image_rows", "image_memory", "memory_watch", "image_transport", "image_files",
          "result_boundaries", "safe_images", "material_review", "material_comments",
          "openai_image_model", "material_visibility",
          # 2026-11-15 先生の見本を複数枚に・手直しでも見本を渡す（ずれたイラストを防ぐ）

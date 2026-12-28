@@ -51,9 +51,11 @@ class MigrationGate:
 
 def _poll_heartbeat():
     """Keep archive proofs arriving even though health probes no longer poll the relay."""
+    import memory_watch
     from subsk_gateway import _worker_alive
     while True:
-        _worker_alive()
+        with memory_watch.phase("heartbeat", detail=False):
+            _worker_alive()
         time.sleep(10)
 
 
@@ -75,11 +77,14 @@ class WorkerRuntime:
                 from deploy_guard import install
                 from job_recovery import WorkerRecovery
                 import material_vault
+                import memory_watch
                 import release_cleanup
                 import restart_followup
                 module = self.module
                 gate = MigrationGate(install(module, self.root), self.root, self.mode,
                                      prepare=WorkerRecovery(module))
+                if os.environ.get("RENDER_SERVICE_ID"):
+                    memory_watch.start()
                 module.studio_operations.compact_on_start(module, gate.read_only)
                 material_vault.start(module, gate.read_only)
                 if self.mode == "active" and os.environ.get("RENDER_SERVICE_ID"):

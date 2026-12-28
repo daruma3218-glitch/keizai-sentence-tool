@@ -11,6 +11,8 @@ import os
 import sys
 import threading
 
+import memory_watch
+
 MIB = 1024 * 1024
 
 
@@ -121,7 +123,7 @@ def release_unused_memory():
 
 @contextmanager
 def image_slot():
-    with _slots:
+    with _slots, memory_watch.phase("image", detail=False):
         try:
             yield
         finally:

@@ -21,6 +21,7 @@ import material_store as store
 import material_vault as vault
 import production_history as history
 import release_match as rules
+import memory_watch
 from deploy_guard import DeployGuard, TERMINAL
 from material_space import allocated
 
@@ -141,6 +142,7 @@ class ReleaseCleanup:
               + f" bytes={sum(row.get('freed', 0) for row in rows)}", flush=True)
         return DeployGuard.response(start, "200 OK", {"rows": rows, "next": after})
 
+    @memory_watch.phase("release.cleanup")
     def run(self, order):
         output = self.module.OUTPUT_DIR
         folders = {d.name: d for d in history.folders(output)}
