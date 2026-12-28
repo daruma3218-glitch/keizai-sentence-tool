@@ -142,6 +142,86 @@ def test_xlsx_embeds_images_and_literal_formula_like_manuscript(sample):
     workbook.close()
 
 
+def test_review_drafts_jpeg_before_decode_and_rotates_small_result(tmp_path, monkeypatch):
+    source, target = tmp_path / "frame.jpg", tmp_path / "preview.png"
+    exif = Image.Exif()
+    exif[274] = 6
+    with Image.new("RGB", (1600, 800), "red") as image:
+        image.paste("blue", (0, 400, 1600, 800))
+        image.save(source, exif=exif)
+    monkeypatch.setattr(review, "_PREVIEW_PIXELS", 400_000)
+    before = source.read_bytes()
+    calls = []
+    transpose = review.ImageOps.exif_transpose
+
+    def checked(image, **kwargs):
+        calls.append(image.size)
+        return transpose(image, **kwargs)
+
+    monkeypatch.setattr(review.ImageOps, "exif_transpose", checked)
+    review._write_preview(source, target)
+    assert calls == [(144, 72)]
+    with Image.open(target) as result:
+        assert result.size == (72, 144)
+        assert result.getpixel((5, 5))[2] > 240
+        assert result.getpixel((65, 5))[0] > 240
+    assert source.read_bytes() == before
+
+
+def test_jpeg_requires_all_components_in_first_scan_and_keeps_stream_position():
+    from types import SimpleNamespace
+
+    for components, expected in ((1, False), (3, True)):
+        length = 6 + 2 * components
+        header = b"\xff\xda\x00" + bytes((length, components)) + bytes(length - 3)
+        stream = io.BytesIO(b"prefix" + header)
+        end = stream.seek(0, 2)
+        image = SimpleNamespace(format="JPEG", info={}, layers=3, fp=stream)
+        assert review._can_draft_jpeg(image) is expected
+        assert stream.tell() == end
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP", "GIF"])
+def test_review_limits_oversize_before_pixel_load(tmp_path, monkeypatch, fmt):
+    source = tmp_path / "frame"
+    with Image.new("RGB", (1600, 800), "red") as image:
+        image.save(source, format=fmt, progressive=True)
+    monkeypatch.setattr(review, "_PREVIEW_PIXELS", 400_000)
+    with review.open_image(source) as header:
+        cls = type(header)
+    monkeypatch.setattr(cls, "load", lambda *a, **kw: pytest.fail("decoded full image"))
+    with pytest.raises(review._PreviewTooLarge):
+        review._write_preview(source, tmp_path / "preview.png")
+
+
+def test_review_skips_only_large_previews_preserves_url_and_later_rows(sample, monkeypatch):
+    d, client = sample
+    with Image.new("RGBA", (40, 60), (0, 0, 0, 0)) as image:
+        image.save(d / "images" / "2.png")
+    monkeypatch.setattr(review, "_PREVIEW_PIXELS", 200_000)
+    original = review.review_rows(d)[1]
+    response = client.post("/api/material-jobs/sample/review.xlsx", headers={"X-Material-CSRF":"test-csrf"})
+    assert response.status_code == 200 and response.headers["X-Review-Rows"] == "6"
+    workbook = load_workbook(io.BytesIO(response.data))
+    sheet = workbook.active
+    assert "プレビューを省略" in sheet["B2"].value
+    assert "画像要確認" in sheet["G3"].value
+    assert sheet["K2"].value == original[0]["values"][10] == sheet["K3"].value
+    assert len(sheet._images) == 1 and sheet._images[0].anchor._from.row == 6
+    with Image.open(io.BytesIO(sheet._images[0]._data())) as preview:
+        assert preview.getpixel((0, 0)) == (255, 255, 255)
+    workbook.close()
+    assert review.review_rows(d)[1] == original
+
+
+def test_review_cleans_scratch_directory_on_save_error(sample, tmp_path, monkeypatch):
+    d, _ = sample
+    monkeypatch.setattr(review.tempfile, "tempdir", str(tmp_path))
+    with pytest.raises(OSError):
+        review.write_workbook(d, tmp_path / "missing" / "sheet.xlsx")
+    assert not list(tmp_path.glob("review-preview-*"))
+
+
 def test_bad_images_are_visible_and_never_replaced_with_a_wrong_candidate(sample):
     d, _ = sample
     (d / "images" / "2.png").write_bytes(b"broken-image")

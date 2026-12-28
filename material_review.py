@@ -5,11 +5,12 @@ import csv
 import io
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-from PIL import ImageOps
+from PIL import Image, ImageOps
 from image_memory import image_slot
 
 import material_store as store
@@ -199,7 +200,63 @@ def extend_legacy_csv(job_dir, raw_csv, *, expand_adoptions=True):
     return ("\ufeff" + stream.getvalue()).encode("utf-8")
 
 
+# Bound input *before* load/getexif (PNG) and before full-frame copies.
+_PREVIEW_PIXELS = 12_600_000
+_PREVIEW_BYTES = 32 * 1024 * 1024
+
+
+class _PreviewTooLarge(ValueError):
+    pass
+
+
+def _can_draft_jpeg(image):
+    # Even sequential JPEGs may split components into separate scans. In that
+    # case libjpeg can need full-resolution coefficients despite draft().
+    if image.format != "JPEG" or image.info.get("progressive") or image.info.get("progression"):
+        return False
+    # Pillow stops after the first SOS header. Require all components in that
+    # scan. If decoder/layout changes, fall back to the original pixel limit.
+    stream = getattr(image, "fp", None)
+    components = getattr(image, "layers", 0)
+    if not stream or components not in (1, 3, 4):
+        return False
+    end = stream.tell()
+    length = 6 + 2 * components
+    if end < length + 2:
+        return False
+    try:
+        stream.seek(end - length - 2)
+        return stream.read(5) == b"\xff\xda\x00" + bytes((length, components))
+    finally:
+        stream.seek(end)
+
+
+def _write_preview(path, target):
+    if Path(path).stat().st_size > _PREVIEW_BYTES:
+        raise _PreviewTooLarge
+    with image_slot(), open_image(path) as image:
+        if _can_draft_jpeg(image):
+            image.draft(None, (256, 256))
+        if image.width * image.height > _PREVIEW_PIXELS:
+            raise _PreviewTooLarge
+        # A quarter turn swaps the bounding box. Rotate only the small result.
+        swap = image.getexif().get(274) in (5, 6, 7, 8)
+        image.thumbnail((144, 256) if swap else (256, 144))
+        ImageOps.exif_transpose(image, in_place=True)
+        with image.convert("RGBA") as rgba, Image.new("RGB", rgba.size, "white") as preview:
+            with rgba.getchannel("A") as alpha:
+                preview.paste(rgba, mask=alpha)
+            preview.save(target, format="PNG")
+
+
 def write_workbook(job_dir, destination, comments="all"):
+    # openpyxl reads image paths during save. Keep only paths, never an open
+    # file or PNG buffer for every row, and remove them even if save fails.
+    with tempfile.TemporaryDirectory(prefix="review-preview-") as folder:
+        return _write_workbook(job_dir, destination, comments, Path(folder))
+
+
+def _write_workbook(job_dir, destination, comments, folder):
     """Build the app's upload payload, decoding only one small preview at a time."""
     from openpyxl import Workbook
     from openpyxl.drawing.image import Image as SheetImage
@@ -224,7 +281,6 @@ def write_workbook(job_dir, destination, comments="all"):
         cell.fill = PatternFill("solid", fgColor="28785C")
         cell.alignment = Alignment(vertical="center")
     sheet.row_dimensions[1].height = 30
-    buffers = []
     continuation = None
     try:
         for index, row in enumerate(rows, 2):
@@ -257,23 +313,15 @@ def write_workbook(job_dir, destination, comments="all"):
                 try:
                     if row["sha256"] and store.digest(path) != row["sha256"]:
                         raise ValueError("保存された候補と画像が一致しません")
-                    with image_slot(), open_image(path) as original:
-                        with ImageOps.exif_transpose(original) as oriented:
-                            oriented.thumbnail((256, 144))
-                            buffer = io.BytesIO()
-                            with oriented.convert("RGBA") as rgba:
-                                from PIL import Image
-                                with Image.new("RGB", rgba.size, "white") as preview:
-                                    with rgba.getchannel("A") as alpha:
-                                        preview.paste(rgba, mask=alpha)
-                                    preview.save(buffer, format="PNG")
-                    buffer.seek(0)
-                    buffers.append(buffer)
-                    image = SheetImage(buffer)
+                    target = folder / f"{index}.png"
+                    _write_preview(path, target)
+                    image = SheetImage(str(target))
                     image.anchor = "B" + str(index)
                     sheet.add_image(image)
-                except (OSError, SyntaxError, ValueError):
-                    sheet.cell(index, 2, "画像を読み込めません。画像URLから確認してください。")
+                except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+                    large = isinstance(exc, (_PreviewTooLarge, Image.DecompressionBombError))
+                    reason = "画像が大きいためプレビューを省略しました。" if large else "画像を読み込めません。"
+                    sheet.cell(index, 2, reason + "画像URLから確認してください。")
                     status_index = HEADERS.index("状態")
                     sheet.cell(index, status_index + 1, row["values"][status_index] + "・画像要確認")
         sheet.auto_filter.ref = f"A1:{get_column_letter(len(HEADERS))}{len(rows) + 1}"
@@ -282,6 +330,4 @@ def write_workbook(job_dir, destination, comments="all"):
         workbook.save(destination)
     finally:
         workbook.close()
-        for buffer in buffers:
-            buffer.close()
     return title, len(rows)
