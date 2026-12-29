@@ -145,8 +145,13 @@ def verify_image(
         except Exception:
             blueprint_block = ""
 
-    if scene_plan.is_planned({"diagram_blueprint": diagram_blueprint}):
+    planned = scene_plan.is_planned({"diagram_blueprint": diagram_blueprint})
+    reading_check = "ラベルと矢印を順に追うだけで意味が入ってくるか。孤立したキーワード羅列になっていないか"
+    hint_policy = "okがfalseのとき必須・文脈の正しい内容を反映"
+    if planned:
         blueprint_block += f"\n{scene_plan.REVIEW_JA}\n"
+        reading_check = "配置から関係が分かるか。並列や範囲に不要な矢印を求めず、計算では項・演算・結果を確認する"
+        hint_policy = "要修正なら許可文字の範囲で指示。許可文字自体の修正が必要なら空文字にし、reasonに直す語を明記"
 
     system = (
         "あなたは厳しい図解レビュアーです。動画原稿の文脈を踏まえて、画像がその文の"
@@ -177,11 +182,11 @@ def verify_image(
 4. 重要な要素（数値・関係・対比・フロー・主体）が抜けていないか
 5. ぱっと見て内容が伝わるか
 6. 図解設計JSONがある場合、visual_goal / structure / reading_path / relationships に沿っているか
-7. ラベルと矢印を順に追うだけで意味が入ってくるか。孤立したキーワード羅列になっていないか
+7. {reading_check}
 8. 文字が重なっていないか、ラベルが多すぎないか、線や棒が文字の前に出ていないか{style_block}
 
 以下の JSON のみで返答:
-{{"ok": true または false, "reason": "判定理由を40字以内の日本語で", "issue_tags": ["meaning_mismatch | unreadable_text | weak_structure | keyword_list | overcrowded | label_overlap | missing_key_element | factual_risk"], "fix_hint": "再生成時の改善指示を英語で80字以内（okがfalseのとき必須・文脈の正しい内容を反映）"{style_fields}}}
+{{"ok": true または false, "reason": "判定理由を40字以内の日本語で", "issue_tags": ["meaning_mismatch | unreadable_text | weak_structure | keyword_list | overcrowded | label_overlap | missing_key_element | factual_risk"], "fix_hint": "再生成時の改善指示を英語で80字以内（{hint_policy}）"{style_fields}}}
 
 文脈と図がズレている／文字が崩れている場合は ok=false にしてください。"""
 

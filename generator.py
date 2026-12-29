@@ -859,6 +859,9 @@ def _build_full_prompt(
     body = f"{style}\n{preset}\n{text_policy}{common}\nContent to visualize:\n{user_prompt}"
     if not lock:
         return body
+    if (planned and terms and prompt_type in ("diagram", "illustration")
+            and not preserve_source_text and "Editor request" not in user_prompt):
+        body += scene_plan.readability_hint(lock, terms)
     return (
         "CHANNEL ART STYLE (mandatory for every image of this channel; it overrides any style, "
         "medium, lighting or color words in the content below):\n"

@@ -99,6 +99,80 @@ def test_the_examples_follow_the_rules_they_teach():
         assert bool(words) != texts.startswith("文字なし") and line in rules
 
 
+def test_first_pass_distinguishes_range_change_question_and_result(monkeypatch):
+    _, asked = design(monkeypatch, [[answer(3)]], targets=[SCRIPT[2]])
+    instructions = asked[0]
+    for phrase in ("両端を同じ強さ", "変更後の値と変化量", "疑問のまま", "後で明かす答え",
+                   "予想の対象時点", "実績と区別", "続きや対の図は配置をそろえる",
+                   "金額に比例しない棒や台を敷かない", "前の問いを否定するだけなら", "×は誤解の枠の中だけ",
+                   "誤解の札は必ず「？」で終える"):
+        assert phrase in instructions
+    assert "構図を1枚ごとに変える" not in instructions
+    assert "その仮説だけに×を重ね" not in instructions
+
+
+def test_an_equation_at_a_batch_boundary_keeps_the_terms_and_signs():
+    # 前の束で説明された掛け算。次の1枚にも何の結果かと、式が残ること。
+    lines = [row(i, "店の話です。") for i in range(1, 8)]
+    lines += [row(8, "時給に労働時間を掛けます。"), row(9, "これが賃金です。")]
+    batch = scene_plan.batches(lines, 8)[1]
+    rules, content = scene_plan.query(batch, lines, "働く時間", WORLD)
+    assert "　8：時給に労働時間" in content and "★9：これが賃金" in content
+    assert "前の絵も台本も見えない" in rules and "右から左へ移す" in rules
+    terms = ["時給", "× 労働時間", "＝ 賃金"]
+    item = answer(9, image_text=terms, same_as=8, form="flow",
+                  prompt="Read left to right: 「時給」 「× 労働時間」 「＝ 賃金」.")
+    made = scene_plan.clean(item, batch[0], scene_plan.script_window(lines, batch))
+    assert made["diagram_blueprint"]["same_as"] == 8
+    assert made["allowed_terms"] == terms == made["diagram_blueprint"]["labels"]
+    prompt = generator._build_full_prompt(made["prompt"], made["type"], allowed_terms=terms,
+                                          style_lock=WORLD, planned=True)
+    assert all(f"「{term}」" in prompt for term in terms)
+    assert "equation signs" in prompt and "only the arrows or operations specified" in prompt
+    assert "Show a change with one arrow" not in prompt
+
+
+def test_range_is_one_focus_and_editing_is_still_explicit():
+    terms = ["通常の価格", "約300円", "約450円"]
+    rules = scene_plan.text_policy(terms)
+    assert "give both sides equal weight" in rules
+    assert "Only the single most important word or number" not in rules
+    assert "Editor request" in rules and all(rules.count(t) == 1 for t in terms)
+    assert "NO text" in scene_plan.text_policy([])
+
+
+def test_contrast_uses_the_selected_board_and_respects_editor_requests():
+    def draw(board, planned=True, terms=("会員限定",), request=""):
+        return generator._build_full_prompt("Navy heading." + request, "diagram", allowed_terms=terms,
+                                            style_lock=WORLD, planned=planned, board=board)
+
+    check = "white chalk"
+    assert check in draw(2) and draw(2).index(check) > draw(2).index("Navy heading.")
+    assert "dark lettering on white cards" in draw(2)
+    assert all(check not in variant for variant in (
+        draw(0), draw(1), draw(2, planned=False), draw(2, terms=[]),
+        draw(2, request=scene_plan.editor_request("文字の色を黄色にして")),
+    ))
+
+
+def test_rejection_mark_belongs_to_the_guess_not_the_answer():
+    def draw(terms):
+        return generator._build_full_prompt("A thought bubble.", "illustration", allowed_terms=terms,
+                                            style_lock=WORLD, planned=True)
+
+    rule = "never beside the answer"
+    assert rule in draw(["値下げ？", "実際は据え置き"])
+    assert rule not in draw(["値下げ？"]) and rule not in draw(["値段", "×個数"])
+
+
+def test_a_diagram_can_call_for_the_professor_without_the_illustration_flag():
+    item = answer(3, prompt="Two price cards. The professor stands to the right.")
+    made = scene_plan.clean(item, SCRIPT[2], "8% 1万円 1% 9,352円")
+    assert made["type"] == "diagram" and not made["character"]
+    assert generator.depicts_recurring_character(made["prompt"], made["type"], WORLD)
+    assert not generator.depicts_recurring_character("Two price cards, no professor.", made["type"], WORLD)
+
+
 def test_a_single_scene_without_the_script_reads_its_paragraph(monkeypatch):
     target = {**SCRIPT[3], "block_text": "この差が、値下げです。648円です。"}
     made, asked = design(monkeypatch, [[answer(4, image_text=["値下げは 648円"], prompt="A card 「値下げは 648円」.")]],
@@ -248,6 +322,10 @@ def test_the_reviewer_does_not_ask_for_more_parts(tmp_path):
     verifier.verify_image(Client, path, "文", diagram_blueprint=planned)
     verifier.verify_image(Client, path, "文", diagram_blueprint={"structure": "flow"})
     assert scene_plan.REVIEW_JA in asked[0] and scene_plan.REVIEW_JA not in asked[1]
+    assert "必須条件の欠落" in asked[0] and "許可文字自体の修正" in asked[0]
+    assert "文字色や×の位置" in asked[0] and "文字色や×の位置" not in asked[1]
+    assert "並列や範囲に不要な矢印を求めず" in asked[0] and "ラベルと矢印を順に追う" not in asked[0]
+    assert "ラベルと矢印を順に追う" in asked[1] and "okがfalseのとき必須" in asked[1]
 
 
 # ---- 選んだ枚数まで、どの場面にも絵を付ける ----
