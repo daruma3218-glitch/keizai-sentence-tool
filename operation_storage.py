@@ -76,12 +76,7 @@ def _identity(st):
             st.st_mode, st.st_nlink, st.st_uid, st.st_gid)
 
 
-def _compact_one(path, read_only, lock, busy, *, pressure=False):
-    old = path.lstat()
-    if (not stat.S_ISREG(old.st_mode) or old.st_nlink != 1
-            or not MIN_SIZE <= old.st_size <= MAX_SIZE):
-        return None
-    raw = path.read_bytes()
+def _pack_receipt(raw, path, pressure):
     record = json.loads(raw)
     if not isinstance(record, dict):
         return None
@@ -94,8 +89,23 @@ def _compact_one(path, read_only, lock, busy, *, pressure=False):
         if not isinstance(record, dict):
             return None
     packed = pack(original, record, path.stem, level=6 if pressure else 1)
-    if packed is None or (pressure and (len(packed) + 4096 >= len(raw)
-                                        or len(packed) + 4096 > shutil.disk_usage(path.parent).free)):
+    return (original, packed) if packed else None
+
+
+def _compact_one(path, read_only, lock, busy, *, pressure=False, expected=None):
+    old = path.lstat()
+    if expected is not None and _identity(old) != expected:
+        return None
+    if (not stat.S_ISREG(old.st_mode) or old.st_nlink != 1
+            or not MIN_SIZE <= old.st_size <= MAX_SIZE):
+        return None
+    raw = path.read_bytes()
+    candidate = _pack_receipt(raw, path, pressure)
+    if not candidate:
+        return None
+    original, packed = candidate
+    if pressure and (len(packed) + 4096 >= len(raw)
+                     or len(packed) + 4096 > shutil.disk_usage(path.parent).free):
         return None
     # Stage one file on the same disk. Nothing in output/ is opened or changed.
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
@@ -123,13 +133,16 @@ def _compact_one(path, read_only, lock, busy, *, pressure=False):
         temp.unlink(missing_ok=True)
 
 
-def _pressure_order(folder, valid_id, read_only, start, free):
+def _pressure_order(folder, valid_id, read_only, start, free, *, exclude=None):
     # 空き容量がほとんどない時、大きな控えを圧縮しても仮置き先に入らないことがある。
     # 小さいものを先に試し、空きが戻ったら大きいものを優先。読むのはこの段階では名前と属性のみ。
     candidates = []
+    limit = 512 if exclude is None else 1024
     for pos, path in enumerate(folder.glob("*.json")):
-        if (pos >= 512 or time.monotonic() - start > 0.35 or read_only() or folder.is_symlink()):
+        if pos >= limit or time.monotonic() - start > 0.35 or read_only() or folder.is_symlink():
             break
+        if exclude is not None and path in exclude:
+            continue
         if not valid_id.fullmatch(path.stem):
             continue
         try:
@@ -148,7 +161,7 @@ def _pressure_order(folder, valid_id, read_only, start, free):
         previous, free = free, shutil.disk_usage(folder).free
 
 
-def recover_space(folder, valid_id, read_only, lock, busy, required):
+def recover_space(folder, valid_id, read_only, lock, busy, required, visited=None):
     """Before any generation only. Preserve the original ID, bytes and two-day expiry.
 
     Work is confined to existing completed receipts. Never delete or edit media,
@@ -165,12 +178,70 @@ def recover_space(folder, valid_id, read_only, lock, busy, required):
         if (time.monotonic() - start > 1.5
                 or read_only() or folder.is_symlink() or shutil.disk_usage(folder).free >= required):
             break
+        if visited is not None:
+            visited.add(path)
         try:
             sizes = _compact_one(path, read_only, lock, busy, pressure=True)
             if sizes:
                 saved += sizes[0] - sizes[1]
         except (OSError, ValueError, zlib.error, RecursionError):
             continue
+    return saved
+
+
+def additional_targets(folder, valid_id, read_only, lock, busy, required, visited):
+    """Find a bounded second page, pinning only successful receipts with real savings."""
+    if read_only() or folder.is_symlink() or not folder.is_dir():
+        return {}
+    start = time.monotonic()
+    targets = {}
+    free = shutil.disk_usage(folder).free
+    if free >= required:
+        return {}
+    projected = free
+    for path in _pressure_order(folder, valid_id, read_only, start, free, exclude=visited):
+        if time.monotonic() - start > 0.75 or len(targets) >= 32 or read_only() or folder.is_symlink():
+            break
+        try:
+            with lock:
+                if busy(path.stem):
+                    continue
+                old = path.lstat()
+            if (not stat.S_ISREG(old.st_mode) or old.st_nlink != 1
+                    or not MIN_SIZE <= old.st_size <= MAX_SIZE):
+                continue
+            raw = path.read_bytes()
+            candidate = _pack_receipt(raw, path, pressure=True)
+            if (candidate and len(candidate[1]) + 4096 < min(len(raw), projected)
+                    and _identity(old) == _identity(path.lstat())):
+                targets[path] = _identity(old)
+                # Plan small-to-large. Each actual write still checks real available space.
+                projected += len(raw) - len(candidate[1])
+                if projected >= required:
+                    break
+        except (OSError, ValueError, zlib.error, RecursionError):
+            continue
+    return targets
+
+
+def additional_current(targets, lock, busy):
+    with lock:
+        return bool(targets) and all(not busy(p.stem) and not p.parent.is_symlink()
+                                     and _identity(p.lstat()) == identity for p, identity in targets.items())
+
+
+def recover_additional(targets, read_only, lock, busy, required):
+    start = time.monotonic()
+    saved = 0
+    for path, identity in targets.items():
+        if (time.monotonic() - start > 1.5 or read_only() or path.parent.is_symlink()
+                or shutil.disk_usage(path.parent).free >= required):
+            break
+        if not additional_current({path: identity}, lock, busy):
+            break
+        sizes = _compact_one(path, read_only, lock, busy, pressure=True, expected=identity)
+        if sizes:
+            saved += sizes[0] - sizes[1]
     return saved
 
 

@@ -36,6 +36,8 @@ import material_photo
 import material_text
 import material_web_photo
 import material_review
+import material_restage
+import io_rescue
 import material_views
 import material_regions
 import russia_diagram
@@ -1203,9 +1205,11 @@ def register(module):
     @module.login_required
     def review_workbook(job_id):
         # Only the small previews are retained. Original files/selection are read-only.
-        stream = tempfile.SpooledTemporaryFile(max_size=2 * 1024 * 1024, mode="w+b")
+        stream, title, count, retried = material_restage.workbook(
+            module, job(job_id), request.args.get("comments", "all"))
         try:
-            title, count = material_review.write_workbook(job(job_id), stream, request.args.get("comments", "all"))
+            if retried:
+                response_size = stream.seek(0, 2)
             stream.seek(0)
             response = send_file(stream, mimetype=material_review.XLSX_MIME,
                                  as_attachment=True, download_name=f"review_{job_id}.xlsx")
@@ -1213,6 +1217,9 @@ def register(module):
             response.headers["X-Review-Title"] = quote(title, safe="")
             response.headers["X-Review-Rows"] = str(count)
             response.call_on_close(stream.close)
+            if retried:
+                response.content_length = response_size
+                io_rescue.count("recovered")
             return response
         except Exception:
             stream.close()
@@ -1233,21 +1240,28 @@ def register(module):
             if table_start is not None and data.get("table") and store.set_table_start(d, table_start):
                 data = store.handoff(d, verify=False)
             memos = flag_memos(d)
-        tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
-        tmp.close()
+        target, data, recheck = material_restage.archive(module, d, data, record, memos, write_export, flag_memos)
         try:
-            write_export(d, data, tmp.name, record, memos)
             with store.LOCK:
+                if recheck:
+                    recheck()  # final comparison inside the commit lock
                 if record:
                     store.save(d / "material_last_export.json", {"revision": data["material_revision"],
                                "selection_hash": data["selection_hash"], "exported_at": data["exported_at"]})
                 # 書いている間に別の採用が入ったら、倉庫への控えは次の書き出しで取る（控えは記録と絵がそろった時だけ）
                 if store.load_library(d)["revision"] == data["material_revision"]:
-                    capture_export(d, data, Path(tmp.name), record)
+                    capture_export(d, data, target, record)
         except BaseException:
-            Path(tmp.name).unlink(missing_ok=True)
+            if recheck:
+                target.close()
+            else:
+                target.unlink(missing_ok=True)
             raise
-        return module._send_temp_zip(tmp.name, data["table"]["archive_name"] if data.get("table") else "materials_" + job_id + ".zip")
+        name = data["table"]["archive_name"] if data.get("table") else "materials_" + job_id + ".zip"
+        response = module._send_temp_zip(target if recheck else str(target), name)
+        if recheck:
+            io_rescue.count("recovered")
+        return response
 
     module.app.register_blueprint(bp)
 

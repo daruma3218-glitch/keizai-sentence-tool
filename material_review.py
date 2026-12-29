@@ -250,21 +250,21 @@ def _write_preview(path, target):
             preview.save(target, format="PNG")
 
 
-def write_workbook(job_dir, destination, comments="all"):
+def write_workbook(job_dir, destination, comments="all", *, snapshot=None, scratch=None, strict=False):
     # openpyxl reads image paths during save. Keep only paths, never an open
     # file or PNG buffer for every row, and remove them even if save fails.
-    with tempfile.TemporaryDirectory(prefix="review-preview-") as folder:
-        return _write_workbook(job_dir, destination, comments, Path(folder))
+    with tempfile.TemporaryDirectory(prefix="review-preview-", dir=scratch) as folder:
+        return _write_workbook(job_dir, destination, comments, Path(folder), snapshot=snapshot, strict=strict)
 
 
-def _write_workbook(job_dir, destination, comments, folder):
+def _write_workbook(job_dir, destination, comments, folder, *, snapshot=None, strict=False):
     """Build the app's upload payload, decoding only one small preview at a time."""
     from openpyxl import Workbook
     from openpyxl.drawing.image import Image as SheetImage
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    title, rows = review_rows(job_dir, comments=comments)
+    title, rows = snapshot if snapshot is not None else review_rows(job_dir, comments=comments)
     if not rows:
         raise ValueError("書き出せる素材がまだありません")
     workbook = Workbook()
@@ -320,6 +320,8 @@ def _write_workbook(job_dir, destination, comments, folder):
                     image.anchor = "B" + str(index)
                     sheet.add_image(image)
                 except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+                    if strict:
+                        raise ValueError("再試行で画像を確認できませんでした。元の素材をご確認ください。") from exc
                     large = isinstance(exc, (_PreviewTooLarge, Image.DecompressionBombError))
                     reason = "画像が大きいためプレビューを省略しました。" if large else "画像を読み込めません。"
                     sheet.cell(index, 2, reason + "画像URLから確認してください。")

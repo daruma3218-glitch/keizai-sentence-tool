@@ -5,6 +5,7 @@ content-addressed in the private store. An export is a list of ZIP records and
 references to the original payloads, not a second upload of the selected images.
 """
 import base64
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -96,7 +97,10 @@ def zip_map(path, data):
                 for item in store.row_images(row) if (asset := item.get("asset"))}
     layout = []
     cursor, saved = 0, 0
-    with zipfile.ZipFile(path) as archive, open(path, "rb") as source:
+    # A recovered download may use an unnamed file. Preserve an identical
+    # receipt without ever copying a full ZIP into memory or into output/.
+    stream = hasattr(path, "read")
+    with zipfile.ZipFile(path) as archive, (nullcontext(path) if stream else open(path, "rb")) as source:
         for entry in archive.infolist():
             if entry.filename not in expected:
                 continue
@@ -123,6 +127,13 @@ def zip_map(path, data):
         tail = source.read(16_000_001)
         require(saved + len(tail) <= 16_000_000)
         layout.append({"raw": base64.b64encode(tail).decode()})
+    if stream:
+        path.seek(0)
+        checksum = hashlib.sha256()
+        while part := path.read(CHUNK):
+            checksum.update(part)
+        path.seek(0)
+        return {"zip": layout, "zip_sha": checksum.hexdigest()}
     return {"zip": layout, "zip_sha": store.digest(path)}
 
 

@@ -47,6 +47,7 @@ import memory_watch
 import image_errors
 import material_store
 import material_views
+import io_rescue
 import scene_plan
 import channel_diagrams
 from russia_materials import BLACK_BACKGROUND_MESSAGE
@@ -329,6 +330,7 @@ def version():
                                "include_adopted": True, "keep_instructions": True},
         "service": "keizai-sentence-tool",
         "material_views": material_views.status(),
+        "io_rescue_v1": io_rescue.status(),
         "material_flag_review": {"select": True, "history": True, "restore": True},
         "openai_image_models": [m for m, _ in OPENAI_IMAGE_MODEL_CHOICES],
         "default_openai_image_model": default_model,
@@ -3492,15 +3494,19 @@ def _write_rows_csv_to_zip(zf: zipfile.ZipFile, rows: list, arcname: str):
     zf.writestr(arcname, "\ufeff" + buf.getvalue())
 
 
-def _send_temp_zip(tmp_path: str, download_name: str):
+def _send_temp_zip(tmp_path, download_name: str):
     # send_file normally passes the open file straight through WSGI, skipping
     # Response.close and its callbacks. Keep streaming, but close the response
     # on both a full download and a disconnected client before removing the ZIP.
     transfer = None
+    stream = hasattr(tmp_path, "read")
 
     def cleanup():
         try:
-            os.remove(tmp_path)
+            if stream:
+                tmp_path.close()
+            else:
+                os.remove(tmp_path)
         except FileNotFoundError:
             pass
         except OSError:
@@ -3509,8 +3515,13 @@ def _send_temp_zip(tmp_path: str, download_name: str):
             memory_watch.end(transfer)
 
     try:
+        if stream:
+            tmp_path.seek(0)
+            length = os.fstat(tmp_path.fileno()).st_size
         resp = send_file(tmp_path, mimetype="application/zip",
                          as_attachment=True, download_name=download_name)
+        if stream:
+            resp.content_length = length
     except BaseException:
         cleanup()
         raise

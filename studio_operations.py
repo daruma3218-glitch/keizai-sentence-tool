@@ -33,6 +33,7 @@ from pathlib import Path
 import job_recovery
 import material_store as store
 import operation_storage
+import io_rescue
 import memory_watch
 
 ASYNC_HEADER = "X-Studio-Async"
@@ -253,7 +254,9 @@ def _recover_before_accept(module):
     mode = getattr(module, "_operation_read_only", None)
 
     def blocked():
-        return guard is None or mode is None or mode() or not guard.intake_open()
+        current = getattr(module, "_operation_read_only", None)
+        return (guard is None or mode is None or guard is not getattr(module, "_deploy_guard", None)
+                or current is None or mode() or current() or not guard.intake_open())
 
     # Wait outside _LOCK for a concurrent recovery, then recheck the same
     # operation and the actual free space. Never start another scan in it.
@@ -267,13 +270,56 @@ def _recover_before_accept(module):
         if now - _LAST_ATTEMPT.get(folder, -300) < 300:
             return True  # Ready to recheck, not evidence that space was freed.
         _LAST_ATTEMPT[folder] = now
+        visited = set()
+
+        def busy(key):
+            return key in _RUNNING or key in _UNSAVED
+
         saved = operation_storage.recover_space(
-            folder, OPERATION_ID, blocked, _LOCK,
-            lambda k: k in _RUNNING or k in _UNSAVED, store.MIN_VARIANT_FREE)
+            folder, OPERATION_ID, blocked, _LOCK, busy, store.MIN_VARIANT_FREE, visited)
         print(f"[operation-storage] pressure_saved_bytes={saved}", flush=True)
-        return not blocked()
+        if blocked() or store.storage_status(module.OUTPUT_ROOT)["level"] != "full":
+            return not blocked()
+        targets = operation_storage.additional_targets(
+            folder, OPERATION_ID, blocked, _LOCK, busy, store.MIN_VARIANT_FREE, visited)
     except Exception as error:
         logging.warning("Storage recovery stopped: %s", type(error).__name__)
+        return False
+    finally:
+        _PRESSURE.release()
+
+    # Never hold the queue, deploy or recovery lock over a model round-trip.
+    # A competing request can check the actual free space, but cannot begin
+    # this recovery again before the existing 5-minute cooldown.
+    def valid():
+        return (not blocked() and not io_rescue.disabled() and _LAST_ATTEMPT.get(folder) == now
+                and _folder(module) == folder
+                and time.monotonic() - now < 60 and store.storage_status(module.OUTPUT_ROOT)["level"] == "full"
+                and operation_storage.additional_current(targets, _LOCK, busy))
+
+    def check():
+        return io_rescue.facts(ready=valid(), equal=True, private=True, allowed=True, used=False,
+                               published=False, ambiguous=False, complete=bool(targets))
+
+    if not targets:
+        return not blocked()
+    # A second scan of exactly these same receipt versions is the same operation, even after a restart.
+    binding = sorted((path.name, identity) for path, identity in targets.items())
+    permit = io_rescue.allow("capacity", "scan", check, operation=binding, snapshot=binding)
+    if not permit or not permit():
+        return not blocked()
+    if not _PRESSURE.acquire(blocking=False):
+        return False
+    try:
+        if valid():
+            extra = operation_storage.recover_additional(
+                targets, lambda: blocked() or io_rescue.disabled(), _LOCK, busy, store.MIN_VARIANT_FREE)
+            print(f"[operation-storage] secondary_saved_bytes={extra}", flush=True)
+            if extra > 0 and not blocked() and store.storage_status(module.OUTPUT_ROOT)["level"] in ("ok", "low"):
+                io_rescue.count("recovered")
+        return not blocked()
+    except Exception as error:
+        logging.warning("Secondary storage recovery stopped: %s", type(error).__name__)
         return False
     finally:
         _PRESSURE.release()
