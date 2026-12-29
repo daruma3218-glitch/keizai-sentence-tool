@@ -35,6 +35,77 @@ test('only two nearby cards load at once, across redraws, skips and retries', t 
   assert.equal(watched.size, 9);
 });
 
+test('flag review shares the list preview queue, retries busy images and drops old pages', async t => {
+  const starts = [], images = [], retries = [], elements = new Map();
+  const create = tag => ({
+    tag, dataset:{}, isConnected:true, children:[],
+    append(child) { this.children.push(child); },
+    setAttribute() {},
+    addEventListener(event, fn) { this[event + 'Listener'] = fn; },
+    showModal() { this.open = true; },
+    close() { this.open = false; this.closeListener(); },
+    set src(value) { starts.push(value); this.requested = true; },
+    replaceChildren() {
+      for (const child of this.children) { child.isConnected = false; child.replaceChildren(); }
+      this.children = [];
+    },
+    querySelectorAll(selector) {
+      assert.equal(selector, 'img[data-card-src]:not([src])');
+      return images.filter(img => img.isConnected && img.dataset.cardSrc && !img.requested);
+    }
+  });
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, create(id));
+    return elements.get(id);
+  };
+  const items = Array.from({length:11}, (_, i) => ({
+    no:String(i+1), mode:'image', concerns:[], instructions:[], images:['preview-' + i]
+  }));
+  const context = {
+    window:{}, MaterialView:view, document:{getElementById:get, createElement(tag) {
+      const el = create(tag);
+      if (tag === 'img') images.push(el);
+      return el;
+    }},
+    Studio:{api:async () => ({items, history:[], limit:20})}
+  };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(
+    require.resolve('../static/material_flag_review.js'), 'utf8'), context);
+  t.mock.method(global, 'setTimeout', fn => { retries.push(fn); });
+  const loadCards = view.previewLoader();
+  const listImage = create('img');
+  listImage.dataset.cardSrc = 'list';
+  loadCards({querySelectorAll:() => [listImage]});
+  context.window.MaterialFlagReview.mount({
+    base:'/sample', src:id => id, loadCards, busy:() => false, setBusy() {}, async flush() {}
+  });
+  await get('organize-flags').onclick();
+  assert.equal(images.length, 10);
+  assert.deepEqual(starts, ['list','preview-0']);
+  images[0].onerror({type:'error'});
+  assert.equal(retries.length, 1);
+  retries.shift()();
+  for (const img of images.slice(1, 10)) img.onload({type:'load'});
+  assert.deepEqual(starts, ['list', ...items.slice(0, 10).map(row => row.images[0]), 'preview-0']);
+  get('fr-next').onclick();
+  assert.equal(starts.length, 12);
+  images[0].onload({type:'load'});
+  assert.equal(starts.at(-1), 'preview-10');
+  images[10].onerror({type:'error'});
+  get('fr-close').onclick();
+  retries.shift()();
+  listImage.onload({type:'load'});
+  assert.equal(starts.length, 13);
+
+  // An older caller still gets a bounded queue if only this script reloaded.
+  context.window.MaterialFlagReview.mount({
+    base:'/sample', src:id => id, busy:() => false, setBusy() {}, async flush() {}
+  });
+  await get('organize-flags').onclick();
+  assert.deepEqual(starts.slice(13), ['preview-0','preview-1']);
+  get('fr-close').onclick();
+});
+
 test('hidden candidates leave the default review route and can be explicitly shown', () => {
   const lib = {candidates:{'1':[{id:'original'},{id:'alternate'}]}, hidden_candidates:{original:true}};
   assert.deepEqual(view.candidates(lib, 1).map(c => c.id), ['alternate']);

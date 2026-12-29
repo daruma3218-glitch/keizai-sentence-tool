@@ -1925,7 +1925,7 @@
   }
   window.flushMaterialEditNotes = flushChanges;
   window.MaterialFlagReview?.mount({
-    base, flush:flushChanges, setBusy, busy:() => busy, src:id => cardSrc({id}),
+    base, flush:flushChanges, setBusy, busy:() => busy, src:id => cardSrc({id}), loadCards,
     refresh:async () => applyPayload(await readLatest())
   });
   function markNote(id, state) {

@@ -9,7 +9,8 @@ window.MaterialFlagReview = (() => {
     parent.append(child);
     return child;
   }
-  function mount({base, busy, setBusy, flush, refresh, src}) {
+  // A cached copy of the calling script may not yet pass its shared loader.
+  function mount({base, busy, setBusy, flush, refresh, src, loadCards = MaterialView.previewLoader()}) {
     const dialog = document.getElementById('flag-review');
     const endpoint = base + '/flag-review';
     const chosen = new Set(), size = 10;
@@ -106,13 +107,19 @@ window.MaterialFlagReview = (() => {
           for (const [i,id] of row.images.entries()) {
             const img = document.createElement('img');
             img.alt = title + ' の画像 ' + (i+1);
-            img.loading = 'lazy';
-            img.src = src(id);
+            img.dataset.cardSrc = src(id);
             strip.append(img);
           }
         }
       }
+      // Share the list's two slots and retry policy, even for a full page.
+      loadCards(list);
       footer();
+    }
+    function clearList() {
+      const list = $('list');
+      list.replaceChildren();
+      loadCards(list); // Stop observing detached cards on close or refresh.
     }
     async function load(write=false, history=false) {
       if (working || busy()) return;
@@ -125,7 +132,7 @@ window.MaterialFlagReview = (() => {
       chosen.clear();
       snapshot = null;
       $('page').hidden = true;
-      $('list').replaceChildren();
+      clearList();
       $('guide').textContent = '';
       footer();
       inform(write ? '保存しています…' : '要修正を確認しています…');
@@ -141,14 +148,14 @@ window.MaterialFlagReview = (() => {
         }
       } catch (error) {
         snapshot = null;
-        $('list').replaceChildren();
+        clearList();
         inform((error.message || '読み込めませんでした。') + (write ? ' 再読み込みして解除履歴を確認してください。' : ''),true);
       } finally { working = false; setBusy(false); footer(); }
     }
     for (const id of ['organize-flags','organize-flags-here']) document.getElementById(id).onclick = () => load();
     $('close').onclick = () => dialog.close();
     dialog.addEventListener('cancel',e => { if (working) e.preventDefault(); });
-    dialog.addEventListener('close',() => { chosen.clear(); snapshot = restore = null; $('list').replaceChildren(); });
+    dialog.addEventListener('close',() => { chosen.clear(); snapshot = restore = null; clearList(); });
     $('active').onclick = () => { chosen.clear(); if (snapshot) show('active'); else load(); };
     $('history').onclick = () => { chosen.clear(); if (snapshot) show('history'); else load(false,true); };
     $('refresh').onclick = () => load(false,mode === 'history');
