@@ -234,8 +234,8 @@ def test_tiny_space_when_all_useful_receipts_are_beyond_page_one(studio, monkeyp
     client, _, root = studio
     old = Path.glob
     tiny = legacy_receipt({"id": "not-complete-sample"})
-    def later(folder, pattern):
-        all_paths = old(folder, pattern)
+    def later(folder, pattern, **kwargs):
+        all_paths = old(folder, pattern, **kwargs)
         if folder == tiny.parent and pattern == "*.json":
             return iter([tiny] * 512 + list(all_paths))
         return all_paths
@@ -260,8 +260,8 @@ def pressure_fixture(studio, monkeypatch):
     other = {p: p.read_bytes() for p in (tiny, partial, invalid)}
     paths = [tiny] * 512 + [partial, invalid, target]
     original_glob = Path.glob
-    monkeypatch.setattr(Path, "glob", lambda p, pat: iter(paths) if p == folder and pat == "*.json"
-                        else original_glob(p, pat))
+    monkeypatch.setattr(Path, "glob", lambda p, pat, **kw: iter(paths) if p == folder and pat == "*.json"
+                        else original_glob(p, pat, **kw))
     monkeypatch.setattr(storage.shutil, "disk_usage", lambda p: SimpleNamespace(
         free=store.MIN_VARIANT_FREE - 8192 + len(original) - target.stat().st_size, total=10_000_000_000))
     return root, target, original, other
