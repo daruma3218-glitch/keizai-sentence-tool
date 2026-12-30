@@ -22,6 +22,7 @@ from utils import get_anthropic_client, save_json, load_json, SNAPSHOT_IO_LOCK
 from splitter import split_manuscript
 from prompter import generate_all_prompts, CLAUDE_MODEL as PROMPTER_MODEL
 from web_searcher import run_web_search, run_web_search_for_selections
+import layout_check
 import scene_plan
 from router import route_all_sentences, AI_ROUTES, EXTRACT_MODEL
 from row_generation import NO_PHOTO, shows_photo
@@ -2663,6 +2664,8 @@ class SentencePipeline:
             terms = [*(terms or []), photo_mark.TEXT]  # 右上に入れた印。余計な文字と見て描き直さないように
         if scene_plan.is_planned(t):
             style_kwargs.setdefault("diagram_blueprint", t["diagram_blueprint"])  # 場面の絵も、設計と照らして見る
+        if layout_check.wanted(self.style_lock_text, t.get("type", "diagram")):
+            style_kwargs["layout"] = True
         return verify_image(
             client, self.images_dir / (filename or f"{t['index']}.png"), t.get("excerpt", ""), t.get("type", "diagram"),
             allowed_terms=terms, block_context=t.get("block_text", ""),
@@ -2694,7 +2697,7 @@ class SentencePipeline:
         self._progress(3, f"図解の意味を検証中（0/{len(verify_list)} 枚）...", 90)
         self._log("verify", f"図解 {len(verify_list)} 枚の意味を ASTRA CLI で全部検証します")
 
-        ng = []
+        ng, looks = [], []
 
         def on_verdict(t, v):
             if v.get("verified") is False:
@@ -2706,6 +2709,9 @@ class SentencePipeline:
                 self._update_row(t["index"], verify_issue=True, verify_status="needs_fix",
                                  verify_reason=v.get("reason", ""), verify_issue_tags=v.get("issue_tags", []))
                 self._log("verify", f"№{t['index']} 要修正: {v.get('reason','')}")
+            elif self._looks(v):
+                looks.append((t, v))
+                self._flag_looks(t["index"], v)
             else:
                 self._update_row(t["index"], verify_issue=False, verify_status="pass", verify_reason=v.get("reason", ""))
 
@@ -2715,6 +2721,95 @@ class SentencePipeline:
         self._log("verify", f"図解の見直し: {checked}/{len(verify_list)} 枚を確認・要修正 {len(ng)} 枚")
         if ng:
             self._redraw_and_recheck(ng, (gemini_key, openai_key), client, theme=theme)
+        self._tidy_looks(looks, (gemini_key, openai_key), client, theme=theme)
+
+    # 見た目の基本だけを直す上限（1ジョブ）。1枚につき画像1枚分の料金がかかる
+    LOOKS_FIX_MAX = 30
+
+    @staticmethod
+    def _looks(verdict: dict) -> str:
+        """見た目の基本で直す所（layout_check）。無ければ空。"""
+        return "／".join((verdict.get("layout") or {}).get("problems") or [])
+
+    def _flag_looks(self, no, verdict: dict, before: str = ""):
+        self._update_row(no, verify_issue=True, verify_status="needs_fix", verify_reason=(before + self._looks(verdict))[:120],
+                         verify_issue_tags=["layout"])
+
+    def _tidy_looks(self, failures, keys, client, theme=""):
+        """意味も文字も合っていて、見た目の基本だけが外れた絵を、その絵のまま1回だけ直し、もう一度見直す（2026-12-30 カラクリ）。
+
+        描き直すと構図ごと変わるので、手直しと同じ頼み方で見た目だけを直す。直した絵の意味・文字・画風が崩れた時と、
+        確かめられなかった時は、元の絵に戻して⚠にする。
+        """
+        import shutil
+        from concurrent.futures import ThreadPoolExecutor
+        from image_files import new_version
+
+        room = max(0, self.LOOKS_FIX_MAX - getattr(self, "_looks_fixed", 0))
+        if not failures or self._stopped():
+            return
+        if len(failures) > room:
+            self._log("verify", f"見た目の直しは上限 {self.LOOKS_FIX_MAX} 枚まで（残りの {len(failures) - room} 枚は⚠のまま）")
+        failures = failures[:room]
+        if not failures:
+            return
+        self._looks_fixed = getattr(self, "_looks_fixed", 0) + len(failures)
+        self._log("verify", f"見た目だけが外れた {len(failures)} 枚を、その絵のまま直します",
+                  "、".join(f"№{t['index']}: {self._looks(v)}" for t, v in failures[:8]))
+        work = self.output_dir / "looks_after"  # images/ の外（ZIP・一覧に混ぜない）。終わったら消す
+
+        def tidy(item):
+            t, v = item
+            no, fix = t["index"], v["layout"]["fix"]
+            current, folder = self.images_dir / f"{no}.png", work / str(no)
+            if self._stopped() or not current.exists():
+                return no, None, None
+            folder.mkdir(parents=True, exist_ok=True)
+            drawn = run_parallel_generation(
+                prompts=[{**t, "prompt": fix, "character": False, "edit_source": True, "edit_mode": "instruction_only",
+                          "edit_instruction": fix, "edit_brief": fix}],
+                channel_id=self.channel_id, output_dir=folder, provider=self._provider_for_target(t),
+                gemini_api_key=keys[0], openai_api_key=keys[1], openai_quality=self.openai_quality,
+                openai_model=self.openai_model, **self._gemini_options(), concurrency=1, style_preset=self.style_preset,
+                reference_image_path=self.character_ref_path, edit_image_path=str(current), style_lock_text=self.style_lock_text,
+                progress_callback=lambda info: None)
+            made = (drawn or [{}])[0]
+            if not made.get("success") or not made.get("filename"):
+                return no, None, None
+            style = self._style_check_kwargs() if t.get("type") == "illustration" else {}
+            # 絵の場所は images/ からの道で渡す（直した絵は、確かめてから入れ替える）
+            return no, folder / made["filename"], self._verify_target(
+                client, t, theme, os.path.relpath(folder / made["filename"], self.images_dir), **style)
+
+        passed = 0
+        try:
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                for item, future in [(f, ex.submit(tidy, f)) for f in failures]:
+                    t, before = item
+                    no = t["index"]
+                    try:
+                        no, picture, after = future.result()
+                    except Exception as e:
+                        self._log("verify", f"№{no} の見た目の直しを飛ばしました（{str(e)[:80]}）")
+                        picture, after = None, None
+                    if not picture or not after or after.get("verified") is False:
+                        self._flag_looks(no, before)  # 直せなかった・確かめられなかった。元の絵のまま
+                    elif not after.get("ok") or after.get("style_ok") is False:
+                        self._flag_looks(no, before, "見た目を直すとほかの所が崩れたので元の画像のまま: ")
+                    else:
+                        with new_version(self.images_dir / f"{no}.png") as temporary:
+                            shutil.copyfile(picture, temporary)
+                        self._update_row(no, status="ok", filename=f"{no}.png", verify_fixed=True, limb_checked=False)
+                        if self._looks(after):
+                            self._flag_looks(no, after, "1回直しても残った点: ")
+                        else:
+                            passed += 1
+                            self._update_row(no, verify_issue=False, verify_status="pass", verify_reason="見た目を直して確認済み",
+                                             verify_issue_tags=[])
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        self._log("verify", f"見た目の直し完了: 合格 {passed}/{len(failures)} 枚"
+                            + ("（残りは⚠で確認してください）" if passed < len(failures) else ""))
 
     def _redraw_and_recheck(self, failures, keys, client, theme=""):
         """要修正の絵を改善指示つきで1回だけ描き直し、描き直した絵をもう一度見直す（2026-12-22）。
@@ -2777,6 +2872,8 @@ class SentencePipeline:
             no = t["index"]
             if v.get("verified") is False:
                 self._update_row(no, verify_reason="描き直した後の確認を完了できませんでした（未確認）")
+            elif v.get("ok") and v.get("style_ok") is not False and self._looks(v):
+                self._flag_looks(no, v, "1回描き直しても残った点: ")
             elif v.get("ok") and v.get("style_ok") is not False:
                 passed.append(no)
                 self._update_row(no, verify_issue=False, verify_status="pass", verify_reason="描き直して確認済み",
@@ -2825,7 +2922,7 @@ class SentencePipeline:
         self._log("verify", f"イラスト・実写風 {len(checks)} 枚を全部見直します（文字・数字の誤り"
                             + ("と画風の外れ" if self.style_check else "") + "は1回描き直し・ほかは⚠のみ）")
 
-        flagged, style_failures, text_failures = [], [], []
+        flagged, style_failures, text_failures, looks = [], [], [], []
 
         def on_verdict(t, v):
             style_bad = v.get("style_ok") is False
@@ -2843,6 +2940,10 @@ class SentencePipeline:
                     verify_reason=self._verdict_reason(v) or v.get("reason", ""),
                     verify_issue_tags=self._verdict_tags(v),
                 )
+            elif self._looks(v):
+                flagged.append(t["index"])
+                looks.append((t, v))
+                self._flag_looks(t["index"], v)
             else:
                 self._update_row(t["index"], verify_issue=False, verify_status="pass", verify_reason=v.get("reason", ""))
 
@@ -2864,6 +2965,11 @@ class SentencePipeline:
                 self._redraw_and_recheck(text_failures[:self.STYLE_FIX_MAX], keys, client, theme=theme)
             except Exception as e:
                 self._log("verify", f"文字の誤りの描き直しをスキップ（{str(e)[:80]}）。元の画像はそのまま使えます")
+        if looks and keys:
+            try:
+                self._tidy_looks(looks, keys, client, theme=theme)
+            except Exception as e:
+                self._log("verify", f"見た目の直しをスキップ（{str(e)[:80]}）。元の画像はそのまま使えます")
 
     def _regenerate_style_failures(self, failures, keys, client, theme=""):
         """画風チェックで世界観から外れた画像を 1 回だけ作り直し、もう一度だけ判定する。

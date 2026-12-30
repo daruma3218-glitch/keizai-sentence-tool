@@ -22,6 +22,7 @@ import re
 import unicodedata
 from collections import Counter
 
+import layout_check
 from limb_qa import _attachment
 
 JUDGE = ("gpt-6.3-astra", "high")
@@ -149,11 +150,21 @@ def wrong_dates(texts, manuscript, allowed="") -> list:
     return found
 
 
-def verdict(data: dict, *, script: str, instruction: str = "", edited: bool, manuscript: str = "") -> dict:
+def _with_layout(query: str) -> str:
+    """検品の頼み方に、見た目の基本（layout_check）を足す。"""
+    rules, answer = query.rsplit("JSON だけを返す:\n", 1)
+    rules = rules.replace("- 依頼のために必要な位置の調整、", "- 依頼のために必要な位置の調整（消した・足した後に、残りを並べ直した・そろえた・"
+                          "大きさを少し変えた）、")
+    return (rules + layout_check.RULES_JA + "\n\nJSON だけを返す:\n"
+            + answer.replace(' "fix": "', " " + layout_check.FIELDS + ',\n "fix": "'))
+
+
+def verdict(data: dict, *, script: str, instruction: str = "", edited: bool, manuscript: str = "", layout: bool = False) -> dict:
     """判定役の答えから合否を決める。戻り値 {"ok", "problems": [文], "fix", "from_source", "wrong_text": [見えた文字]}。
 
     from_source=True は、頼んでいない所まで変わったので、直した後の絵ではなく直す前の絵からやり直す合図。
-    wrong_text は、文字の誤りだけが理由の時の、その文字（同じ誤りを何度も自動で描き直さないための控え）。
+    wrong_text は、文字の誤りか見た目だけが理由の時の、その文字と見た目の種類（同じ誤りを何度も自動で描き直さないための控え）。
+    layout=True なら、見た目の基本（文字の中央ずれ・消した跡の空きなど）も合否に入れる。
     """
     problems, fixes, wrong, named_words = [], [], [], []
     texts = [str(t) for t in data.get("texts") or [] if isinstance(t, (str, int, float))]
@@ -192,18 +203,23 @@ def verdict(data: dict, *, script: str, instruction: str = "", edited: bool, man
     meaning = "" if edited else _text(data.get("wrong_meaning"), 40)
     if meaning:
         problems.append(f"原稿と内容が違う：{meaning}")
-    only_text = bool(problems) and len(problems) == text_only
-    problems = list(dict.fromkeys(problems))[:5]
-    fix = " ".join(dict.fromkeys([_text(data.get("fix"), 600), *fixes])).strip() if problems else ""
+    only_text = len(problems) == text_only
+    looks = layout_check.found(data) if layout else {"kinds": [], "problems": [], "fix": ""}
+    asked_fix = [_text(data.get("fix"), 600)] if problems else []  # 見た目だけの時は、見た目の直しだけを頼む
+    problems = list(dict.fromkeys(problems + looks["problems"]))[:5]
+    wrong += [layout_check.MARK + kind for kind in looks["kinds"]]
+    only_text = only_text and bool(problems)
+    fix = " ".join(dict.fromkeys([*asked_fix, *fixes, looks["fix"]])).strip() if problems else ""
     return {"ok": not problems, "problems": problems, "fix": fix, "from_source": bool(changed),
             "wrong_text": sorted(set(wrong)) if only_text else []}
 
 
 def review(image_path, *, sentence: str, before: str = "", after: str = "", instruction: str = "",
-           source_path=None, manuscript: str = "", job_id: str = "", channel: str = "", generate=None) -> dict:
+           source_path=None, manuscript: str = "", job_id: str = "", channel: str = "", generate=None, layout: bool = False) -> dict:
     """1枚を見直す。戻り値は verdict() の形。判定できなければ ok=None と理由だけを返す。
 
     source_path は直す前の絵（手直しの時）。manuscript は原稿全体（年月の照合だけに使い、判定役へは送らない）。
+    layout=True なら、見た目の基本も見る（2026-12-30 カラクリ）。
     """
     if generate is None:
         import subscription_runtime
@@ -215,6 +231,8 @@ def review(image_path, *, sentence: str, before: str = "", after: str = "", inst
             before=_text(before, 400) or "（なし）", sentence=_text(sentence, 600) or "（なし）",
             after=_text(after, 400) or "（なし）", instruction=str(instruction or "").strip()[:2000] or "（なし）",
             rules=_COMMON_RULES)
+        if layout:
+            query = _with_layout(query)
         text, _payload = generate(SYSTEM, query, model=JUDGE[0], effort=JUDGE[1], attachments=attachments,
                                   tool="sentence", channel=channel, label=LABEL, job_id=job_id,
                                   timeout=JUDGE_TIMEOUT, max_tokens=2500, notify=False)
@@ -227,4 +245,4 @@ def review(image_path, *, sentence: str, before: str = "", after: str = "", inst
         logging.warning("Variant review was not completed: %s", reason)
         return {"ok": None, "problems": [], "fix": "", "from_source": False, "wrong_text": [], "error": reason}
     return verdict(data, script=" ".join([before, sentence, after]), instruction=instruction, edited=edited,
-                   manuscript=manuscript)
+                   manuscript=manuscript, layout=layout)

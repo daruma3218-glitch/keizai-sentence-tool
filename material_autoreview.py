@@ -87,7 +87,7 @@ def redraw_instruction(result, instruction, has_source):
 
 
 def _repeats_known_text(d, source, result):
-    """直す前の絵にも同じ文字の指摘があり、自動で直した案を選ばずに続けた時は、同じ描き直しをくり返さない。"""
+    """直す前の絵にも同じ文字・同じ種類の見た目の指摘があり、自動で直した案を選ばずに続けた時は、同じ描き直しをくり返さない。"""
     if not source or not result["wrong_text"]:
         return False
     before = _read(d)["reviews"].get(source["id"], {})
@@ -97,7 +97,7 @@ def _repeats_known_text(d, source, result):
 def start(d, no, candidates, *, source=None, scene, instruction="", redraw=None, wanted=None, prepare=None):
     """候補の見直しを裏で始める。
 
-    scene: {"sentence", "before", "after", "manuscript", "channel"}
+    scene: {"sentence", "before", "after", "manuscript", "channel"}（"layout": True なら、見た目の基本も見る）
     redraw(もとの候補, 依頼文) → 足した候補（作れなければ None）。渡さなければ見直しだけ。
     wanted(候補) → まだ描き直してよいか（スタッフが次の操作へ進んでいないか）。
     prepare() → 裏の処理の最初に呼ぶ（AI の呼び出しの記録に案件を付ける）。
@@ -129,7 +129,8 @@ def _judge(d, candidate, source, scene, instruction):
     return variant_review.review(
         store.safe_path(d, candidate["filename"]), sentence=scene["sentence"], before=scene["before"],
         after=scene["after"], instruction=instruction, manuscript=scene["manuscript"], channel=scene["channel"],
-        source_path=store.safe_path(d, source["filename"]) if source else None, job_id=d.name)
+        source_path=store.safe_path(d, source["filename"]) if source else None, job_id=d.name,
+        **({"layout": True} if scene.get("layout") else {}))
 
 
 @memory_watch.phase("review")

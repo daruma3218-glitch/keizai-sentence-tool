@@ -20,6 +20,7 @@ from typing import Optional
 
 import anthropic
 
+import layout_check
 import scene_plan
 from utils import parse_json_object
 from safe_images import open_image
@@ -80,6 +81,7 @@ def verify_image(
     diagram_blueprint: Optional[dict] = None,
     style_reference_path=None,
     style_rules: str = "",
+    layout: bool = False,
 ) -> dict:
     """1 枚の画像が、原稿の文脈の中で文の意味を正しく表しているか検証する。
 
@@ -89,9 +91,12 @@ def verify_image(
     style_reference_path（チャンネルの基準画像）と style_rules（世界観の設定文）を渡すと、
     同じ呼び出しで画風チェックもする（基準画像を1枚目・判定画像を2枚目として添付）。
 
+    layout=True なら、同じ呼び出しで見た目の基本（文字の中央ずれ・ふぞろいなど）も見る（layout_check・2026-12-30 カラクリ）。
+
     戻り値: {"ok": bool, "reason": str, "fix_hint": str}
         ok=False のとき fix_hint（英語の改善指示）が入る。
         画風チェック時は "style_score"（1〜5）・"style_ok"（点数から判定、読めなければ None）・"style_issue" も入る。
+        layout 時は "layout"（layout_check.found の形）も入る。見た目だけの外れは ok を False にしない。
     判定できない場合は未確認として返し、合格扱いにしない。
     """
     p = Path(image_path)
@@ -170,6 +175,9 @@ def verify_image(
             ', "style_score": 1〜5 の整数（上の画風チェック）, '
             '"style_issue": "4以下のとき、何が違うかを30字以内の日本語で"'
         )
+    if layout:
+        style_block += f"\n\n{layout_check.RULES_JA}\n見た目の基本は layout だけに書き、ok（意味・文字）の判定理由にはしないでください。"
+        style_fields += ", " + layout_check.FIELDS
     query = f"""{context_block}{blueprint_block}{image_note}、上の文脈の中の次の1文の図解（type={img_type}）として生成されました:
 「{sentence}」{terms_note}
 
@@ -199,7 +207,7 @@ def verify_image(
     try:
         response = client.messages.create(
             model=CLAUDE_MODEL,
-            max_tokens=600 if style_ref else 500,
+            max_tokens=(600 if style_ref else 500) + (400 if layout else 0),
             system=system,
             timeout=180, effort="high", workload="assets_review",
             messages=[{
@@ -225,6 +233,8 @@ def verify_image(
         "issue_tags": [str(x)[:40] for x in data.get("issue_tags", []) if isinstance(x, str)][:5],
         "fix_hint": str(data.get("fix_hint", ""))[:200],
     }
+    if layout:
+        result["layout"] = layout_check.found(data)
     if style_ref:
         # 合否はコードが点数から決める。読み取れない点数は None＝画風は未確認（作り直さない）。
         score = data.get("style_score")

@@ -18,6 +18,8 @@ from urllib.parse import quote, urlencode
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, send_file, session
 from PIL import Image, ImageOps
 
+import edit_brief
+import layout_check
 import material_autoreview
 import material_citations
 import material_store as store
@@ -49,6 +51,7 @@ from safe_images import open_image
 from image_memory import REQUEST_CAPACITY, image_slot
 from image_files import STORAGE_FULL, without_mark
 
+PLAN_PATIENCE = 120  # 1場面の設計を待つ上限（秒）。間に合わなければ、設計なしの頼み方で描く
 IMAGE_SLOTS = threading.BoundedSemaphore(REQUEST_CAPACITY)
 ACTIVE = {}
 # Gunicorn has eight threads. Even many open lists must leave room for edits
@@ -665,6 +668,54 @@ def register(module):
             reference = None
         return module.PROJECT_ROOT / reference if reference else None
 
+    def around(d, no):
+        """場面の前後の文と、原稿の全部の文。"""
+        rows = store.source_rows(d)
+        sentences = [str(r.get("sentence") or "") for r in rows]
+        at = next((i for i, r in enumerate(rows) if str(r.get("no")) == no), 0)
+        return sentences[at - 1] if at else "", sentences[at + 1] if at + 1 < len(sentences) else "", sentences
+
+    def brief_for(d, no, row, picture, instruction, *, ch, locked, route):
+        """手直しの依頼を、絵を見て画像AIへの指示に書き直す（edit_brief・カラクリの図とイラスト）。使わない時・作れない時は空。"""
+        if not edit_brief.wanted(locked) or route == "realphoto":
+            return ""
+        others = []
+        for other in edit_brief.scenes_named(instruction, no):  # 「場面173の封筒を」。画像AIに見えない絵を、指示を書く AI に見せる
+            with store.LOCK:
+                lib = store.load_library(d)
+            shown = store.visible_candidates(lib, other)
+            chosen = next((c for c in shown if c["id"] == lib["selections"].get(other)), shown[-1] if shown else None)
+            if chosen:
+                others.append((other, store.safe_path(d, chosen["filename"])))
+        module._set_job_card(d.name)
+        before, after, _ = around(d, no)
+        return edit_brief.write(picture, instruction, sentence=str(row.get("sentence") or ""), before=before, after=after,
+                                others=others, channel=ch["source_id"], job_id=d.name)
+
+    def plan_now(d, row, route, request, *, defaults, keys, locked):
+        """この場面だけ、描く前の設計（scene_plan）を今作る。種類を変えた作り直しと、設計の無い場面の候補に使う（2026-12-30）。
+
+        それまでは、その1文だけを見て「部品3〜5個をつなぐ図」を頼んでいて、要素を詰め込んだ絵に戻っていた。
+        作れない時は None（それまでの頼み方で描く）。
+        """
+        if route not in ("diagram", "illustration") or not scene_plan.enabled(locked):
+            return None
+        from prompter import FALLBACK_KEY, generate_prompts_batch
+        from utils import get_anthropic_client
+        module._set_job_card(d.name)
+        asked = module._forced_route_user_instructions(route, defaults.get("user_instructions", ""))
+        if request.strip():
+            asked += f"\nこの場面への編集者の依頼（いちばん優先）：{request.strip()[:800]}"
+        title, _own = store.job_titles(store.read(d / "material_context.json", {}) or {})
+        try:
+            made = (edit_brief.within(PLAN_PATIENCE, lambda: generate_prompts_batch(
+                get_anthropic_client(keys.get("anthropic", "")), [{**row, "route": route, "type": route}], title or "センテンス図解",
+                asked, worldview_desc=locked, style_lock=True, script=store.source_rows(d))) or [{}])[0]
+        except Exception as exc:
+            logging.warning("A scene could not be planned: %s", str(getattr(exc, "reason", "") or type(exc).__name__)[:40])
+            return None
+        return made if made.get("prompt") and not made.get(FALLBACK_KEY) and scene_plan.is_planned(made) else None
+
     def auto_redraw(d, no, *, ch, config, defaults, keys, row, provider, person, request_id):
         """自動の見直しで外れた候補の描き直し（1枚）。元の候補・採用は変えず「自動で直した案」を足す。"""
         def wanted(candidate):
@@ -688,6 +739,12 @@ def register(module):
                       "style": defaults.get("style_preset", "flat_infographic"), "character": False,
                       "edit_source": True, "edit_mode": "instruction_only", "edit_instruction": instruction,
                       **({"edit_subject": subject} if subject else {}), "allowed_terms": []}
+            brief = brief_for(d, no, row, store.safe_path(d, base["filename"]), instruction, ch=ch, locked=locked, route=route)
+            if brief:
+                prompt["edit_brief"] = brief
+            with store.LOCK:
+                if (d.name, no) in ACTIVE:
+                    return None  # 指示を書いている間に、スタッフが次の操作を始めた
             added = None
             with tempfile.TemporaryDirectory(dir=d, prefix=".variant-", ignore_cleanup_errors=True) as scratch:
                 output = Path(scratch) / auto_id
@@ -712,22 +769,19 @@ def register(module):
                                                 "finished_at": store.now(), "cost_amount": None}
                     lib.setdefault("production_instructions", {})[auto_id] = dict(
                         input="", effective=instruction, preset="", route=route, source=base["id"], person=person,
-                        scope="whole", pose="", provider=provider, combine="", regions=[], prompts=[instruction], auto=True)
+                        scope="whole", pose="", provider=provider, combine="", regions=[], prompts=[brief or instruction], auto=True)
                     store.commit_library(d, lib, "auto_fix", {"request_id": auto_id})
             return added
         return {"redraw": redraw, "wanted": wanted}
 
-    def review_later(d, no, row, candidates, *, ch, source, instruction, redraw):
+    def review_later(d, no, row, candidates, *, ch, source, instruction, redraw, layout=False):
         """できた候補を裏で見直す。ここで失敗しても、できた候補はそのまま使える。"""
         try:
-            rows = store.source_rows(d)
-            sentences = [str(r.get("sentence") or "") for r in rows]
-            at = next((i for i, r in enumerate(rows) if str(r.get("no")) == no), 0)
+            before, after, sentences = around(d, no)
             material_autoreview.start(
                 d, no, candidates, source=source, instruction=instruction,
-                scene={"sentence": str(row.get("sentence") or ""), "before": sentences[at - 1] if at else "",
-                       "after": sentences[at + 1] if at + 1 < len(sentences) else "",
-                       "manuscript": "\n".join(sentences), "channel": ch["source_id"]},
+                scene={"sentence": str(row.get("sentence") or ""), "before": before, "after": after,
+                       "manuscript": "\n".join(sentences), "channel": ch["source_id"], "layout": layout},
                 prepare=lambda: module._set_job_card(d.name), **redraw)
         except Exception as exc:
             logging.error("Could not start a variant review: %s", type(exc).__name__)
@@ -1016,7 +1070,14 @@ def register(module):
                 # （種類を変えた後の古い設計は使わない。写真・グラフ・画像なしに替えた場面にも使わない）
                 planned = (kind == "generate" and not target_type and scene_plan.is_planned(row) and bool(row.get("prompt"))
                            and (row.get("type") or row.get("route")) == route and row.get("route") not in ("web_photo", "chart", "skip"))
+                fresh = (plan_now(d, row, route, extra, defaults=defaults, keys=keys, locked=locked)
+                         if kind == "generate" and not planned else None)
+                # 画像全体を文章で直す時は、絵を見て書いた指示も渡す。囲んだ所だけ・写真の加工・決まった操作は、今までどおり
+                brief = ("" if kind != "edit" or preset or polygons or photo_edit else
+                         brief_for(d, no, row, source_path, extra, ch=ch, locked=locked, route=route))
                 prompts = [{"index": i, "prompt": scene_plan.another_version(row["prompt"], extra, i) if planned
+                    else scene_plan.with_request(fresh["prompt"], extra) if fresh and i == 1
+                    else scene_plan.another_version(fresh["prompt"], extra, i) if fresh
                     else module._build_scene_fix_prompt(
                     row.get("sentence", ""), route, i + variant_offset, extra, defaults,
                     fix_mode="balanced" if target_type else "same_style",
@@ -1027,18 +1088,19 @@ def register(module):
                     "suasi_pose": pose_override or row.get("suasi_pose", ""),
                     "suasi_pose_reason": "編集画面で選択" if pose_override else row.get("suasi_pose_reason", ""),
                     "suasi_pose_override": bool(pose_override),
-                    "diagram_blueprint": (row.get("diagram_blueprint", {})
+                    "diagram_blueprint": (fresh["diagram_blueprint"] if fresh else row.get("diagram_blueprint", {})
                                           if not target_type and (planned or not scene_plan.is_planned(row)) else {}),
                     "style": defaults.get("style_preset", "flat_infographic"), "character": False,
                     "edit_source": kind == "edit",
                     # 手直しは依頼だけを元画像に当て、ほかは変えない（2026-11-19・generator.instruction_edit_prompt）
                     **({"edit_mode": "instruction_only", "edit_instruction": extra} if kind == "edit" else {}),
+                    **({"edit_brief": brief} if brief else {}),
                     **({"photo_edit": True} if photo_edit else {}),
                     **({"edit_subject": subject} if subject else {}),
-                    "allowed_terms": (row.get("allowed_terms") or [] if planned
+                    "allowed_terms": (fresh["allowed_terms"] if fresh else row.get("allowed_terms") or [] if planned
                                       else module._scene_fix_allowed_terms(row.get("sentence", ""), route))}
                     for i in range(1, count + 1)]
-                record_prompts(x["edit_instruction"] if x.get("edit_mode") == "instruction_only" else x["prompt"] for x in prompts)
+                record_prompts(brief or x["edit_instruction"] if x.get("edit_mode") == "instruction_only" else x["prompt"] for x in prompts)
                 reference = (None if combine or (photo_edit and subject != "professor")
                              else character_reference(defaults, config, subject))
                 with IMAGE_SLOTS:
@@ -1162,7 +1224,9 @@ def register(module):
             simple = not (polygons or photo_edit)
             review_later(d, no, row, added, ch=ch, source=source if kind == "edit" else None, instruction=extra,
                          redraw=auto_redraw(d, no, ch=ch, config=config, defaults=defaults, keys=keys, row=row,
-                                            provider=provider, person=person, request_id=request_id) if simple else {})
+                                            provider=provider, person=person, request_id=request_id) if simple else {},
+                         layout=simple and layout_check.wanted(defaults.get("worldview_desc", "") if defaults.get("style_lock") else "",
+                                                               source_type if kind == "edit" and source_type else route))
         return jsonify(payload(d))
 
     @bp.route("/api/material-jobs/<job_id>/handoff")

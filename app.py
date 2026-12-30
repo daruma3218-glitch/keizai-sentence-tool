@@ -48,6 +48,7 @@ import image_errors
 import material_store
 import material_views
 import io_rescue
+import edit_brief
 import scene_plan
 import channel_diagrams
 from russia_materials import BLACK_BACKGROUND_MESSAGE
@@ -1415,6 +1416,9 @@ def api_scene_fix_revise(job_id):
         "edit_mode": "instruction_only",
         "edit_instruction": instruction,
     }
+    if edit_brief.wanted(style_lock_text) and route != "realphoto":
+        # 素材選びの手直しと同じく、絵を見て書いた指示も渡す（2026-12-30 カラクリ）
+        entry["edit_brief"] = edit_brief.write(source_image, instruction, sentence=sentence, channel=channel_id, job_id=job_id)
 
     try:
         results = run_parallel_generation(

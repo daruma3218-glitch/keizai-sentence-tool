@@ -403,8 +403,28 @@ _INSTRUCTION_EDIT_SUFFIX = (
 )
 
 
-def instruction_edit_prompt(instruction: str) -> str:
-    """元画像に編集者の依頼だけを当てる文（場面の指示・構図の案・文字の決まりは入れない）。"""
+# 依頼と絵を見て書いた指示（edit_brief.py）がある時の、残りの保ち方（2026-12-30 カラクリ）。上の _INSTRUCTION_EDIT_SUFFIX の
+# 「整えるな・並べ直すな」のままだと、消した所に穴や相手のいない「×」が残り、人が置き直しを頼み直していた。
+# 動かしてよいのは指示に書いた所だけにして、「指示していない所まで変わる」（11/19）には戻さない
+_BRIEF_EDIT_SUFFIX = (
+    "Move, resize or remove only what is described above; do not redraw the image from scratch. Everything that is not mentioned "
+    "above stays exactly the same: art style, outlines, colors, background, board surface, people and their faces, objects, "
+    "and every existing text, label and number. In every card, panel or speech bubble you touch, center the text horizontally and "
+    "vertically with even margins. Leave no traces, leftover marks or lone symbols where something was removed. "
+    "Do not add new text, labels, numbers, facts or people unless the request asks for them. "
+    "Keep the same 16:9 landscape frame."
+)
+
+
+def instruction_edit_prompt(instruction: str, brief: str = "") -> str:
+    """元画像に編集者の依頼だけを当てる文（場面の指示・構図の案・文字の決まりは入れない）。
+
+    brief は、絵を見て書いた英語の指示（edit_brief.py）。無ければ、打った文のまま頼む。
+    """
+    if str(brief or "").strip():
+        return ("IMAGE EDIT: Edit the attached source image.\n\nEDITOR'S REQUEST (Japanese; the final authority):\n"
+                f"{str(instruction or '').strip()}\n\nHOW TO CARRY IT OUT (written after looking at the image; where it differs from "
+                f"the request, follow the request):\n{str(brief).strip()}\n\n{_BRIEF_EDIT_SUFFIX}")
     return (f"{_INSTRUCTION_EDIT_HEADER}\n\nREQUESTED CHANGE:\n{str(instruction or '').strip()}\n\n"
             f"{_INSTRUCTION_EDIT_SUFFIX}")
 
@@ -1323,7 +1343,7 @@ class ParallelImageGenerator:
             # 実写風には、必ず「イメージ」の印を入れる。少し直すだけの時は、元の絵にあった印も残す（実写風を組み合わせた時も入れる）
             photo = prompt_type == "realphoto" or (instruction_edit and bool(self.edit_marked or prompt_entry.get("with_photo")))
             if instruction_edit:
-                full_prompt = instruction_edit_prompt(prompt_entry["edit_instruction"])
+                full_prompt = instruction_edit_prompt(prompt_entry["edit_instruction"], prompt_entry.get("edit_brief", ""))
                 if limits_accent_marks(self.style_lock_text):
                     full_prompt += "\n\n" + _ACCENT_MARKS_EDIT_RULE
                 if photo_edit:

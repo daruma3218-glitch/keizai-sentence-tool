@@ -427,6 +427,12 @@ def with_texts(prompt: str, before: list, after: list) -> str:
     return prompt
 
 
+def with_request(prompt: str, request: str) -> str:
+    """いま作った設計の文に、人の依頼を足す（種類を変えた作り直し・設計の無かった場面の候補）。人の依頼がいちばん強い。"""
+    prompt, request, _ = without_professor(prompt, (request or "").strip()[:800])
+    return prompt + (editor_request(request) if request else "")
+
+
 def another_version(prompt: str, request: str, number: int) -> str:
     """素材選びの「新しく作る」の指示：同じ設計のまま、最初の絵と違う構図で描く。人の依頼があれば、それがいちばん強い。
 
