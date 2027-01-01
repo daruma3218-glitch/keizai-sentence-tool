@@ -87,7 +87,7 @@ def pictures() -> dict:
 
 GUIDE_JA = """- value（1つの金額・割合・人数が主役）：{"kind":"value","picture":"snack","caption":"ポテトチップス","flag":"2027年春","label":"1袋の値段","value":"160円","note":"1年で*10円*上がった"}。picture は「誰の・何の数字か」を表す絵で、必ず1つ。note は値の下の小さい1行（2つ目の数字など。無くてよい）。caption は絵の名前（会社名・商品名・人数。見れば分かる時は省く）。flag は対象の時点。
 - steps（金額や数が段階で変わる。2〜5段）：{"kind":"steps","title":"1袋の値段が*二度*上がった","steps":[{"value":"150円"},{"value":"160円","why":"原料高"},{"value":"170円","why":"物流費"}],"focus":3}。台の高さは値の順に自動でつく。途中の値も台本にある物は全部書く。focus は今の話の段の番号（振り返りの時は null）。段の時点や名前は "label":"8月"。下がった時は "change":"*20円*値下げ"（台本に差額がある時だけ金額を書く）。3段までの時は、誰の・何の数字かを表す "picture" を必ず1つ足す（"caption" も付けられる）。4段以上では省く。
-- change（前→後。金額の無い増減や、物の変化）：{"kind":"change","title":"働く人の*手取り*","before":{"picture":"coins_few","label":"減税前"},"after":{"picture":"coins_many","label":"減税後"},"text":"少し増える","arrow":"up"}。arrow は up・down・right。
+- change（前→後。金額の無い増減や、物の変化）：{"kind":"change","title":"働く人の*手取り*","before":{"picture":"coins_few","label":"減税前"},"after":{"picture":"coins_many","label":"減税後"},"text":"手元に残るお金が増える","arrow":"up"}。arrow は up・down・right。「少し」「わずか」の変化は、before と after を同じ絵にする（絵の量を変えると、大きく変わったように見える）。
 - cards（比べる・式・組み合わせ・順番。2〜4枚）：{"kind":"cards","title":"","cards":[{"head":"時給","picture":"clock"},{"head":"労働時間","picture":"calendar","text":"1か月に*何時間*働くか"},{"head":"給料","picture":"pay_envelope","result":true}],"join":["×","＝"]}。join は札の間の記号（× ÷ ＋ − ＝ → ？ ≠ ✕）で、ただ並べて比べる時は書かない。result は答えの札。札ごとに "value"（数字）、"arrow":"up|down"（増減）、"tone":"yellow|navy"（見出しの色）、"dim":true（もう説明が済んだ札）を付けられる。
 - bars（2〜4個の値の大きさを比べる）：{"kind":"bars","title":"国ごとの消費税率","picture":"receipt","bars":[{"label":"日本","value":"10%","tone":"yellow"},{"label":"ドイツ","value":"19%","tone":"navy"}],"diff":"*約2倍*の差"}。棒の長さは値から計算する。picture は「誰の・何の数字か」を表す絵を必ず1つ（caption も付けられる）。diff は台本にある差だけ。
 - range（何円から何円まで、という幅）：{"kind":"range","picture":"house","caption":"4人家族","title":"1か月の食費","low":"7万円","high":"9万円"}
@@ -240,6 +240,9 @@ def clean(raw, strict=True) -> tuple:
             if not board[key].get("picture"):
                 return None, f"{key} に picture が要ります"
         board.setdefault("arrow", "right")
+        pair = [board[key]["picture"] for key in ("before", "after")]
+        if re.search("少し|わずか|やや|微[増減]", plain(" ".join(texts(board)))) and all(p.startswith("coins") for p in pair):
+            board["before"]["picture"] = board["after"]["picture"] = "coins"  # コインの量を大きく変えると「少し」に見えない
     if kind == "gauge":
         try:
             board["at"] = min(1.0, max(0.0, float(raw.get("at"))))
@@ -259,6 +262,8 @@ def clean(raw, strict=True) -> tuple:
     if kind == "talk":
         board.setdefault("professor", "think")
         board["shape"] = "card" if raw.get("shape") == "card" else "thought"
+        if board.get("mark"):
+            board.pop("picture", None)  # ✕・？の図は、印と言葉だけにする（絵も入れると、印が言葉に重なる）
     elif board.get("professor") == "think":
         board["professor"] = "point"  # 座って考える先生は、吹き出しの図だけ
     if _count(board) >= 4:
@@ -1253,8 +1258,6 @@ def _talk(pen, b, area, colors, key):
         else:
             pen.text((middle - 120, at - 120, middle + 120, at + 120), "？", 230, RED, lines=1)
     _lines(pen, b["lines"], box, 168, INK, None)
-    if b.get("picture") and b.get("mark") == "✕":
-        pen.cross(box[2] - 20, box[3] - 10, 70)
 
 
 def _cloud(pen, x0, y0, x1, y1, toward, left):

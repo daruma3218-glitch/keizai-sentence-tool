@@ -143,6 +143,7 @@ class Pictures:
 @pytest.fixture
 def russia(studio, monkeypatch):  # noqa: F811
     client, headers, root = studio
+    monkeypatch.setenv("ZUKAI_ROSHIA_FIRST", "off")  # ここは保存・再開・採用の流れの試験。新しい最初の絵は test_russia_first_picture.py
     set_home(monkeypatch, "zukai")  # 切り替える前の形（印を戻した時も同じ）。切り替えた後は switched
     queue, ai, pictures, waits = isolate(monkeypatch), Ai(), Pictures(), []
     monkeypatch.setattr(subscription_runtime, "generate", ai)

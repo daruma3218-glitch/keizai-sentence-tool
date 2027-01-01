@@ -22,7 +22,10 @@ def _build_full_prompt(
 
     allowed_terms には「画像内に入れて良い日本語の語句」のホワイトリストを渡す。
     リストに無い文字・ラベル・数値はすべて画像から除外するよう AI に厳格指示する。
+    設計の段で組み立て終えた指示（prompter.BRIEF_MARK で始まる文）は、決まりの文を足さずにそのまま渡す。
     """
+    if user_prompt.startswith("FINAL PICTURE BRIEF"):
+        return user_prompt
     style_hints = {
         "illustration": (
             "Style: choose the most fitting illustration style for the content "

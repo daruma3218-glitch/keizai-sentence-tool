@@ -156,6 +156,14 @@ def test_a_stored_board_can_be_cleaned_again_without_changing(board):
     assert board_draw.clean(once) == (once, "")
 
 
+def test_a_small_change_keeps_the_same_picture_and_a_cross_stands_alone():
+    few = {"kind": "change", "before": {"picture": "coins_few"}, "after": {"picture": "coins_many"}, "arrow": "up"}
+    assert [board_draw.clean({**few, "text": "少し上げた"})[0][k]["picture"] for k in ("before", "after")] == ["coins", "coins"]
+    assert board_draw.clean({**few, "text": "大きく増えた"})[0]["after"]["picture"] == "coins_many"
+    talk = board_draw.clean({"kind": "talk", "professor": "think", "picture": "document", "mark": "✕", "lines": ["業績の悪化？"]})[0]
+    assert "picture" not in talk and talk["mark"] == "✕"
+
+
 def test_two_close_values_are_not_drawn_as_half():
     def heights(*values):
         tops = []

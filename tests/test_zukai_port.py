@@ -146,6 +146,7 @@ def test_expand_counts_like_the_original_studio():
 
 
 def test_design_of_another_type_keeps_the_excerpt_and_words(monkeypatch):
+    monkeypatch.setenv("ZUKAI_ROSHIA_FIRST", "off")  # 前の形の答えで確かめる。新しい設計は test_russia_first_picture.py
     seen = ask(monkeypatch, json.dumps([{"index": 1, "prompt": "A new illustration"}]))
     item = {"index": 7, "type": "diagram", "excerpt": "抜粋の文。", "section": "第2章", "keypoint": "要点", "allowed_terms": ["ロシア"],
             "prompt": "old diagram"}

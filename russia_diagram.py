@@ -121,7 +121,8 @@ def read_points(p, options, check):
         p._log("extract", f"種類を直した例 {len(examples)} 件を、判断の参考に渡します")
     excerpts = extractor.extract_visual_points(
         client, p.manuscript_text, analysis, target_count=options["target_count"],
-        user_instructions=p.user_instructions, log=p._log, cancel_check=check, type_examples=examples)
+        user_instructions=p.user_instructions, log=p._log, cancel_check=check, type_examples=examples,
+        worldview_preset=WORLDVIEW)
     if not excerpts:
         raise ValueError("図にする箇所を選べませんでした。画像はまだ作っていないので、画像の料金はかかっていません。"
                          "少し待って「残りの生成を再開」からもう一度お試しください。")
@@ -178,6 +179,8 @@ def make_plan(p, options):
                             excerpt=entry.get("excerpt", ""), section=entry.get("section", ""),
                             keypoint=entry.get("keypoint", ""), allowed_terms=entry.get("allowed_terms") or [],
                             no_text=bool(entry.get("no_text")), fallback=bool(entry.get("fallback")),
+                            # scene は場面の番号に使っているので、時代・場所・人物は setting に残す（作り直しで渡し直す）
+                            **({"setting": entry["scene"]} if entry.get("scene") else {}),
                             **({"map_spec": entry.get("map_spec") or {}} if drawn else {})))
     for target in targets:
         if not target["variant"]:
@@ -213,10 +216,11 @@ def draw(client, item, path, model, quality="medium", attempts=ATTEMPTS, wait=No
     """画像AIで1枚を描く。戻り値は (できたか, 失敗の文)。直る見込みのある失敗だけ、3回まで頼み直す。"""
     photo = item["type"] == "realphoto"
     prompt = picture._build_full_prompt(item["prompt"], item["type"], item.get("allowed_terms") or [], bool(item.get("no_text")))
+    wide = photo or item["prompt"].startswith(prompter.BRIEF_MARK)  # 組み立て済みの指示は、はじめから 16:9 で描く（左右に帯を足さない）
     error = ""
     for attempt in range(attempts):
         done, error = generator._sync_generate_image_openai(
-            client, prompt, Path(path), model_name=model, size=picture.PHOTO_SIZE if photo else "1536x1024",
+            client, prompt, Path(path), model_name=model, size=picture.PHOTO_SIZE if wide else "1536x1024",
             quality=quality, fill="photo" if photo else "pad", light_background=False, photo=photo)
         if done or error == STORAGE_FULL or image_errors.lasting(error):
             break
@@ -517,6 +521,7 @@ def redesign(d, row, target, defaults, library, extra="", used=(), source=None):
     item = dict(dict(excerpt=str(row.get("sentence") or ""), section=row.get("chapter_title") or "",
                      keypoint=row.get("keypoint") or "", allowed_terms=row.get("allowed_terms") or []),
                 **{k: first[k] for k in ("excerpt", "section", "keypoint", "allowed_terms", "no_text") if k in first},
+                **({"scene": first["setting"]} if first.get("setting") else {}),
                 index=1, type=target, previous_diagram_prompts=[*earlier, *used][-3:])
     settings = dict(title=points.get("title") or "", user_instructions=instructions, worldview_preset=WORLDVIEW,
                     no_text_mode=bool(defaults.get("no_image_text")))
