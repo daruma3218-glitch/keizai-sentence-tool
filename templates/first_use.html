@@ -1,0 +1,26 @@
+{# 最初に描いた絵を、そのまま採用できた割合（first_use.table）。制作履歴の中に、閉じた1行で置く #}
+{% macro line(row) %}
+<tr{% if not row.counted %} class="aside"{% endif %}>
+  <th scope="row">{% if row.href %}<a href="{{ row.href }}"{% if row.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ row.title }}{% if row.own_title %}<span class="own-title">{{ row.own_title }}</span>{% endif %}</a>{% else %}{{ row.title }}{% endif %}
+    <small>{{ row.about }}</small>{% if row.note %}<small>{{ row.note }}</small>{% endif %}</th>
+  <td><span class="use-rate"><b>{{ row.percent }}%</b><span class="use-bar" aria-hidden="true"><i style="width:{{ row.percent }}%"></i></span></span><small>採用{{ row.chosen }}{{ row.unit or '場面' }}のうち{{ row.same }}がそのまま</small></td>
+  <td data-label="直して採用">{{ row.fixed }}</td>
+  <td data-label="別の絵を採用">{{ row.other }}</td>
+  <td data-label="採用していない">{{ row.none }}</td>
+</tr>
+{% endmacro %}
+<details class="first-use">
+<summary><strong>最初の絵をそのまま使えた割合</strong>
+  <span>改善前 <b>{{ use.base.percent }}%</b></span><span aria-hidden="true">→</span>
+  <span>改善後 {% if use.later.percent is not none %}<b>{{ use.later.percent }}%</b>{% elif use.later.chosen %}まだ{{ use.later.chosen }}場面だけ{% else %}まだありません{% endif %}</span></summary>
+<p>AIが最初に描いた絵を、直さずに採用できた場面の割合です。高いほど、手直しが減っています。</p>
+<table>
+<thead><tr><th scope="col">回</th><th scope="col">そのまま使えた割合</th><th scope="col">直して採用</th><th scope="col">別の絵を採用</th><th scope="col">採用していない</th></tr></thead>
+<tbody>
+{% for row in use.after %}{{ line(row) }}{% else %}<tr class="use-none"><td colspan="5">改善した後の回は、まだありません。採用が{{ use.shown }}場面になると、ここに出ます。</td></tr>{% endfor %}
+<tr class="use-mark"><th scope="colgroup" colspan="5">ここから下は、2027年1月1日に最初の絵の作り方を改善する前の回</th></tr>
+{% for row in use.before %}{{ line(row) }}{% endfor %}
+</tbody>
+</table>
+<p class="hint">採用していない場面と、最初の絵が無かった場面は、割合に入れていません。採用が{{ use.shown }}場面より少ない回は出していません。{% if use.unread %}記録を読めず、数えられなかった回が{{ use.unread }}つあります。{% endif %}</p>
+</details>

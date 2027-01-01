@@ -1,5 +1,5 @@
 {% extends "material_base.html" %}
-{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='material_start.css', v='20261226') }}">{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='material_start.css', v='20270101') }}">{% endblock %}
 {% block content %}
 <div class="start-page">
 {% if selected %}
@@ -74,6 +74,7 @@
 <div class="workspace-history" id="production-history" data-history-channel="{{ selected }}{{ '.' ~ history.jobs[0].project_id if only }}">
 <p class="hint"><a class="quiet-link" href="/production-history">設定・指示の履歴を見る →</a>　動画公開から30日後以降は、採用画像も整理対象です。画像を残す案件は履歴から保存指定できます。</p>
 <div class="history-heading"><h2>{% if only %}「{{ only.title }}」の{% endif %}制作履歴 <span class="count">{{ history.jobs | length }} 件</span></h2><a class="quiet-link" href="/materials?channel={{ selected }}{% if only %}#production-history">すべての制作履歴を見る →{% else %}">最新の状態に更新{% endif %}</a></div>
+{% if history.first_use and history.jobs and not only %}{% with use = history.first_use %}{% include "first_use.html" %}{% endwith %}{% endif %}
 {% if only and selected == 'russia' and diagrams_here and history.jobs[0].trello_url %}<p class="hint"><a class="quiet-link" href="/materials/diagram/history?card={{ history.jobs[0].trello_url.split('/')[-1] }}">このカードの、以前に図解スタジオで作った図解を開く →</a></p>{% endif %}
 {% if history.jobs %}
 <div class="history-tools"><div class="filters history-filters" role="group" aria-label="制作履歴の状態">

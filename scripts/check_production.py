@@ -42,7 +42,9 @@ TESTS = ["production_history", "material_vault", "material_space", "migration_en
          # 2026-12-24 カラクリの実写風は、本物の写真が無い時だけ
          "realphoto_after_photo", "commons_photo_check",
          # 2026-12-24 カラクリの最初の絵：描く前に決める・どの場面にも付ける
-         "scene_plan", "scene_plan_redo"]
+         "scene_plan", "scene_plan_redo",
+         # 2027-01-01 最初の絵をそのまま使えた割合：手で数えた数と同じ・変わった回だけ読み直す
+         "first_use"]
 
 if __name__ == "__main__":
     # Build containers cannot mount /data. Tests must never inherit production
