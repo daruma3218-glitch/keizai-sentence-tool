@@ -1274,8 +1274,10 @@ class SentencePipeline:
                 for r in rows:
                     if r.get("route") == "map" and r.get("engine") == "render":
                         r["engine"] = "ai"
+        # 前回、コードで描いた図（scene_plan の board）。再開しても、画像AIの絵として見直したり描き直したりしない
+        coded = {no for no, r in finished.items() if r.get("engine") == "render" and scene_plan.board_of(r)}
         for r in rows:
-            self._update_row(r["no"], engine=r.get("engine", "ai"))
+            self._update_row(r["no"], engine="render" if r["no"] in coded else r.get("engine", "ai"))
 
         # メモリ解放: 地図用 GeoJSON（shapely 幾何・数十MB）を生成フェーズ前に手放す。
         # 画像生成が最もメモリを使うため、ここで返すと 512MB 環境の OOM を緩和できる。
@@ -1697,6 +1699,7 @@ class SentencePipeline:
         # Step C: 各 row のステータスを「選定済み（pending）」or「間引き」にマーク
         generation_targets = []
         resumed_targets = []  # 再開で使い回した画像。作らないが、見直しは新しい画像と同じに行う
+        resumed_boards = []   # 再開で使い回した、コードで描いた図
         thinned_count = 0
         for r in rows_with_prompts:
             no = r["no"]
@@ -1728,13 +1731,20 @@ class SentencePipeline:
                 fn = self._existing_image(no, finished.get(no, {}).get("filename")) if self.resume else ""
                 if fn:
                     self._update_row(no, status="ok", filename=fn)
-                    resumed_targets.append((target, fn))
+                    (resumed_boards if no in coded and scene_plan.board_of(target) else resumed_targets).append((target, fn))
                 else:
                     generation_targets.append(target)
             else:
                 # 候補だったが均等配置から外れた → 「間引き」
                 self._update_row(no, status="thinned")
                 thinned_count += 1
+
+        # 図の設計（board）がある場面は、画像AIに頼まず、コードが正確な文字で描く（画像代はかからない）
+        boards = self._draw_boards(generation_targets)
+        if boards:
+            drawn_by_code = {t["index"] for t, _ in boards}
+            generation_targets = [t for t in generation_targets if t["index"] not in drawn_by_code]
+        boards += resumed_boards
 
         resumed_ai_done = len(resumed_targets)
         if resumed_ai_done:
@@ -1909,10 +1919,11 @@ class SentencePipeline:
         results = self._redo_brief_failures(results, generation_targets, draw, eff_concurrency)
         new_success = sum(1 for r in results if r.get("success"))
         fail_count = len(results) - new_success
-        success_count = new_success + resumed_ai_done
+        success_count = new_success + resumed_ai_done + len(boards)
         self._log("generator",
                   f"画像生成完了: 成功 {success_count} / 失敗 {fail_count}"
-                  + (f"（うち再開で再利用 {resumed_ai_done} 枚）" if resumed_ai_done else ""))
+                  + (f"（うち再開で再利用 {resumed_ai_done} 枚）" if resumed_ai_done else "")
+                  + (f"（うちコードで描いた図 {len(boards)} 枚）" if boards else ""))
         self._stop_point()
 
         # ===== Phase 3b: できた絵を全部見直す → 外れたら1回だけ描き直し、もう一度見直す =====
@@ -1931,6 +1942,11 @@ class SentencePipeline:
                 self._log("resume", f"再開: 見直しが済んだ {resumed_ai_done - len(reused)} 枚は、見直しの結果も再利用")
             review_results = results + [{"success": True, "index": t["index"], "filename": fn} for t, fn in reused]
             review_targets = generation_targets + [t for t, _ in reused]
+            try:
+                if self._review_boards(boards, rows_with_prompts, rows, client, title, theme):
+                    save_json(self.output_dir / "prompts.json", {"rows": rows_with_prompts})
+            except Exception as e:
+                self._log("error", f"コードで描いた図の見直しをスキップしました（{str(e)[:80]}）。図はそのまま使えます。")
             try:
                 self._verify_and_fix(review_results, review_targets, gemini_key, openai_key, theme=theme)
             except Exception as e:
@@ -2024,6 +2040,7 @@ class SentencePipeline:
 
             missing_web_rows = []
             reused_fallback = []  # 再開時: 前回 AI が代わりに描いた絵
+            reused_boards, fallback_boards = [], []  # 代わりに、コードで描いた図（前回の分・今回の分）
             with self._rows_lock:
                 state_by_no = {no: dict(st) for no, st in self._rows_state.items()}
             for r in web_photo_rows:
@@ -2032,8 +2049,10 @@ class SentencePipeline:
                 st = state_by_no.get(r["no"], {})
                 kind = stand_in[r["no"]]
                 if r["no"] in drawn_for_web:
-                    self._update_row(r["no"], route=drawn_as(st), engine="ai", route_reason=f"Web画像取得失敗→{label[kind]}で代替")
-                    reused_fallback.append(st)
+                    by_code = r["no"] in coded
+                    self._update_row(r["no"], route=drawn_as(st), engine="render" if by_code else "ai",
+                                     route_reason=f"Web画像取得失敗→{label[kind]}で代替")
+                    (reused_boards if by_code else reused_fallback).append(st)
                     continue
                 has_local_web = bool(st.get("web_local_file"))
                 has_ai_file = bool(st.get("filename"))
@@ -2115,6 +2134,11 @@ class SentencePipeline:
                             self._progress(3, f"Web未取得分をAI代替生成中（{done}/{gt}）...", min(97, pct))
 
                 self._stop_point()
+                fallback_boards = self._draw_boards(fallback_targets)
+                if fallback_boards:
+                    success_count += len(fallback_boards)
+                    drawn_by_code = {t["index"] for t, _ in fallback_boards}
+                    fallback_targets = [t for t in fallback_targets if t["index"] not in drawn_by_code]
                 if fallback_targets:
                     fb_concurrency = min(eff_concurrency, 3)
                     web_fallback_results = draw(self.provider, fallback_targets, fb_concurrency, on_web_fallback_event)
@@ -2127,11 +2151,17 @@ class SentencePipeline:
                     fail_count += fb_fail
                     results.extend(web_fallback_results)
                     self._log("websearch", f"AI代替生成完了: 成功 {fb_success} / 失敗 {fb_fail}")
-            success_count += len(reused_fallback)
+            success_count += len(reused_fallback) + len(reused_boards)
             self._stop_point()
             # 写真の代わりに描いた分も、ほかの AI の絵と同じ見直しを通す（以前は実写風の代替を見ていなかった）
             reused = [st for st in reused_fallback if not self._review_settled(st)]
             drew = any(r.get("success") for r in web_fallback_results)
+            if self.verify_diagrams and (fallback_boards or reused_boards):
+                try:
+                    self._review_boards(fallback_boards + [(fallback_target(st), st["filename"]) for st in reused_boards],
+                                        (fallback_prompts if missing_web_rows else []) + reused_boards, rows, client, title, title)
+                except Exception as e:
+                    self._log("verify", f"代わりにコードで描いた図の見直しをスキップ（{str(e)[:80]}）")
             if self.verify_diagrams and (reused or drew):
                 summary = analysis.get("summary", "")
                 theme = f"{title}（{summary}）" if summary else title
@@ -2155,6 +2185,12 @@ class SentencePipeline:
                 except Exception as e:
                     self._log("verify", f"代わりに描いた絵の腕・手の検品をスキップ（{str(e)[:80]}）")
                 self._stop_point()
+
+        try:
+            self._add_photo_cards(rows, client, title)
+        except Exception as e:
+            self._log("error", f"写真の札をスキップしました（{str(e)[:80]}）。写真はそのまま使えます。")
+        self._stop_point()
 
         # ===== マニフェスト =====
         with self._rows_lock:
@@ -2656,6 +2692,153 @@ class SentencePipeline:
             _gc.collect()  # 検証で使った画像バッファを解放
         return checked
 
+    def _draw_boards(self, targets: list) -> list:
+        """図の設計（scene_plan の board）がある場面を、画像AIに頼まず、コードで描く（2027-01-01）。
+
+        「株価予想」で人が外で作り直した図の多くは、札・台・式・矢印・メーターを、正確な文字で組んだ物だった。
+        戻り値は [(対象, ファイル名)]。描けなかった場面は board を外すので、画像AIが同じ内容の指示文で描く。
+        """
+        from generator import backdrop_key
+        drawn = []
+        for t in targets:
+            board = scene_plan.board_of(t)
+            if not board:
+                continue
+            if self._stopped():
+                break
+            no = t["index"]
+            try:
+                self._draw_board(no, board, backdrop_key(t))
+            except Exception as e:
+                self._log("renderer", f"№{no} の図をコードで描けなかったため、画像AIに回します（{str(e)[:80]}）")
+                t["diagram_blueprint"] = {k: v for k, v in t["diagram_blueprint"].items() if k != "board"}
+                self._update_row(no, diagram_blueprint=t["diagram_blueprint"])
+                continue
+            self._update_row(no, status="ok", filename=f"{no}.png", engine="render", error="")
+            drawn.append((t, f"{no}.png"))
+        if drawn:
+            self._log("renderer", f"図 {len(drawn)} 枚をコードで描きました（文字は正確・画像代なし）")
+        return drawn
+
+    def _draw_board(self, no, board: dict, backdrop: int):
+        import board_draw
+        board_draw.draw(board, self.images_dir / f"{no}.png", tint=board_draw.tint_for(self.style_lock_text, backdrop), key=no)
+
+    def _review_boards(self, boards: list, prompt_rows: list, script: list, client, title: str, theme: str):
+        """コードで描いた図を見直す。意味の違いがあれば、設計を1回だけ書き直してコードで描き直し、もう一度見直す。戻り値は描き直した枚数。
+
+        画像AIには描き直させない（文字や形が崩れ、同じ絵柄の続きが途切れるため）。残った点は理由を付けて⚠にする。
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from generator import backdrop_key
+        from prompter import replan_board
+        boards = [(t, fn) for t, fn in boards if not self._review_settled(self._rows_state[t["index"]])]
+        if not boards:
+            return 0
+        try:
+            reviewer = get_anthropic_client(self.anthropic_key).with_options(max_retries=1, timeout=60.0)
+        except Exception as e:
+            self._log("verify", f"コードで描いた図の見直しをスキップ（APIクライアント初期化失敗: {str(e)[:60]}）")
+            return 0
+        names, wrong = {t["index"]: fn for t, fn in boards}, []
+        for no in names:
+            self._update_row(no, verify_issue=True, verify_status="unverified", verify_reason="内容検査は未確認")
+        self._log("verify", f"コードで描いた図 {len(boards)} 枚の意味を確かめます")
+
+        def judge(t):
+            return self._verify_target(reviewer, t, theme, names[t["index"]])
+
+        def on_verdict(t, v, before=""):
+            no = t["index"]
+            if v.get("verified") is False:
+                self._update_row(no, verify_reason=v.get("reason", "未確認"))
+            elif v.get("ok"):
+                self._update_row(no, verify_issue=False, verify_status="pass", verify_reason=v.get("reason", ""), verify_issue_tags=[])
+            else:
+                if not before:
+                    wrong.append((t, v))
+                self._update_row(no, verify_issue=True, verify_status="needs_fix", verify_reason=(before + v.get("reason", ""))[:120],
+                                 verify_issue_tags=v.get("issue_tags", []))
+                self._log("verify", f"№{no} 要修正: {v.get('reason', '')}")
+
+        checked = self._review_all([t for t, _ in boards], judge, on_verdict, "コードで描いた図の見直し")
+        self._log("verify", f"コードで描いた図の見直し: {checked}/{len(boards)} 枚を確認・要修正 {len(wrong)} 枚")
+        if not wrong or self._stopped():
+            return 0
+        by_no = {r["no"]: r for r in prompt_rows}
+
+        def again(item):
+            t, v = item
+            row = {**by_no.get(t["index"], {}), "no": t["index"], "sentence": t.get("excerpt", ""), "block_text": t.get("block_text", ""),
+                   "diagram_blueprint": t["diagram_blueprint"]}
+            try:
+                hint = f"（{v['fix_hint']}）" if v.get("fix_hint") else ""
+                return replan_board(client, row, title, self.worldview_desc, script, v.get("reason", "") + hint, self.user_instructions)
+            except Exception as e:
+                self._log("verify", f"№{t['index']} の図の設計を書き直せませんでした（{str(e)[:80]}）")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            answers = list(pool.map(again, wrong))
+        redrawn = []
+        for (t, _), made in zip(wrong, answers):
+            if not made or self._stopped():
+                continue
+            no, plan = t["index"], {k: made[k] for k in ("prompt", "allowed_terms", "diagram_blueprint")}
+            try:
+                self._draw_board(no, scene_plan.board_of(made), backdrop_key(t))
+            except Exception as e:
+                self._log("renderer", f"№{no} の書き直した図を描けませんでした（{str(e)[:80]}）。前の図のままです")
+                continue
+            t.update(plan)
+            by_no.get(no, {}).update(plan)
+            self._update_row(no, **plan, verify_fixed=True, verify_issue=True, verify_status="unverified",
+                             verify_reason="描き直した後の内容は未確認")
+            redrawn.append(t)
+        self._review_all(redrawn, judge, lambda t, v: on_verdict(t, v, "1回描き直しても残った点: "), "描き直した図の見直し")
+        return len(redrawn)
+
+    def _add_photo_cards(self, script: list, client, title: str) -> int:
+        """写真と実写風の場面に、名前と要点の札を重ねる（photo_card・カラクリだけ）。見直しが全部済んだ後に行う。戻り値は枚数。
+
+        人が直した場面には付けない。元の写真は {番号}_plain に残り、素材の画面で選び直せる。
+        """
+        import time as _time
+        from concurrent.futures import ThreadPoolExecutor
+        import photo_card
+        if not photo_card.enabled(self.style_lock_text) or self._stopped():
+            return 0
+        with self._rows_lock:
+            state = {no: dict(r) for no, r in self._rows_state.items()}
+        words = {r["no"]: r for r in script}
+        scenes = [{**words.get(no, {}), **r, "no": no} for no, r in sorted(state.items())
+                  if r.get("status") == "ok" and r.get("filename") and not r.get("hand_fixed")
+                  and (r.get("type") == "realphoto" and r.get("route") == "realphoto"
+                       or r.get("route") == "web_photo" and r.get("filename") == r.get("web_local_file"))
+                  and not photo_card.has(r, self.images_dir)]
+        if not scenes:
+            return 0
+        self._progress(3, f"写真 {len(scenes)} 枚に、名前と要点の札を付けています...", 97)
+        deadline, silent = _time.monotonic() + min(900, 120 + 15 * len(scenes)), []
+
+        def one(r):
+            if self._stopped() or _time.monotonic() > deadline or len(silent) >= self.REVIEW_GIVE_UP:
+                return 0
+            try:
+                card = photo_card.ask(client, self.images_dir / r["filename"], r, script, title, PROMPTER_MODEL)
+                silent.clear()
+                if card and not self._stopped():
+                    self._update_row(r["no"], **photo_card.put(self.images_dir, r["filename"], card))
+                    return 1
+            except Exception as e:
+                silent.append(r["no"])
+                self._log("renderer", f"№{r['no']} の写真に札を付けられませんでした（{str(e)[:80]}）。写真のままです")
+            return 0
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            done = sum(pool.map(one, scenes))
+        self._log("renderer", f"写真 {done}/{len(scenes)} 枚に札を付けました（札の無い写真も残しています）")
+        return done
+
     def _verify_target(self, client, t, theme, filename="", **style_kwargs):
         """1枚を原稿の文脈（テーマ・章・前後段落）と照らす。"""
         from verifier import verify_image
@@ -2664,7 +2847,7 @@ class SentencePipeline:
             terms = [*(terms or []), photo_mark.TEXT]  # 右上に入れた印。余計な文字と見て描き直さないように
         if scene_plan.is_planned(t):
             style_kwargs.setdefault("diagram_blueprint", t["diagram_blueprint"])  # 場面の絵も、設計と照らして見る
-        if layout_check.wanted(self.style_lock_text, t.get("type", "diagram")):
+        if layout_check.wanted(self.style_lock_text, t.get("type", "diagram")) and not scene_plan.board_of(t):
             style_kwargs["layout"] = True
         return verify_image(
             client, self.images_dir / (filename or f"{t['index']}.png"), t.get("excerpt", ""), t.get("type", "diagram"),

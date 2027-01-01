@@ -360,7 +360,14 @@ def _originals(row):
     filename = row.get("filename") or row.get("web_local_file")
     listed = any(v["filename"] == row.get("filename") for v in variants)
     if filename and not (row.get("filename") and listed):
-        yield filename, "生成した素材", {k: row.get(k, "") for k in ("web_source_url", "license", "attribution", "route")}
+        about = {k: row.get(k, "") for k in ("web_source_url", "license", "attribution", "route")}
+        card = row.get("photo_card") or {}
+        if card.get("plain") and not row.get("hand_fixed"):  # 名前と要点の札を重ねる前の写真。先に足すと、札のある方が左に出る
+            yield card["plain"], "札なしの写真", about
+        board = (row.get("diagram_blueprint") or {}).get("board")
+        if board and row.get("engine") == "render" and not row.get("hand_fixed"):
+            about["board"] = board  # コードで描いた図の設計。手直しは、この設計を書き直して描き直す（board_edit）
+        yield filename, "生成した素材", about
 
 
 def edit_steps(library, no, picked):

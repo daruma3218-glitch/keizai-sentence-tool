@@ -144,7 +144,7 @@ def verify_image(
         try:
             blueprint_block = (
                 "\n===== 図解設計JSON =====\n"
-                + json.dumps(diagram_blueprint, ensure_ascii=False)[:1000]
+                + json.dumps(diagram_blueprint, ensure_ascii=False)[:2400 if scene_plan.is_planned({"diagram_blueprint": diagram_blueprint}) else 1000]
                 + "\n========================\n"
             )
         except Exception:

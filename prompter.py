@@ -503,27 +503,41 @@ def _fallback_prompt_for_row(row: dict) -> dict:
     }
 
 
+def _ask_plan(client, rules: str, scenes: str) -> dict:
+    """描く前の設計を1回頼む。{番号: 答え}（指示文か board のある物だけ）。"""
+    result = claude_query(
+        client, cached_user_content((rules, True), (scenes, False)), scene_plan.SYSTEM,
+        max_tokens=8000, model=CLAUDE_MODEL, effort=PROMPTER_EFFORT, workload="assets_plan",
+        max_retries=1, timeout_seconds=PROMPTER_BATCH_TIMEOUT_SECONDS,
+    )
+    return {a.get("no"): a for a in parse_json_array(result) if isinstance(a, dict) and (a.get("prompt") or isinstance(a.get("board"), dict))}
+
+
 def _planned_prompts_batch(client, rows_batch: list, title: str, user_instructions: str, worldview_desc: str,
                            script: list = None) -> list:
-    """1束の場面を、要点・見せ方・書く言葉を決めてから英文の指示にする（scene_plan・カラクリだけ）。"""
-    def ask(scenes):
-        result = claude_query(
-            client, cached_user_content((rules, True), (scenes, False)), scene_plan.SYSTEM,
-            max_tokens=8000, model=CLAUDE_MODEL, effort=PROMPTER_EFFORT, workload="assets_plan",
-            max_retries=1, timeout_seconds=PROMPTER_BATCH_TIMEOUT_SECONDS,
-        )
-        return {a.get("no"): a for a in parse_json_array(result) if isinstance(a, dict) and a.get("prompt")}
-
+    """1束の場面を、要点・見せ方・書く言葉を決めてから、図の設計（board）か英文の指示にする（scene_plan・カラクリだけ）。"""
     rules, scenes = scene_plan.query(rows_batch, script, title, worldview_desc, user_instructions)
-    answers = ask(scenes)
+    answers = _ask_plan(client, rules, scenes)
     source = scene_plan.script_window(script, rows_batch) + "\n" + title
-    wrong = [r for r in rows_batch if scene_plan.unsupported(answers.get(r["no"]), source)]
-    if wrong:  # 台本に無い数字・名前を書いた場面だけ、1回だけ言い直してもらう。だめなら、その言葉を外して進む
+    wrong = [r for r in rows_batch if scene_plan.problems(answers.get(r["no"]), source, r)]
+    if wrong:  # 台本に無い数字・名前、描けない図、主役の絵の無い金額の場面だけ、1回だけ言い直してもらう。だめなら、その言葉を外して進む
+        print(f"  [prompter] 設計の言い直し {len(wrong)} 件（№{'・'.join(str(r['no']) for r in wrong[:12])}）", flush=True)
         try:
-            answers.update(ask(scene_plan.redo_query(wrong, script, title, answers, source)))
+            answers.update(_ask_plan(client, rules, scene_plan.redo_query(wrong, script, title, answers, source)))
         except Exception as e:
             print(f"  [prompter] 言い直しを省略（{str(e)[:80]}）", flush=True)
     return [scene_plan.clean(answers.get(r["no"]) or {}, r, source) or _fallback_prompt_for_row(r) for r in rows_batch]
+
+
+def replan_board(client, row: dict, title: str, worldview_desc: str, script: list, reason: str, user_instructions: str = ""):
+    """コードで描いた図の設計を、指摘や人の依頼に合わせて書き直す。作れない時は None（前の図のまま）。"""
+    plan = row["diagram_blueprint"]
+    rules, _ = scene_plan.query([row], script, title, worldview_desc, user_instructions)
+    source = scene_plan.script_window(script, [row]) + "\n" + title + "\n" + reason
+    before = {row["no"]: {"no": row["no"], **{k: plan.get(k) for k in ("point", "form", "same_as", "board")}}}
+    answer = _ask_plan(client, rules, scene_plan.redo_query([row], script, title, before, source, {row["no"]: [reason]})).get(row["no"])
+    made = scene_plan.clean(answer or {}, {"no": row["no"], "route": "diagram", "sentence": row.get("sentence")}, source)
+    return made if scene_plan.board_of(made) else None
 
 
 def generate_prompts_batch(

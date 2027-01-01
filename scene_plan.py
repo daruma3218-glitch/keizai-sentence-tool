@@ -7,6 +7,8 @@
 - その1文だけを見て描いていた → 前後の文の条件・何の数字か・対になる絵が抜けていた
 
 この部品は、台本の前後と、番組の人が最後に採用した絵の手本（EXAMPLES）を渡し、要点・見せ方・書く言葉を決めさせてから、英語の指示を書かせる。
+2027-01-01 からは、決まった部品と短い言葉で伝わる場面を、画像AIに頼まず board（コードが描く図・board_draw.py）で出す。「株価予想」で人が
+外で作り直した絵86枚の多くが、札・台・式・矢印・メーターを、正確な文字で組んだ図だったため。図の画像代はかからない。BOARD_DRAW=off で止まる。
 数字と、カタカナ・英字の名前だけは、台本にある物かをコードで確かめる（言葉づかいの決まりは増やさない）。
 対象は、先生の出る世界観ロック（カラクリ）だけ。ほかのチャンネルの指示は変えない。
 元の作り方に戻す時は、環境変数 SCENE_PLAN=off。
@@ -15,6 +17,8 @@ import difflib
 import json
 import os
 import re
+
+import board_draw
 
 FORMS = ("person", "place", "term", "number", "versus", "flow")
 # 見せ方を選び直してよい種類。写真・地図・正確に描いたグラフは、別の工程が決める
@@ -57,11 +61,12 @@ RULES_JA = """あなたは、日本語の解説動画の絵コンテを描く係
  - 人・物・札のかたまりを数えて3つまで、矢印は2本まで（端に小さく立つ先生は数えない）。4つ目が要ると思ったら、この文が言っていない物から消す。
  - 見れば分かる物（レジ・店・お金）に名札を付けない。きらめき・飾りの線・小さな絵を足さない。
  - 個数は数字で伝われば一つのまとまりで描く。数えさせる絵にする時は個数を正確に。量や金額は台本どおりの大小で、根拠のない比率や目盛りを付けない。
- - お金は、コインかお札の山、または台本の金額を書いた値札で見せる。「¥」の記号や、何も書いていない値札・紙・画面を描かない。
+ - お金は、コインかお札の山（お札は薄い茶色の束）、または台本の金額を書いた値札で見せる。「¥」の記号や、何も書いていない値札・紙・画面を描かない。
+ - 金額・個数・割合の場面（number）を prompt で描く時も、誰の・何の数字かが分かる主役の絵を必ず1つだけ入れ、main_picture に日本語で書く。文字だけの絵にしない。2つ以上にもしない。
  - 先生は板・札・文字の前に重ねない（横に立つ）。矢印は札や文字に付けず、すき間を空ける。
 
 4. image_text：文字は、絵だけでは伝わらない物だけを書く
- 絵と音声で分かる説明は書かない。上限まで埋めず、図は短い語を2〜3つ、全体で15〜20字程度を目安に。金額・単位・式・誤読を防ぐ条件は長くなっても正確さを優先し、途中で切らない。
+ 絵と音声で分かる説明は書かない。画像AIに描かせる絵では、上限まで埋めず、短い語を2〜3つ、全体で15〜20字程度を目安に。金額・単位・式・誤読を防ぐ条件は長くなっても正確さを優先し、途中で切らない。
  - 予想の対象時点を優先し、公表日は比較に必要な時だけ添える。見通しの変更は「見通し」「予想」を残して実績と区別する。
  - 同じ対象が続く2枚目以降は長い見出しを繰り返さず、時点と対象を取り違えない最小限の語に絞る。別の年や会社と比べる時は区別できる部分を残す。
  - 図と同じ意味の見出し、既に説明した定義、問いの前置きは省く。セリフや説明は短く。説明の句で10字を超えるものは1枚に1つまで（金額・日付・式・固有名詞を除く）。
@@ -79,7 +84,7 @@ RULES_JA = """あなたは、日本語の解説動画の絵コンテを描く係
 
 【よく似た場面の描き分け】手本の題材や数字を借りず、今の文の役割に合わせる。
  - 範囲と推移：予想の幅は両端を同じ強さで横につなぎ、矢印なし。段階的な変更は前→後の順で、背景の出来事より金額を目立たせる。出発点・到達点はその値を大きく、振り返りは段差などで全体を見せる。
- - 変更後の値と変化量：変更前と後を区別し、原稿にある差額には「値下げ」など方向を添える。差を新しい値の札にしない。金額の変化は札の位置と矢印で見せ、金額に比例しない棒や台を敷かない。
+ - 変更後の値と変化量：変更前と後を区別し、原稿にある差額には「値下げ」など方向を添える。差を新しい値の札にしない。金額が段階で変わる時は、途中の値も全部見せる（board の steps）。画像AIの絵には、金額に比例しない棒や台を敷かない。
  - 導入と答え：転換は合図一つ。視聴者の仮説は「？」で疑問のまま示す。前の問いを否定するだけなら、必要な条件を残した問いの吹き出し一つと、その真下の×だけ。「違った」などを別の札にしない。やわらかな否定は表情でもよい。理由は言うまで待つ。まとめは覚えてほしい見方を一つ残す。
  - 誤解と事実の両方を伝える時は versus。×は誤解の枠の中だけ。×がなくても断定に見えないよう、誤解の札は必ず「？」で終える。×を文字に重ねず、parts と英文の位置をそろえる。
  - 名前の列挙と道順：二つの名前の紹介は横並びで矢印や演算なし。説明の道順は出発点→途中で使うもの→到達点。途中の要素が複数なら一組にまとめ、両端だけを直結しない。原稿にない段階は作らない。
@@ -94,7 +99,7 @@ RULES_JA = """あなたは、日本語の解説動画の絵コンテを描く係
  - 人の表情は文の内容に合わせる（困っている・驚いている・ほっとしている）。
 
 【type ごとの描き方】
-- realphoto：実写の写真。"photorealistic documentary photograph, real photo, natural lighting" を入れ、日本語の文字は入れない。
+- realphoto：実写の写真。"photorealistic documentary photograph, real photo, natural lighting" を入れ、日本語の文字は入れない（名前や年は、後からコードが札で入れる）。人の顔は画面の上半分に、左下は物の少ない所にする。
 - map：実際の衛星写真のような地図。
 - illustration・diagram・chart・decorative：番組の世界観に従う。prompt には「何を描くか」だけを書き、画風・画材・光の言葉は書かない。
 - メタファー（国を動物にするなど）を勝手に加えない。
@@ -105,7 +110,8 @@ RULES_JA = """あなたは、日本語の解説動画の絵コンテを描く係
 - 最後に、各英文だけで主役・条件・増減の向き・演算が原稿と合うか、次の答えを先に描いていないかを確認する。上限を守り、音声で足りる一言をさらに省けないか見直す。
 
 【出力】次の形の JSON 配列だけを返す（説明や囲みは付けない）
-[{"no": 番号, "point": "…", "form": "person|place|term|number|versus|flow", "same_as": null, "parts": ["…"], "image_text": ["…"], "type": "illustration|diagram|realphoto|map|chart|decorative", "character": true か false, "prompt": "…"}]
+[{"no": 番号, "point": "…", "form": "person|place|term|number|versus|flow", "same_as": null, "board": null, "main_picture": "…", "parts": ["…"], "image_text": ["…"], "type": "illustration|diagram|realphoto|map|chart|decorative", "character": true か false, "prompt": "…"}]
+board で出す場面は {"no": 番号, "point": "…", "form": "…", "same_as": null, "board": {…}} だけでよい。
 character は、先生（番組の固定キャラ）が描かれる illustration の時だけ true。図で先生を出す時も prompt に必ず "the professor" と書く。"""
 
 
@@ -139,9 +145,67 @@ EXAMPLES = (
     ("消費税", "「すごく便利で私もよく使っているんです。」→ person｜コンビニの席でコーヒーを飲む先生｜文字なし"),
 )
 
+# 「株価予想」で、人が最後に選んだ図を board で書いた例（2027-01-01）。答えの形をそのまま見せる
+BOARD_EXAMPLES = (
+    ("2025年末の日経平均について、野村證券の当初予想は4万2000円でした。実際の終値は5万339円で、8000円以上も上回ったのです。",
+     {"kind": "bars", "title": "2025年末の日経平均", "picture": "stock_board", "bars": [{"label": "野村證券の予想", "value": "4万2000円", "tone": "yellow"}, {"label": "実際の終値", "value": "5万339円", "tone": "navy"}],
+      "diff": "*8000円以上*上回った"}),
+    ("2025年末について、専門家74人の平均予想は、4万1807円でした。",
+     {"kind": "value", "picture": "people3", "caption": "専門家74人", "flag": "2025年末", "label": "日経平均の平均予想", "value": "4万1807円"}),
+    ("予想の上昇率が高い年ほど、実際の上昇率も高くなるのでしょうか。",
+     {"kind": "cards", "cards": [{"head": "予想の上昇率が", "arrow": "up", "tone": "yellow", "text": "高い年ほど"}, {"head": "実際の上昇率も", "arrow": "up", "tone": "navy", "text": "高い？"}], "join": ["？"]}),
+    ("片方が高い年ほど、もう片方も高い。この関係が強いほど、数字はプラス1に近づきます。",
+     {"kind": "gauge", "left": "−1", "center": "ゼロ", "right": "＋1", "at": 0.94, "cards": [{"head": "片方", "arrow": "up", "tone": "yellow", "text": "高い"}, {"head": "もう片方", "arrow": "up", "tone": "navy", "text": "高い"}]}),
+    ("20年分をまとめると、この関係は見られませんでした。",
+     {"kind": "cards", "title": "*20年分*の集計", "cards": [{"head": "予想の上昇率が", "arrow": "up", "tone": "yellow", "text": "高い年ほど"}, {"head": "実際の上昇率も", "arrow": "up", "tone": "navy", "text": "高い"}], "join": ["✕"]}),
+    ("だからといって、反対を選べば当たるという根拠にはなりません。",
+     {"kind": "words", "lines": ["反対を選べば当たる", "*根拠にならない*"], "professor": "palm"}),
+    ("1社の予想が1年外れただけでは、判断できません。",
+     {"kind": "words", "picture": "office", "lines": ["1社・1年だけでは", "*判断できない*"]}),
+    ("上がるか下がるかだけを見た時も、コインを投げるのと変わりませんでした。",
+     {"kind": "value", "picture": "dice", "title": "上がるか、下がるか", "label": "当てた割合", "value": "ほぼ半分"}),
+    ("言い切る人ほど、詳しそうに見えませんか？",
+     {"kind": "talk", "professor": "think", "shape": "thought", "lines": ["言い切る人ほど", "*詳しそう？*"]}),
+    ("「7割の確率で上がる」と言った予想を集めて、本当に7割が上がったかを調べます。",
+     {"kind": "gauge", "title": "「上がる」と言った確率", "left": "0%", "center": "50%", "right": "100%", "at": 0.7, "value": "7割"}),
+    ("当たりやすい人を、あらかじめ見分けられるかは、分かっていません。",
+     {"kind": "words", "picture": "people3", "lines": ["当たりやすさは", "*まだ不明*"]}),
+    ("100万円を株に回して、1年で8%増えたら、8万円くらいの利益です。",
+     {"kind": "cards", "cards": [{"head": "株に", "picture": "bills", "value": "100万円"}, {"head": "1年で", "picture": "line_up", "value": "8％増"}, {"head": "利益", "picture": "coins", "value": "約8万円", "result": True}], "join": ["→", "→"]}),
+    ("見るのは、どんな筋書きを見込んだかと、最後の数字の二つです。",
+     {"kind": "list", "title": "予想で見る*二つ*", "items": [{"text": "見込んだ筋書き"}, {"text": "最後の数字"}], "professor": "point"}),
+)
+
 
 def examples() -> str:
     return "【手本】番組で採用した絵をもとにした例（「台本の文」→ 見せ方｜部品｜絵に書いた言葉）。見せ方だけをまねる。中の物や数字は使わない\n" + "\n".join(f"- {text}" for _, text in EXAMPLES)
+
+
+def boards_on() -> bool:
+    """コードで描く図を使うか。BOARD_DRAW=off で、図も画像AIに描かせる前の作り方に戻る。"""
+    return os.environ.get("BOARD_DRAW", "on").strip().lower() not in ("off", "0", "false")
+
+
+def board_rules() -> str:
+    """board（コードが描く図）の決まりと手本。"""
+    names = "、".join(f"{name}＝{ja}" for name, ja in board_draw.pictures().items())
+    shown = "\n".join(f"- 「{text}」→ {json.dumps(board, ensure_ascii=False)}" for text, board in BOARD_EXAMPLES)
+    return f"""【board：コードが描く図。画像AIに頼まない】
+下の部品と短い言葉で伝わる場面は、prompt を書かずに board を書く。コードが、決まった部品を正確な文字で描く。番組の人が最後に選んだ図の多くはこの形で、画像AIの図は、文字や形を直されることが多かった。
+- number・versus・flow・term の場面と、先生の一言・問いかけは、まず board で書けるかを考え、書ける時は必ず board にする。
+- board にしない場面（board は null。prompt を書く）：人の気持ち・行動や、店・街・職場の様子が主役の場面。一覧に無い物や、開ける・切る・並べるなどの動作を見せないと伝わらない場面。視聴者の暮らしを描く導入。
+- その1枚だけで、何の話かと結論が分かるように書く：何の数字か（label か title）、いつの話か（when か flag）、値、変わった理由（why）や差（change・diff）。途中の値も、台本にある物は省かない。ただし、台本がまだ言っていない答えは先に出さない。
+- 金額・割合・人数の場面（form が number）には、主役の絵（picture）を1つだけ入れる。誰の・何の数字かが一目で分かる物を選ぶ。文字だけの図にしない。2つ以上は入れない。数字が2つある時も、絵は1つのまま、value と note か、bars で見せる。
+- 比べる・式・流れの場面（versus・flow・term）の cards は、札1枚に絵1つまで。
+- 同じ意味には、動画を通して同じ絵と色を使う：利益・もうけ・税収＝coins、払うお金・貯金＝bills、家計＝wallet、給料・手当＝pay_envelope、倍率＝meter（下がった倍率＝meter_down）、相場や指標の水準＝bar_chart、1つの会社＝office、たくさんの会社＝skyscrapers、専門家＝people3、研究者＝economist、世帯＝family、消費者＝shopper、政府＝diet。予想・前＝yellow、実際・今＝navy。上がる＝青い上向き、下がる＝赤い下向き（自動で付く）。値上げ・増税など、上がると困る話では "bad":"up" を付ける（上向きが赤、下向きが青になる）。
+- 続きの場面は、前と同じ kind・同じ絵・同じ並びのまま、新しく分かった所だけ足す。説明が済んだ札は "dim":true。対になる2つの場面も、同じ kind にする。
+- title・札・値で同じ言葉を繰り返さない。title は20字、札の見出しは10字、1行は12字くらいまで。value は「6万2000円」「7割」のように、数字と単位だけ。
+【board の形（この中から1つ）】
+{board_draw.GUIDE_JA}
+【picture に使える名前】
+{names}
+【board の手本】「台本の文」→ board。形の選び方と言葉の短さをまねる。中の物や数字は使わない
+{shown}"""
 
 
 def enabled(style_lock_text: str) -> bool:
@@ -195,7 +259,8 @@ def query(targets: list, script: list, title: str, worldview: str, user_instruct
     items = [{"no": r["no"], "type": r.get("route") or r.get("type") or "illustration",
               **({"visual_hint": r["visual_hint"]} if r.get("visual_hint") else {})} for r in targets]
     editor = f"\n【番組からの指示（最優先）】\n{user_instructions.strip()}\n" if (user_instructions or "").strip() else ""
-    return RULES_JA + "\n\n" + examples(), f"""動画「{title}」
+    rules = RULES_JA + "\n\n" + examples() + ("\n\n" + board_rules() if boards_on() else "\n\n今回は board を使わない（どの場面も null にして prompt を書く）。")
+    return rules, f"""動画「{title}」
 
 【台本】★が今回の場面。ほかは前後の台本（読むだけ。空行は段落の切れ目）
 {script_window(script, targets)}
@@ -250,36 +315,138 @@ def _texts(value, source: str) -> tuple:
     return kept, dropped
 
 
+_ENDS = {"0", "0%", "50%", "100%", "0割", "10割", "ゼロ"}  # 目盛りの両端と真ん中。台本に無くても、割合の図なら決まっている
+
+
+def _words_of(answer: dict) -> list:
+    """絵に書く言葉。board の場面は図の中の言葉。"""
+    board = (answer or {}).get("board")
+    if isinstance(board, dict) and boards_on():
+        ends = {_plain(board_draw.plain(board.get(k))) for k in ("left", "center", "right")} & _ENDS
+        made, _ = board_draw.clean(board, strict=False)
+        return [t for t in board_draw.texts(made or {}) if _plain(t) not in ends]
+    return _tidy((answer or {}).get("image_text"))
+
+
 def unsupported(answer: dict, source: str) -> list:
     """絵に書く言葉のうち、台本に無い数字・名前が入っている物と、その理由。"""
-    found = [(t, not_in_script(t, source)) for t in _tidy((answer or {}).get("image_text"))]
+    found = [(t, not_in_script(t, source)) for t in _words_of(answer)]
     return [f"「{t}」…{reason}" for t, reason in found if reason]
 
 
-def redo_query(targets: list, script: list, title: str, answers: dict, source: str) -> str:
-    """台本に無い数字・名前を書いた場面だけ、同じ形で言い直してもらう文。"""
-    wrong = [{"直す理由": unsupported(answers[r["no"]], source), "前の答え": answers[r["no"]]} for r in targets]
+_AMOUNT_RE = re.compile(r"\d[\d,.]*(?:[兆億万千]\d*[\d,.]*)*(?:円|ドル|ユーロ|%|ポイント|人|社|倍|割)")
+
+
+def _missing_gap(board: dict, sentence: str) -> str:
+    """段・棒で並べた2つの値の差が、その文に書いてあるのに、図に無い時の、その差。"""
+    parts = board.get("steps") if board.get("kind") == "steps" else board.get("bars") if board.get("kind") == "bars" else None
+    if not isinstance(parts, list):
+        return ""
+    written = [_plain(p.get("value") or "") for p in parts if isinstance(p, dict)]
+    values = [v for v in map(board_draw.number, written) if v is not None]
+    gaps = {round(abs(a - b), 4) for i, a in enumerate(values) for b in values[i + 1:]} - {0}
+    shown = _plain("".join(board_draw.texts(board)))
+    for found in _AMOUNT_RE.findall(str(sentence or "").translate(_HALF)):
+        unit = re.search(r"\D+$", found).group()
+        same = any(unit in value for value in written) or unit == "ポイント" and any("%" in value for value in written)
+        if same and round(board_draw.number(found) or 0, 4) in gaps and _plain(found) not in shown:
+            return found
+    return ""
+
+
+def problems(answer: dict, source: str, row: dict = None) -> list:
+    """言い直してもらう理由（台本に無い数字・名前、描けない図、主役の絵の無い金額の場面）。無ければ空。"""
+    answer = answer or {}
+    found = unsupported(answer, source)
+    if isinstance(answer.get("board"), dict) and boards_on():
+        _, why = board_draw.clean(answer["board"])
+        if not why and answer.get("form") == "number" and len(_card_pictures(answer["board"])) > 1:
+            why = "金額・割合の場面の主役の絵は1つだけにする（数字が2つなら、value と note か、bars にする）"
+        gap = "" if why else _missing_gap(answer["board"], (row or {}).get("sentence"))
+        if gap:
+            why = f"この文にある差の「{gap}」が図に無い。board の {'change（steps の並びの外）' if answer['board']['kind'] == 'steps' else 'diff（bars の並びの外）'} に書く"
+        if why:
+            found.append(f"board：{why}")
+    elif (answer.get("form") == "number" and answer.get("prompt") and not str(answer.get("main_picture") or "").strip()
+          and ((row or {}).get("route") or (row or {}).get("type")) in (None, *OPEN_TYPES)):
+        found.append("数字だけの絵です。誰の・何の数字かが分かる主役の絵を1つだけ決めて、main_picture・parts・prompt に入れる（2つ以上は入れない）。board で書ける時は board にする")
+    return found
+
+
+def redo_query(targets: list, script: list, title: str, answers: dict, source: str, reasons: dict = None) -> str:
+    """直す理由のある場面だけ、同じ形で言い直してもらう文。reasons は {番号: 理由の一覧}（見直しの指摘など）。"""
+    wrong = [{"直す理由": (reasons or {}).get(r["no"]) or problems(answers[r["no"]], source, r), "前の答え": answers[r["no"]]} for r in targets]
     return f"""動画「{title}」
 
 【台本】★が今回の場面
 {script_window(script, targets)}
 
-【直してほしい場面】絵に書く言葉に、台本に無い数字か名前が入っています。台本にある物だけで言い直してください。計算した数字は書かず、言葉で言います。
+【直してほしい場面】「直す理由」の所だけを直してください。数字と名前は、台本にある物だけを使い、計算した数字は書かず、言葉で言います。
 {json.dumps(wrong, ensure_ascii=False)}
 
-「前の答え」と同じ形の JSON 配列で、{len(wrong)} 件だけを返すこと。image_text と、prompt の中の同じ言葉の両方を直し、ほかは変えないこと。"""
+「前の答え」と同じ形の JSON 配列で、{len(wrong)} 件だけを返すこと。board の場面は board を、prompt の場面は image_text と prompt の中の同じ言葉の両方を直し、ほかは変えないこと。"""
 
 
 def _strings(value, limit: int) -> list:
     return [str(v).strip()[:80] for v in (value if isinstance(value, list) else []) if str(v or "").strip()][:limit]
 
 
+def board_of(row: dict):
+    """コードが描く図の設計。無ければ None。"""
+    blueprint = (row or {}).get("diagram_blueprint")
+    board = blueprint.get("board") if isinstance(blueprint, dict) else None
+    return board if isinstance(board, dict) and board.get("kind") in board_draw.KINDS else None
+
+
+def _card_pictures(board: dict) -> list:
+    """絵の入った札。"""
+    cards = board.get("cards") if board.get("kind") == "cards" else None
+    return [c for c in cards if isinstance(c, dict) and c.get("picture")] if isinstance(cards, list) else []
+
+
+def _clean_board(answer: dict, source: str):
+    """AI の書いた board を、台本に無い数字・名前を外して、描ける形にする。描けない時は None。"""
+    if not isinstance(answer.get("board"), dict) or not boards_on():
+        return None
+    board, _ = board_draw.clean(answer["board"], strict=False)
+    if board and answer.get("form") == "number":  # 主役の絵は1つだけ。ほかの札は、値や言葉があれば絵を外す
+        shown = _card_pictures(board)
+        main = next((c for c in shown if c.get("result")), shown[0] if shown else None)
+        for card in shown:
+            if card is not main and (card.get("value") or card.get("text") or card.get("arrow")):
+                card.pop("picture")
+    wrong = [t for t in _words_of(answer) if not_in_script(t, source)] if board else []
+    if wrong:
+        board, _ = board_draw.clean(board_draw.replace_texts(board, dict.fromkeys(wrong, "")), strict=False)
+    return board
+
+
+def board_plan(board: dict, answer: dict, no: int) -> dict:
+    """board の場面の設計。英語の指示は、見直しの後の描き直しや、別の案を画像AIに頼む時のために持っておく。"""
+    form = answer.get("form") if answer.get("form") in FORMS else {"cards": "versus", "steps": "flow", "change": "flow"}.get(board["kind"], "number")
+    same_as, words = answer.get("same_as"), board_draw.texts(board)
+    return {
+        "no": no, "prompt": board_draw.prompt(board), "type": "diagram", "allowed_terms": words, "character": False,
+        "diagram_blueprint": {
+            "plan": 1, "point": str(answer.get("point") or "").strip()[:200], "form": form,
+            "same_as": same_as if type(same_as) is int and same_as != no else None, "parts": [], "labels": words, "board": board,
+        },
+    }
+
+
 def clean(answer: dict, row: dict, source: str, no: int = None):
     """AIの答えを、生成の工程が使う形にそろえる。使えない答えは None。"""
-    prompt = str((answer or {}).get("prompt") or "").strip()
+    answer = answer or {}
+    given = row.get("route") or row.get("type") or "illustration"
+    board = _clean_board(answer, source) if given in OPEN_TYPES else None
+    if board:
+        gap, place = _missing_gap(board, row.get("sentence")), "change" if board["kind"] == "steps" else "diff"
+        if gap and not board.get(place):  # 言い直しても文中の差が図に無い時は、コードで書き足す
+            board[place] = f"差は*{gap}*"
+        return board_plan(board, answer, row["no"])
+    prompt = str(answer.get("prompt") or "").strip()
     if not prompt:
         return None
-    given = row.get("route") or row.get("type") or "illustration"
     form = answer.get("form") if answer.get("form") in FORMS else ""
     kind = given
     if given in OPEN_TYPES:
@@ -467,6 +634,7 @@ REVIEW_JA = """この絵は、設計（point＝伝えること・form＝見せ�
 - 暗い地に直接書いた紺・黒などの見分けにくい文字や、正しい答えの先頭に見える否定の×は、内容が正しくても ok=false。文字色や×の位置の直し方を fix_hint に書く。
 - 原稿の意味が正しく伝われば、背景の説明を音声に任せたことや、物の個数を文字で示したことは問題にしない。
 - 書く言葉は、台本の文を短く言い直した物でよい。意味・条件・数字が文と違う時だけ誤りにする。
+- 設計に board がある絵は、コードが決まった形と正確な文字で描いた図。形・余白・絵柄の好みは問題にしない。何の数字か・いつの話か・予想か実績か・向き・大小・式・疑問と断定が、台本と違う時だけ ok=false にし、どう直すかを reason に書く。
 - fix_hint は指定された文字と部品のまま直せる描画ミスだけに使う。許可文字そのものの誤り・必須条件の欠落は ok=false、reason に直す語を書き、fix_hint は空文字。札や矢印を増やさない。"""
 
 

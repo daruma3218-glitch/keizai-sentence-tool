@@ -18,6 +18,7 @@ from urllib.parse import quote, urlencode
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, send_file, session
 from PIL import Image, ImageOps
 
+import board_edit
 import edit_brief
 import layout_check
 import material_autoreview
@@ -724,6 +725,7 @@ def register(module):
                 newest = str(lib["candidates"].get(no, [{}])[-1].get("request_id") or "")
                 # 2案を頼んだ時は、もう一方の「自動で直した案」が後ろに付いていてもよい
                 return ((d.name, no) not in ACTIVE and candidate["id"] not in lib["hidden_candidates"]
+                        and candidate.get("origin") != "board"  # コードで描いた図は、画像AIに描き直させない
                         and (newest == request_id or newest.startswith("auto-"))
                         and store.storage_status(d)["level"] != "full")
 
@@ -990,6 +992,10 @@ def register(module):
                     "route": source_type if kind == "edit" and source_type else route,
                     "provider": provider, "request_id": request_id, "presenter": presenter}
 
+        def by_code(row):
+            """いまの絵が、コードで描いた図のままか（人が直した後は、設計と絵が違う）。"""
+            return row.get("engine") == "render" and not row.get("hand_fixed")
+
         def drawn_from_data(**notes):
             """国境のデータで描いた地図に付ける記録。"""
             return {"parent_id": source["id"] if source else None, "route": "map", "origin": "data_map",
@@ -1072,6 +1078,22 @@ def register(module):
                            and (row.get("type") or row.get("route")) == route and row.get("route") not in ("web_photo", "chart", "skip"))
                 fresh = (plan_now(d, row, route, extra, defaults=defaults, keys=keys, locked=locked)
                          if kind == "generate" and not planned else None)
+                # コードで描いた図（board_draw）は、画像AIに描き直させず、設計を書き直してコードで描く。表せない依頼だけ画像AIへ
+                board = None
+                if board_edit.enabled(locked) and not target_type and not (preset or polygons or photo_edit):
+                    shown = source.get("board") if kind == "edit" else scene_plan.board_of(row) if planned and by_code(row) else None
+                    if shown:
+                        before, after, _ = around(d, no)
+                        module._set_job_card(d.name)
+                        board = board_edit.revise(shown, extra if kind == "edit" else f"{board_edit.ANOTHER}{extra}", before=before, after=after,
+                                                  sentence=row.get("sentence", ""), channel=ch["source_id"], job_id=d.name)
+                board = board or scene_plan.board_of(fresh or {})
+                if board:
+                    board_edit.draw(board, output / "board.png", {**row, "no": no}, locked)
+                    produced.append((output / "board.png", label(), {**drawn_by_ai(), "origin": "board", "route": "diagram", "provider": "", "board": board}))
+                    if kind == "edit" or count == 1:
+                        record_prompts([json.dumps(board, ensure_ascii=False)])
+                        return produced, missed
                 # 画像全体を文章で直す時は、絵を見て書いた指示も渡す。囲んだ所だけ・写真の加工・決まった操作は、今までどおり
                 brief = ("" if kind != "edit" or preset or polygons or photo_edit else
                          brief_for(d, no, row, source_path, extra, ch=ch, locked=locked, route=route))
@@ -1099,7 +1121,7 @@ def register(module):
                     **({"edit_subject": subject} if subject else {}),
                     "allowed_terms": (fresh["allowed_terms"] if fresh else row.get("allowed_terms") or [] if planned
                                       else module._scene_fix_allowed_terms(row.get("sentence", ""), route))}
-                    for i in range(1, count + 1)]
+                    for i in range(2 if board else 1, count + 1)]
                 record_prompts(brief or x["edit_instruction"] if x.get("edit_mode") == "instruction_only" else x["prompt"] for x in prompts)
                 reference = (None if combine or (photo_edit and subject != "professor")
                              else character_reference(defaults, config, subject))
@@ -1222,10 +1244,11 @@ def register(module):
         if uses_image_ai and not by_zukai:  # 図解スタジオと同じ作り方の回は、自動の見直しと描き直しをしない
             # 囲んだ部分だけ・写真の加工・組み合わせは、見直しの結果だけ出す（描き直すと指定の外まで変わりうるため）
             simple = not (polygons or photo_edit)
+            coded = bool(added) and all(c.get("origin") == "board" for c in added)  # コードで描いた図は、字の中央やふぞろいを見なくてよい
             review_later(d, no, row, added, ch=ch, source=source if kind == "edit" else None, instruction=extra,
                          redraw=auto_redraw(d, no, ch=ch, config=config, defaults=defaults, keys=keys, row=row,
                                             provider=provider, person=person, request_id=request_id) if simple else {},
-                         layout=simple and layout_check.wanted(defaults.get("worldview_desc", "") if defaults.get("style_lock") else "",
+                         layout=simple and not coded and layout_check.wanted(defaults.get("worldview_desc", "") if defaults.get("style_lock") else "",
                                                                source_type if kind == "edit" and source_type else route))
         return jsonify(payload(d))
 

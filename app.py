@@ -3180,6 +3180,7 @@ def api_regenerate(job_id, no):
     if diagram_edit:
         target = dict(target or snap_row or {"no": no})
         bp = dict(target.get("diagram_blueprint") or {})
+        bp.pop("board", None)  # ここからは画像AIが描く。コードで描いた図の設計を残すと、絵と食い違う
         labels_raw = (request.form.get("diagram_labels", "") or "").strip()
         planned = scene_plan.is_planned(target)
         # 1行に1つ。1行に並べて書いた時は「、」「,」でも分けるが、「9,352円」は割らない。設計のある場面の言葉には
