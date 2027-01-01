@@ -116,6 +116,21 @@ def test_a_job_that_was_only_clicked_through_is_shown_but_not_compared(studio): 
     assert "数秒おきに続けて採用した回なので、比べる数に入れていません" in client.get("/materials?channel=economy").text
 
 
+def test_old_records_without_the_picked_picture_are_told_apart_too(studio):  # noqa: F811
+    """2026年10月の採用の記録には、どの絵を採用したかが残っていない。採用の取り消しは、押した数に入れない。"""
+    _, _, root = studio
+    for job_id, gap in (("20261020_010000_aaaaaa", 1), ("20261021_010000_bbbbbb", 30)):
+        folder = finished(root, job_id, same=20, gap=gap)
+        lib = store.read(folder / "material_library.json")
+        for entry in lib["history"]:
+            entry.pop("candidate_id", None)
+        store.save(folder / "material_library.json", lib)
+    counted = {r["id"][:8]: r["counted"] for r in use_of()["before"]}
+    assert counted["20261020"] is False and counted["20261021"] is True
+    undone = [{"action": "select", "no": str(n), "candidate_id": None, "at": f"2026-10-20T00:00:{n:02}+00:00"} for n in range(9)]
+    assert first_use._hurried({"history": undone}, {str(n): "x" for n in range(9)}) == 0
+
+
 def test_new_jobs_are_compared_with_the_number_before_the_change(studio):  # noqa: F811
     client, _, root = studio
     assert use_of()["base"]["percent"] == 51 and use_of("russia")["base"]["percent"] == 31

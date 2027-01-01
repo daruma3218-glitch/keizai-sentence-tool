@@ -60,10 +60,12 @@ def _hurried(library, chosen):
     """採用した場面のうち、続けて押しただけの場面の割合。chosen は {場面: 採用した絵}。"""
     last, times = {}, []
     for entry in library.get("history") or []:
-        if entry.get("action") in {"select", "append"} and entry.get("candidate_id"):
+        # 2026年10月の記録には、どの絵を採用したか（candidate_id）が無い。その時は、その場面で最後に押した時刻を使う
+        picked = entry.get("candidate_id", "")
+        if entry.get("action") in {"select", "append"} and picked is not None:
             at, no = datetime.fromisoformat(entry["at"]).timestamp(), str(entry.get("no"))
             times.append((at, no))
-            if chosen.get(no) == entry["candidate_id"]:
+            if no in chosen and picked in ("", chosen[no]):
                 last[no] = at
     near = {no for no, at in last.items() if any(no != other and abs(at - then) <= HURRY for then, other in times)}
     return len(near) / len(chosen) if chosen else 0
